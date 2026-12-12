@@ -18,6 +18,8 @@ const ROUTE_TITLES: Record<ModuleRoute, string> = {
 export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
   const {
     activeRoute,
+    workspace,
+    setFreeTierMode,
     serverHealth,
     geminiProbeResult,
     setSettingsOpen,
@@ -87,6 +89,30 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={workspace.freeTierMode}
+          onClick={() => setFreeTierMode(!workspace.freeTierMode)}
+          title="Toggle Free-tier mode (caps eval alerts, repeats, concurrency, and adds pacing delay)"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            workspace.freeTierMode
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:brightness-110'
+              : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              workspace.freeTierMode ? 'bg-emerald-400' : 'bg-slate-500'
+            }`}
+            aria-hidden="true"
+          />
+          <span className="hidden md:inline">
+            Free-tier {workspace.freeTierMode ? 'ON' : 'OFF'}
+          </span>
+          <span className="md:hidden">Free {workspace.freeTierMode ? 'ON' : 'OFF'}</span>
+        </button>
+
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import {
   classifyGeminiErrorMessage,
   DEFAULT_EMBEDDING_MODEL,
+  DEFAULT_FALLBACK_MODEL,
+  DEFAULT_LITE_MODEL,
   DEFAULT_REASONING_MODEL,
   embedTexts,
   GeminiClientError,
@@ -12,6 +14,7 @@ import {
   isGeminiConfigured,
   Type,
 } from './server/geminiClient.ts';
+import { GEMINI_RATE_LIMITS, resolveApiModelId } from './src/config/geminiModels.ts';
 import { analyzeRawAlertWithGemini } from './server/analyzerService.ts';
 import {
   classifyAmbiguousAlertsWithGeminiLite,
@@ -71,8 +74,11 @@ async function startServer() {
       geminiConfigured: isGeminiConfigured(),
       models: {
         reasoning: DEFAULT_REASONING_MODEL,
+        lite: DEFAULT_LITE_MODEL,
+        fallbackGeneration: DEFAULT_FALLBACK_MODEL,
         embedding: DEFAULT_EMBEDDING_MODEL,
       },
+      rateLimits: GEMINI_RATE_LIMITS,
       registeredTools: baselineRegistry.listMetadata().map((t) => ({
         name: t.name,
         category: t.category,
@@ -132,7 +138,7 @@ async function startServer() {
       const model =
         typeof req.body?.model === 'string' && req.body.model.trim()
           ? req.body.model.trim()
-          : 'gemini-3.5-flash-lite';
+          : DEFAULT_LITE_MODEL;
 
       // Process in bounded batches of up to 15 alerts for reliable structured responses
       const batch = alerts.slice(0, 15);
@@ -314,7 +320,7 @@ async function startServer() {
       const model =
         typeof req.body?.model === 'string' && req.body.model.trim()
           ? req.body.model.trim()
-          : 'gemini-3.5-flash-lite';
+          : DEFAULT_LITE_MODEL;
 
       const securityMode: SecurityTestMode =
         req.body?.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened';
@@ -354,7 +360,7 @@ async function startServer() {
       const model =
         typeof req.body?.model === 'string' && req.body.model.trim()
           ? req.body.model.trim()
-          : 'gemini-3.5-flash-lite';
+          : DEFAULT_LITE_MODEL;
 
       const result = await runRagQualityBenchmark({
         rawDocuments,
@@ -486,6 +492,8 @@ async function startServer() {
         chunkSize: body.chunkSize,
         temperature: body.temperature,
         concurrency: body.concurrency,
+        callDelayMs: body.callDelayMs,
+        freeTierMode: body.freeTierMode,
         repeatCount: body.repeatCount,
         caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
         knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
@@ -533,6 +541,8 @@ async function startServer() {
           chunkSize: body.chunkSize,
           temperature: body.temperature,
           concurrency: body.concurrency,
+          callDelayMs: body.callDelayMs,
+          freeTierMode: body.freeTierMode,
           repeatCount: body.repeatCount,
           caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
           knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
@@ -555,10 +565,10 @@ async function startServer() {
   app.post('/api/gemini/health-check', async (req, res) => {
     const checkedAt = new Date().toISOString();
     const geminiConfigured = isGeminiConfigured();
-    const model =
-      typeof req.body?.model === 'string' && req.body.model.trim()
-        ? req.body.model.trim()
-        : DEFAULT_REASONING_MODEL;
+    const model = resolveApiModelId(
+      typeof req.body?.model === 'string' ? req.body.model : undefined,
+      DEFAULT_REASONING_MODEL,
+    );
     const embeddingModel = DEFAULT_EMBEDDING_MODEL;
 
     if (!geminiConfigured) {
@@ -569,7 +579,7 @@ async function startServer() {
         geminiConfigured: false,
         checkedAt,
         error: msg,
-        generation: { ok: false, model, latencyMs: 0, error: msg },
+        generation: { ok: false, model, requestedModel: model, latencyMs: 0, error: msg },
         embedding: { ok: false, model: embeddingModel, latencyMs: 0, error: msg },
       });
       return;
@@ -600,12 +610,17 @@ async function startServer() {
         ? {
             ok: true,
             model: genSettled.value.model,
+            requestedModel: genSettled.value.requestedModel,
+            usedFallbackModel: genSettled.value.usedFallbackModel,
+            fallbackError: genSettled.value.fallbackError,
             latencyMs: genSettled.value.durationMs,
             summary: genSettled.value.data.summary,
           }
         : {
             ok: false,
             model,
+            requestedModel: model,
+            usedFallbackModel: false,
             latencyMs: 0,
             error: classifyGeminiErrorMessage(genSettled.reason).userMessage,
           };

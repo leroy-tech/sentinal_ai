@@ -26,11 +26,18 @@ import { TraceRecorder } from '../core/tracing';
 import { createFullSentinelToolRegistry } from '../modules/investigator/investigatorTools';
 import { riskScoreToSeverity } from '../modules/analyzer/deterministicAnalyzer';
 import { generateSampleAlerts } from '../modules/alerts/sampleAlertGenerator';
+import { GEMINI_MODELS, GEMINI_RATE_LIMITS } from '../config/geminiModels';
 
 export interface ServerHealthStatus {
   status: string;
   geminiConfigured: boolean;
-  models: { reasoning: string; embedding: string };
+  models: {
+    reasoning: string;
+    lite?: string;
+    fallbackGeneration?: string;
+    embedding: string;
+  };
+  rateLimits?: typeof GEMINI_RATE_LIMITS;
   registeredTools: Array<{
     name: string;
     category: string;
@@ -46,6 +53,9 @@ export interface GeminiConnectionProbeResult {
   generation: {
     ok: boolean;
     model: string;
+    requestedModel?: string;
+    usedFallbackModel?: boolean;
+    fallbackError?: string;
     latencyMs: number;
     summary?: string;
     error?: string;
@@ -118,6 +128,7 @@ interface SentinelContextValue {
   removeKnowledgeDoc: (docId: string) => void;
   clearKnowledgeDocs: () => void;
   setSecurityMode: (mode: SecurityTestMode) => void;
+  setFreeTierMode: (enabled: boolean) => void;
   addSecurityTestRun: (run: SecurityTestRun, trace?: ExecutionTrace) => void;
   notify: (type: 'success' | 'error', message: string) => void;
   exportWorkspaceJson: () => void;
@@ -204,7 +215,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         },
         embedding: json.embedding ?? {
           ok: Boolean(res.ok && json.ok),
-          model: 'gemini-embedding-2',
+          model: GEMINI_MODELS.embedding,
           latencyMs: 0,
           error: json.error,
         },
@@ -227,7 +238,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         },
         embedding: {
           ok: false,
-          model: 'gemini-embedding-2',
+          model: GEMINI_MODELS.embedding,
           latencyMs: 0,
           error: message,
         },
@@ -418,6 +429,10 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
                 traceId: payload.trace.id,
                 executionOrigin: payload.report.executionOrigin,
                 fallbackCount: payload.report.fallbackCount,
+                modelUsed: payload.report.modelUsed,
+                requestedModel: payload.report.requestedModel,
+                usedFallbackModel: payload.report.usedFallbackModel,
+                fallbackError: payload.report.fallbackError,
               }
             : c,
         ),
@@ -544,6 +559,13 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
+  const setFreeTierMode = useCallback((enabled: boolean) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      freeTierMode: enabled,
+    }));
+  }, []);
+
   const addSecurityTestRun = useCallback((run: SecurityTestRun, trace?: ExecutionTrace) => {
     setWorkspace((prev) => ({
       ...prev,
@@ -641,6 +663,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     removeKnowledgeDoc,
     clearKnowledgeDocs,
     setSecurityMode,
+    setFreeTierMode,
     addSecurityTestRun,
     notify,
     exportWorkspaceJson,

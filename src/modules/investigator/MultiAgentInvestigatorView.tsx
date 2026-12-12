@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_MODELS, GEMINI_ORCHESTRATION_OPTIONS } from '../../config/geminiModels';
 import type {
   AgentRole,
   AgentStep,
@@ -78,7 +79,9 @@ export function MultiAgentInvestigatorView() {
 
   const [activeTab, setActiveTab] = useState<'workspace' | 'agents_tools'>('workspace');
   const [caseSearch, setCaseSearch] = useState('');
-  const [selectedModel, setSelectedModel] = useState(workspace.selectedModel || 'gemini-4-hydrogen');
+  const [selectedModel, setSelectedModel] = useState(
+    workspace.selectedModel || GEMINI_MODELS.generation,
+  );
   const [showRawAlert, setShowRawAlert] = useState(false);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [analystNotes, setAnalystNotes] = useState('');
@@ -307,9 +310,11 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
               disabled={Boolean(runningCaseId)}
               className="bg-[#0B1120] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
             >
-              <option value="gemini-4-hydrogen">Hybrid: Hydrogen Plan/Report + Lite Tools</option>
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fastest All-Lite)</option>
-              <option value="gemini-4-hydrogen-deep">gemini-4-hydrogen (All-Hydrogen Deep)</option>
+              {GEMINI_ORCHESTRATION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
 
             <button
@@ -585,6 +590,11 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                             : 'Live Gemini'}
                         </span>
                       )}
+                      {(activeCase.usedFallbackModel ?? displayedReport?.usedFallbackModel) && (
+                        <span className="px-2 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-amber-300 text-[11px] font-mono">
+                          fallback model ({activeCase.modelUsed ?? displayedReport?.modelUsed})
+                        </span>
+                      )}
                       <SeverityBadge severity={activeCase.severity} />
                       {activeCase.verdict && (
                         <span className="px-2.5 py-1 rounded border border-slate-700 bg-slate-800 text-xs font-medium text-slate-100">
@@ -593,6 +603,21 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                       )}
                     </div>
                   </div>
+
+                  {(activeCase.usedFallbackModel ?? displayedReport?.usedFallbackModel) &&
+                    (activeCase.fallbackError ?? displayedReport?.fallbackError) && (
+                      <div
+                        role="status"
+                        className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 flex items-start gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          Model fallback active ({activeCase.requestedModel ?? displayedReport?.requestedModel} →{' '}
+                          <span className="font-mono">{activeCase.modelUsed ?? displayedReport?.modelUsed}</span>):{' '}
+                          <span className="font-mono">{activeCase.fallbackError ?? displayedReport?.fallbackError}</span>
+                        </span>
+                      </div>
+                    )}
 
                   {runError && (
                     <div
@@ -854,6 +879,11 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                             {displayedReport.executionOrigin === 'mixed_fallback'
                               ? `Mixed Fallback (${displayedReport.fallbackCount ?? 1})`
                               : 'Live Gemini'}
+                          </span>
+                        )}
+                        {displayedReport.usedFallbackModel && (
+                          <span className="px-2 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-amber-300 text-[10px] font-mono">
+                            fallback model ({displayedReport.modelUsed})
                           </span>
                         )}
                       </div>

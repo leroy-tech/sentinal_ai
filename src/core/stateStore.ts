@@ -1,8 +1,9 @@
 import type { SentinelWorkspaceState, Severity } from '../types/sentinel';
+import { GEMINI_MODELS } from '../config/geminiModels';
 
 export const WORKSPACE_VERSION = '1.0.0';
-export const DEFAULT_REASONING_MODEL = 'gemini-4-hydrogen';
-export const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
+export const DEFAULT_REASONING_MODEL = GEMINI_MODELS.generation;
+export const DEFAULT_EMBEDDING_MODEL = GEMINI_MODELS.embedding;
 
 export function createInitialWorkspaceState(): SentinelWorkspaceState {
   return {
@@ -16,6 +17,7 @@ export function createInitialWorkspaceState(): SentinelWorkspaceState {
     securityTestRuns: [],
     securityMode: 'hardened',
     selectedModel: DEFAULT_REASONING_MODEL,
+    freeTierMode: true,
   };
 }
 
@@ -183,6 +185,9 @@ export function parseWorkspaceStateJson(rawJson: string): {
       ? obj.selectedModel
       : DEFAULT_REASONING_MODEL;
 
+  const freeTierMode =
+    typeof obj.freeTierMode === 'boolean' ? obj.freeTierMode : true;
+
   return {
     ok: true,
     state: {
@@ -199,6 +204,7 @@ export function parseWorkspaceStateJson(rawJson: string): {
       securityTestRuns: obj.securityTestRuns as SentinelWorkspaceState['securityTestRuns'],
       securityMode,
       selectedModel,
+      freeTierMode,
     },
   };
 }

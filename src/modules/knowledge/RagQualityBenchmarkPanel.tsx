@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_GENERATION_OPTIONS, GEMINI_MODELS } from '../../config/geminiModels';
 import type {
   RagBenchmarkRun,
   RagConfigBenchmarkResult,
@@ -37,7 +38,7 @@ export function RagQualityBenchmarkPanel({
   const [rerankerToCompare, setRerankerToCompare] = useState<'score_hybrid' | 'llm_gemini'>(
     latestRun?.rerankerTested ?? 'score_hybrid',
   );
-  const [model, setModel] = useState<string>(latestRun?.model ?? 'gemini-3.5-flash-lite');
+  const [model, setModel] = useState<string>(latestRun?.model ?? GEMINI_MODELS.lite);
   const [isRunning, setIsRunning] = useState(false);
   const [selectedConfigId, setSelectedConfigId] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -215,8 +216,11 @@ export function RagQualityBenchmarkPanel({
               disabled={rerankerToCompare !== 'llm_gemini'}
               className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-sky-500"
             >
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast)</option>
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Reasoning)</option>
+              {GEMINI_GENERATION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </label>
 
@@ -253,7 +257,7 @@ export function RagQualityBenchmarkPanel({
               <span>
                 Retrieval Vector Engine:{' '}
                 <strong className={embeddingActive ? 'text-emerald-300' : 'text-amber-300'}>
-                  {embeddingActive ? 'gemini-embedding-2 Active' : 'Lexical Fallback Active'}
+                  {embeddingActive ? `${GEMINI_MODELS.embedding} Active` : 'Lexical Fallback Active'}
                 </strong>
               </span>
               {latestRun?.rerankerTested === 'llm_gemini' && (

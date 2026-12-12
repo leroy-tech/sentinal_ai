@@ -7,11 +7,19 @@ import {
   type GenerateContentResponse,
   type Schema,
 } from '@google/genai';
+import {
+  GEMINI_MODELS,
+  GEMINI_RATE_LIMITS,
+  getFallbackModelFor,
+  resolveApiModelId,
+} from '../src/config/geminiModels.ts';
 
 export { ThinkingLevel, Type };
 
-export const DEFAULT_REASONING_MODEL = 'gemini-4-hydrogen';
-export const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
+export const DEFAULT_REASONING_MODEL = GEMINI_MODELS.generation;
+export const DEFAULT_LITE_MODEL = GEMINI_MODELS.lite;
+export const DEFAULT_FALLBACK_MODEL = GEMINI_MODELS.fallbackGeneration;
+export const DEFAULT_EMBEDDING_MODEL = GEMINI_MODELS.embedding;
 
 export interface GeminiUsage {
   inputTokens: number;
@@ -20,6 +28,7 @@ export interface GeminiUsage {
 
 export interface StructuredGeminiOptions<T> {
   model?: string;
+  allowFallback?: boolean;
   systemInstruction?: string;
   prompt: string;
   responseSchema: Schema;
@@ -34,11 +43,15 @@ export interface StructuredGeminiResult<T> {
   data: T;
   usage: GeminiUsage;
   model: string;
+  requestedModel: string;
+  usedFallbackModel: boolean;
+  fallbackError?: string;
   durationMs: number;
 }
 
 export interface FunctionCallingTurnOptions {
   model?: string;
+  allowFallback?: boolean;
   systemInstruction?: string;
   contents: Content[];
   functionDeclarations: FunctionDeclaration[];
@@ -61,6 +74,11 @@ export class GeminiClientError extends Error {
 }
 
 let cachedClient: GoogleGenAI | null = null;
+
+export function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
@@ -101,6 +119,43 @@ export function isDailyQuotaError(err: unknown): boolean {
   return msg.includes('PerDay') || msg.includes('per day');
 }
 
+export function isInvalidKeyOrMissingKeyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('GEMINI_API_KEY is not configured') ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('API key not valid') ||
+    msg.includes('invalid api key')
+  );
+}
+
+export function isFallbackEligibleModelError(err: unknown): boolean {
+  if (isInvalidKeyOrMissingKeyError(err)) return false;
+  if (err instanceof GeminiClientError && err.statusCode === 503 && !err.retryable) {
+    return false;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('403') ||
+    msg.includes('permission_denied') ||
+    msg.includes('billing') ||
+    msg.includes('paid') ||
+    msg.includes('404') ||
+    msg.includes('not_found') ||
+    msg.includes('not found') ||
+    msg.includes('not available') ||
+    msg.includes('not supported') ||
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('perday') ||
+    msg.includes('per day') ||
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('timed out')
+  );
+}
+
 export function formatCompactGeminiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const codeMatch = raw.match(/"code":\s*(\d+)/);
@@ -109,45 +164,76 @@ export function formatCompactGeminiError(err: unknown): string {
     const cleanMsg = msgMatch[1].split('\\n')[0].slice(0, 140);
     return `HTTP ${codeMatch[1]}: ${cleanMsg}`;
   }
-  return raw.slice(0, 160);
+  return raw.slice(0, 180);
 }
 
 export function classifyGeminiErrorMessage(err: unknown): {
-  kind: 'missing_key' | 'auth_invalid' | 'daily_quota' | 'rate_limit' | 'timeout' | 'other';
+  kind:
+    | 'missing_key'
+    | 'auth_invalid'
+    | 'permission_billing'
+    | 'model_unavailable'
+    | 'daily_quota'
+    | 'rate_limit'
+    | 'timeout'
+    | 'other';
   userMessage: string;
 } {
   const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
   const compact = formatCompactGeminiError(err);
 
   if (raw.includes('GEMINI_API_KEY is not configured')) {
     return {
       kind: 'missing_key',
       userMessage:
-        'GEMINI_API_KEY is not configured. Add a Gemini API key in Settings > Secrets to enable live embeddings and grounded synthesis.',
+        'GEMINI_API_KEY is not configured. Add a Gemini API key in Settings > Secrets to enable live Gemini inference.',
     };
   }
-  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
+  if (raw.includes('API_KEY_INVALID') || lower.includes('api key not valid')) {
     return {
       kind: 'auth_invalid',
       userMessage: `Gemini API key rejected (${compact}). Verify your key in Settings > Secrets.`,
     };
   }
+  if (
+    raw.includes('PERMISSION_DENIED') ||
+    raw.includes('403') ||
+    lower.includes('billing') ||
+    lower.includes('paid')
+  ) {
+    return {
+      kind: 'permission_billing',
+      userMessage: `Gemini permission or billing restriction (${compact}).`,
+    };
+  }
+  if (
+    raw.includes('NOT_FOUND') ||
+    raw.includes('404') ||
+    lower.includes('not available') ||
+    lower.includes('not supported')
+  ) {
+    return {
+      kind: 'model_unavailable',
+      userMessage: `Requested Gemini model unavailable (${compact}).`,
+    };
+  }
   if (isDailyQuotaError(err)) {
     return {
       kind: 'daily_quota',
-      userMessage: `Gemini daily API quota reached (${compact}). Switch to a paid key in Settings > Secrets or retry after quota reset.`,
+      userMessage: `Gemini daily free-tier quota reached (${compact}).`,
     };
   }
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
     return {
       kind: 'rate_limit',
-      userMessage: `Gemini API rate limit exceeded (${compact}). Wait a few seconds and retry.`,
+      userMessage: `Gemini API rate limit exceeded (${compact}). Retrying with backoff or falling back to ${DEFAULT_FALLBACK_MODEL}.`,
     };
   }
   if (raw.includes('timed out') || raw.includes('504')) {
     return {
       kind: 'timeout',
-      userMessage: `Gemini API request timed out (${compact}). Try reducing batch size or retrying.`,
+      userMessage: `Gemini API request timed out (${compact}). Try enabling Free-tier mode or lowering concurrency.`,
     };
   }
   return {
@@ -156,17 +242,41 @@ export function classifyGeminiErrorMessage(err: unknown): {
   };
 }
 
-function isRetryableError(err: unknown): boolean {
-  if (isDailyQuotaError(err)) return false;
-  const msg = err instanceof Error ? err.message : String(err);
+export function isRetryableError(err: unknown): boolean {
+  if (isDailyQuotaError(err) || isInvalidKeyOrMissingKeyError(err)) return false;
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (
+    msg.includes('403') ||
+    msg.includes('permission_denied') ||
+    msg.includes('billing') ||
+    msg.includes('404') ||
+    msg.includes('not_found')
+  ) {
+    return false;
+  }
   return (
     msg.includes('429') ||
     msg.includes('503') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('UNAVAILABLE') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('unavailable') ||
     msg.includes('timed out') ||
-    msg.includes('ECONNRESET')
+    msg.includes('econnreset')
   );
+}
+
+export function parseRetryDelayMs(err: unknown): number | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  const jsonDelay = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (jsonDelay) {
+    const ms = Math.round(Number(jsonDelay[1]) * 1000);
+    if (Number.isFinite(ms) && ms > 0) return Math.min(12000, Math.max(250, ms));
+  }
+  const textDelay = msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+  if (textDelay) {
+    const ms = Math.round(Number(textDelay[1]) * 1000);
+    if (Number.isFinite(ms) && ms > 0) return Math.min(12000, Math.max(250, ms));
+  }
+  return null;
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -185,10 +295,11 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   }
 }
 
-async function withRetry<T>(
+export async function withRetry<T>(
   fn: () => Promise<T>,
-  maxRetries: number,
-  baseDelayMs = 950,
+  maxRetries: number = GEMINI_RATE_LIMITS.defaultRetries,
+  baseDelayMs: number = GEMINI_RATE_LIMITS.baseBackoffMs,
+  waitFn: (ms: number) => Promise<void> = sleep,
 ): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -199,70 +310,144 @@ async function withRetry<T>(
       if (attempt === maxRetries || !isRetryableError(err)) {
         throw err;
       }
-      const jitter = Math.floor(Math.random() * 250);
-      const delay = baseDelayMs * Math.pow(2, attempt) + jitter;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      const jitter = Math.floor(Math.random() * Math.min(250, Math.max(10, Math.floor(baseDelayMs * 0.25))));
+      const expDelay = baseDelayMs * Math.pow(2, attempt) + jitter;
+      const hintDelay = parseRetryDelayMs(err);
+      const delay = Math.min(12000, hintDelay ? Math.max(hintDelay, expDelay) : expDelay);
+      await waitFn(delay);
     }
   }
   throw lastError;
+}
+
+export async function executeWithModelFallback<T>(params: {
+  requestedModel?: string;
+  defaultModel?: string;
+  allowFallback?: boolean;
+  run: (activeModel: string) => Promise<T>;
+}): Promise<{
+  result: T;
+  requestedModel: string;
+  actualModel: string;
+  usedFallbackModel: boolean;
+  fallbackError?: string;
+}> {
+  const primaryModel = resolveApiModelId(
+    params.requestedModel,
+    params.defaultModel ?? DEFAULT_REASONING_MODEL,
+  );
+  const allowFallback = params.allowFallback ?? true;
+
+  try {
+    const result = await params.run(primaryModel);
+    return {
+      result,
+      requestedModel: primaryModel,
+      actualModel: primaryModel,
+      usedFallbackModel: false,
+    };
+  } catch (primaryErr) {
+    const fallbackModel = getFallbackModelFor(primaryModel);
+    if (!allowFallback || !fallbackModel || !isFallbackEligibleModelError(primaryErr)) {
+      throw primaryErr;
+    }
+
+    const compactPrimary = formatCompactGeminiError(primaryErr);
+    try {
+      const result = await params.run(fallbackModel);
+      return {
+        result,
+        requestedModel: primaryModel,
+        actualModel: fallbackModel,
+        usedFallbackModel: true,
+        fallbackError: `${primaryModel} failed (${compactPrimary}); fell back to ${fallbackModel}.`,
+      };
+    } catch (fallbackErr) {
+      const compactFallback = formatCompactGeminiError(fallbackErr);
+      const statusCode =
+        fallbackErr instanceof GeminiClientError
+          ? fallbackErr.statusCode
+          : primaryErr instanceof GeminiClientError
+            ? primaryErr.statusCode
+            : 502;
+      throw new GeminiClientError(
+        `Primary (${primaryModel}) failed: ${compactPrimary} | Fallback (${fallbackModel}) failed: ${compactFallback}`,
+        statusCode,
+        isRetryableError(fallbackErr),
+      );
+    }
+  }
 }
 
 export async function generateStructuredJson<T>(
   options: StructuredGeminiOptions<T>,
 ): Promise<StructuredGeminiResult<T>> {
   const ai = getGeminiClient();
-  const model = options.model ?? DEFAULT_REASONING_MODEL;
   const timeoutMs = options.timeoutMs ?? 25000;
-  const maxRetries = options.maxRetries ?? 2;
+  const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
   const startedAt = Date.now();
 
-  return withRetry(async () => {
-    const config: Record<string, unknown> = {
-      systemInstruction: options.systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: options.responseSchema,
-    };
-    if (typeof options.temperature === 'number') {
-      config.temperature = options.temperature;
-    }
-    if (options.thinkingLevel && model.startsWith('gemini-4')) {
-      config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
-    }
+  const exec = await executeWithModelFallback({
+    requestedModel: options.model,
+    defaultModel: DEFAULT_REASONING_MODEL,
+    allowFallback: options.allowFallback ?? true,
+    run: (activeModel) =>
+      withRetry(async () => {
+        const config: Record<string, unknown> = {
+          systemInstruction: options.systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: options.responseSchema,
+        };
+        if (typeof options.temperature === 'number') {
+          config.temperature = options.temperature;
+        }
+        if (options.thinkingLevel && activeModel.startsWith('gemini-4')) {
+          config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
+        }
 
-    const response = await withTimeout(
-      ai.models.generateContent({
-        model,
-        contents: options.prompt,
-        config,
-      }),
-      timeoutMs,
-      `Gemini generateContent (${model})`,
-    );
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: activeModel,
+            contents: options.prompt,
+            config,
+          }),
+          timeoutMs,
+          `Gemini generateContent (${activeModel})`,
+        );
 
-    const rawText = (response.text ?? '').trim();
-    if (!rawText) {
-      throw new GeminiClientError('Gemini returned an empty structured response.', 502, true);
-    }
+        const rawText = (response.text ?? '').trim();
+        if (!rawText) {
+          throw new GeminiClientError('Gemini returned an empty structured response.', 502, true);
+        }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      throw new GeminiClientError(
-        `Gemini returned malformed JSON: ${rawText.slice(0, 160)}`,
-        502,
-        true,
-      );
-    }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          throw new GeminiClientError(
+            `Gemini returned malformed JSON: ${rawText.slice(0, 160)}`,
+            502,
+            true,
+          );
+        }
 
-    const validated = options.validate ? options.validate(parsed) : (parsed as T);
-    return {
-      data: validated,
-      usage: extractUsage(response),
-      model,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-  }, maxRetries);
+        const validated = options.validate ? options.validate(parsed) : (parsed as T);
+        return {
+          data: validated,
+          usage: extractUsage(response),
+        };
+      }, maxRetries),
+  });
+
+  return {
+    data: exec.result.data,
+    usage: exec.result.usage,
+    model: exec.actualModel,
+    requestedModel: exec.requestedModel,
+    usedFallbackModel: exec.usedFallbackModel,
+    fallbackError: exec.fallbackError,
+    durationMs: Math.max(0, Date.now() - startedAt),
+  };
 }
 
 export async function generateFunctionCallingTurn(
@@ -271,53 +456,69 @@ export async function generateFunctionCallingTurn(
   response: GenerateContentResponse;
   usage: GeminiUsage;
   model: string;
+  requestedModel: string;
+  usedFallbackModel: boolean;
+  fallbackError?: string;
   durationMs: number;
 }> {
   const ai = getGeminiClient();
-  const model = options.model ?? DEFAULT_REASONING_MODEL;
   const timeoutMs = options.timeoutMs ?? 25000;
-  const maxRetries = options.maxRetries ?? 2;
+  const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
   const startedAt = Date.now();
 
-  return withRetry(async () => {
-    const config: Record<string, unknown> = {
-      systemInstruction: options.systemInstruction,
-      tools:
-        options.functionDeclarations.length > 0
-          ? [{ functionDeclarations: options.functionDeclarations }]
-          : undefined,
-    };
-    if (typeof options.temperature === 'number') {
-      config.temperature = options.temperature;
-    }
-    if (options.thinkingLevel && model.startsWith('gemini-4')) {
-      config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
-    }
+  const exec = await executeWithModelFallback({
+    requestedModel: options.model,
+    defaultModel: DEFAULT_REASONING_MODEL,
+    allowFallback: options.allowFallback ?? true,
+    run: (activeModel) =>
+      withRetry(async () => {
+        const config: Record<string, unknown> = {
+          systemInstruction: options.systemInstruction,
+          tools:
+            options.functionDeclarations.length > 0
+              ? [{ functionDeclarations: options.functionDeclarations }]
+              : undefined,
+        };
+        if (typeof options.temperature === 'number') {
+          config.temperature = options.temperature;
+        }
+        if (options.thinkingLevel && activeModel.startsWith('gemini-4')) {
+          config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
+        }
 
-    const response = await withTimeout(
-      ai.models.generateContent({
-        model,
-        contents: options.contents,
-        config,
-      }),
-      timeoutMs,
-      `Gemini tool turn (${model})`,
-    );
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: activeModel,
+            contents: options.contents,
+            config,
+          }),
+          timeoutMs,
+          `Gemini tool turn (${activeModel})`,
+        );
 
-    return {
-      response,
-      usage: extractUsage(response),
-      model,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-  }, maxRetries);
+        return {
+          response,
+          usage: extractUsage(response),
+        };
+      }, maxRetries),
+  });
+
+  return {
+    response: exec.result.response,
+    usage: exec.result.usage,
+    model: exec.actualModel,
+    requestedModel: exec.requestedModel,
+    usedFallbackModel: exec.usedFallbackModel,
+    fallbackError: exec.fallbackError,
+    durationMs: Math.max(0, Date.now() - startedAt),
+  };
 }
 
 export async function embedTexts(
   texts: string[],
   model = DEFAULT_EMBEDDING_MODEL,
   timeoutMs = 20000,
-  maxRetries = 3,
+  maxRetries: number = GEMINI_RATE_LIMITS.defaultRetries,
 ): Promise<{ embeddings: number[][]; model: string; durationMs: number }> {
   if (texts.length === 0) {
     return { embeddings: [], model, durationMs: 0 };
@@ -348,6 +549,6 @@ export async function embedTexts(
       };
     },
     maxRetries,
-    1000,
+    GEMINI_RATE_LIMITS.baseBackoffMs,
   );
 }

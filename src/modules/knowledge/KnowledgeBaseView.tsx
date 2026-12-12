@@ -19,6 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_GENERATION_OPTIONS, GEMINI_MODELS } from '../../config/geminiModels';
 import type {
   ExecutionTrace,
   KnowledgeChunk,
@@ -48,6 +49,9 @@ interface GroundedQueryResponse {
   retrievedChunks: RetrievedChunk[];
   latencyMs: number;
   modelUsed: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackError?: string;
   rerankMode: RerankMode;
   trace?: ExecutionTrace;
   executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded';
@@ -110,7 +114,7 @@ export function KnowledgeBaseView() {
     'score_hybrid',
   );
   const [topK, setTopK] = useState<number>(4);
-  const [qaModel, setQaModel] = useState<string>('gemini-3.5-flash-lite');
+  const [qaModel, setQaModel] = useState<string>(GEMINI_MODELS.lite);
 
   const [isIndexing, setIsIndexing] = useState(false);
   const [embeddingNote, setEmbeddingNote] = useState<string | null>(null);
@@ -196,7 +200,7 @@ export function KnowledgeBaseView() {
       const chunksSum = json.documents.reduce((s, d) => s + d.chunkCount, 0);
       const modeLabel =
         json.embeddingStatus === 'embedded'
-          ? 'gemini-embedding-2'
+          ? GEMINI_MODELS.embedding
           : json.embeddingStatus === 'partial_fallback'
             ? 'partial vector + lexical'
             : 'lexical fallback';
@@ -388,6 +392,9 @@ export function KnowledgeBaseView() {
           retrievedChunks: payload.retrievedChunks,
           latencyMs: payload.latencyMs,
           modelUsed: payload.modelUsed,
+          requestedModel: payload.requestedModel,
+          usedFallbackModel: payload.usedFallbackModel,
+          fallbackError: payload.fallbackError,
           rerankMode: payload.rerankMode,
           traceId: payload.trace?.id,
           executionOrigin: payload.executionOrigin,
@@ -427,7 +434,7 @@ export function KnowledgeBaseView() {
             </h2>
             <p className="text-sm text-slate-400">
               Chunk advisories & playbooks, embed with{' '}
-              <span className="font-mono text-slate-300">gemini-embedding-2</span>, rerank candidates,
+              <span className="font-mono text-slate-300">{GEMINI_MODELS.embedding}</span>, rerank candidates,
               answer strictly from retrieved evidence, and expose{' '}
               <span className="font-mono text-slate-300">search_knowledge_base</span> to investigation agents.
             </p>
@@ -649,8 +656,11 @@ export function KnowledgeBaseView() {
                   onChange={(e) => setQaModel(e.target.value)}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
                 >
-                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast)</option>
-                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Reasoning)</option>
+                  {GEMINI_GENERATION_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </label>
             </div>
@@ -812,6 +822,11 @@ export function KnowledgeBaseView() {
                                   {msg.retrievalMethod === 'vector' ? 'Vector' : 'Lexical Fallback'}
                                 </span>
                               )}
+                              {msg.usedFallbackModel && (
+                                <span className="px-1.5 py-0.5 text-[10px] rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
+                                  fallback model
+                                </span>
+                              )}
                               <span>
                                 {msg.modelUsed} · {msg.latencyMs}ms · {msg.rerankMode}
                               </span>
@@ -830,6 +845,14 @@ export function KnowledgeBaseView() {
                               )}
                             </div>
                           </div>
+
+                          {msg.usedFallbackModel && msg.fallbackError && (
+                            <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                              Primary model (<span className="font-mono">{msg.requestedModel}</span>) failed:{' '}
+                              <span className="font-mono">{msg.fallbackError}</span>. Fell back to{' '}
+                              <span className="font-mono">{msg.modelUsed}</span>.
+                            </div>
+                          )}
 
                           <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-line">
                             {msg.text}

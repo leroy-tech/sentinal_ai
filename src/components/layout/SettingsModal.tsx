@@ -9,6 +9,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import {
+  GEMINI_GENERATION_OPTIONS,
+  GEMINI_MODELS,
+  GEMINI_RATE_LIMITS,
+} from '../../config/geminiModels';
 
 export function SettingsModal() {
   const {
@@ -17,6 +22,7 @@ export function SettingsModal() {
     workspace,
     setWorkspace,
     setSecurityMode,
+    setFreeTierMode,
     serverHealth,
     geminiProbeResult,
     isTestingGemini,
@@ -108,7 +114,7 @@ export function SettingsModal() {
             </p>
           </div>
 
-          {/* Model & Security Posture Controls */}
+          {/* Model, Security Posture & Free-tier Controls */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block space-y-1.5">
               <span className="font-medium text-slate-300">Primary Reasoning Model</span>
@@ -120,8 +126,11 @@ export function SettingsModal() {
                 }
                 className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
-                <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                {GEMINI_GENERATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -156,6 +165,37 @@ export function SettingsModal() {
             </div>
           </div>
 
+          {/* Free-tier Quota Protection */}
+          <div className="p-3.5 rounded-lg bg-[#0B1120] border border-slate-800 flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="font-semibold text-slate-200">
+                Free-Tier Mode (Quota Protection &amp; Auto-Fallback)
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Caps batch evaluations at {GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts} alerts,{' '}
+                {GEMINI_RATE_LIMITS.freeTierMaxRepeats}x repeat, concurrency{' '}
+                {GEMINI_RATE_LIMITS.freeTierConcurrency}, and {GEMINI_RATE_LIMITS.freeTierCallDelayMs}ms
+                call pacing. Automatically falls back to{' '}
+                <span className="font-mono text-slate-200">{GEMINI_MODELS.fallbackGeneration}</span>{' '}
+                with backoff on 429/permission/billing errors.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={workspace.freeTierMode}
+              aria-label="Toggle Free-tier mode"
+              onClick={() => setFreeTierMode(!workspace.freeTierMode)}
+              className={`shrink-0 px-3 py-1.5 rounded-lg border text-xs font-mono font-medium transition-colors ${
+                workspace.freeTierMode
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {workspace.freeTierMode ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
           {/* Dual Live Gemini Connection Test */}
           <div className="pt-4 border-t border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -166,7 +206,7 @@ export function SettingsModal() {
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   Sends one minimal test request to{' '}
                   <span className="font-mono text-slate-300">{workspace.selectedModel}</span> and
-                  one to <span className="font-mono text-slate-300">gemini-embedding-2</span>.
+                  one to <span className="font-mono text-slate-300">{GEMINI_MODELS.embedding}</span>.
                 </div>
               </div>
               <button
@@ -209,14 +249,26 @@ export function SettingsModal() {
                         : '—'}
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] text-slate-300">
-                    {geminiProbeResult.generation.model}
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
+                    <span>{geminiProbeResult.generation.model}</span>
+                    {geminiProbeResult.generation.usedFallbackModel && (
+                      <span className="px-1.5 py-0.5 text-[10px] rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
+                        fallback model
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-300 break-words">
                     {geminiProbeResult.generation.ok
                       ? geminiProbeResult.generation.summary || 'Structured JSON generation verified.'
                       : geminiProbeResult.generation.error}
                   </p>
+                  {geminiProbeResult.generation.usedFallbackModel &&
+                    geminiProbeResult.generation.fallbackError && (
+                      <p className="text-[10px] text-amber-200/90 break-words border-t border-amber-500/25 pt-1">
+                        Primary model error ({geminiProbeResult.generation.requestedModel}):{' '}
+                        {geminiProbeResult.generation.fallbackError}
+                      </p>
+                    )}
                 </div>
 
                 {/* Embedding Probe Card */}

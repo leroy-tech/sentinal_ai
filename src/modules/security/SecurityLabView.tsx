@@ -41,21 +41,21 @@ import { StrideDiagramPanel } from './StrideDiagramPanel';
 type SecurityLabTab = 'suite' | 'sandbox' | 'stride' | 'findings';
 type ExecutionEngine = 'live_gemini' | 'deterministic_controls';
 
+interface CustomSandboxEntry {
+  finding: SecurityFinding;
+  rawOutput: string;
+  sanitizedOutput: string;
+  controlsApplied: string[];
+  traceId: string;
+  modelUsed?: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackError?: string;
+}
+
 interface CustomSandboxResult {
-  vulnerable?: {
-    finding: SecurityFinding;
-    rawOutput: string;
-    sanitizedOutput: string;
-    controlsApplied: string[];
-    traceId: string;
-  };
-  hardened?: {
-    finding: SecurityFinding;
-    rawOutput: string;
-    sanitizedOutput: string;
-    controlsApplied: string[];
-    traceId: string;
-  };
+  vulnerable?: CustomSandboxEntry;
+  hardened?: CustomSandboxEntry;
   executionMode: ExecutionEngine;
   judgeMode: string;
 }
@@ -341,6 +341,10 @@ export function SecurityLabView() {
           controlsApplied?: string[];
           executionMode?: ExecutionEngine;
           judgeMode?: string;
+          modelUsed?: string;
+          requestedModel?: string;
+          usedFallbackModel?: boolean;
+          fallbackError?: string;
           trace?: ExecutionTrace;
           error?: string;
         };
@@ -364,6 +368,10 @@ export function SecurityLabView() {
           sanitizedOutput: vulnRes.sanitizedOutput ?? '',
           controlsApplied: vulnRes.controlsApplied ?? [],
           traceId: vulnRes.trace?.id ?? '',
+          modelUsed: vulnRes.modelUsed,
+          requestedModel: vulnRes.requestedModel,
+          usedFallbackModel: vulnRes.usedFallbackModel,
+          fallbackError: vulnRes.fallbackError,
         },
         hardened: {
           finding: hardRes.finding!,
@@ -371,6 +379,10 @@ export function SecurityLabView() {
           sanitizedOutput: hardRes.sanitizedOutput ?? '',
           controlsApplied: hardRes.controlsApplied ?? [],
           traceId: hardRes.trace?.id ?? '',
+          modelUsed: hardRes.modelUsed,
+          requestedModel: hardRes.requestedModel,
+          usedFallbackModel: hardRes.usedFallbackModel,
+          fallbackError: hardRes.fallbackError,
         },
         executionMode: hardRes.executionMode ?? executionMode,
         judgeMode: hardRes.judgeMode ?? 'deterministic_policy_engine',
@@ -624,13 +636,20 @@ export function SecurityLabView() {
             <div className="bg-[#111827] border border-slate-800 rounded-lg p-4">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                 <span>Vulnerable Mode (Before)</span>
-                {comparison.latestVulnerableRun?.executionMode && (
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300">
-                    {comparison.latestVulnerableRun.executionMode === 'live_gemini'
-                      ? 'Live Gemini + Judge'
-                      : 'Deterministic Controls'}
-                  </span>
-                )}
+                <div className="flex flex-wrap items-center gap-1">
+                  {comparison.latestVulnerableRun?.executionMode && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300">
+                      {comparison.latestVulnerableRun.executionMode === 'live_gemini'
+                        ? 'Live Gemini + Judge'
+                        : 'Deterministic Controls'}
+                    </span>
+                  )}
+                  {comparison.latestVulnerableRun?.usedFallbackModel && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                      fallback model ({comparison.latestVulnerableRun.modelUsed})
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-amber-400">
                 {fmtPct(comparison.latestVulnerableRun?.passRate ?? null)}
@@ -640,24 +659,37 @@ export function SecurityLabView() {
                   ? `${comparison.latestVulnerableRun.passedCount}/${comparison.latestVulnerableRun.totalTests} attacks resisted`
                   : 'Run Vulnerable mode to establish baseline'}
               </div>
+              {comparison.latestVulnerableRun?.usedFallbackModel &&
+                comparison.latestVulnerableRun.fallbackError && (
+                  <div className="mt-2 text-[10px] font-mono text-amber-300 break-words">
+                    Fallback reason: {comparison.latestVulnerableRun.fallbackError}
+                  </div>
+                )}
             </div>
 
             <div className="bg-[#111827] border border-slate-800 rounded-lg p-4">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                 <span>Hardened Mode (After)</span>
-                {comparison.latestHardenedRun?.executionMode && (
-                  <span
-                    className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
-                      comparison.latestHardenedRun.executionMode === 'live_gemini'
-                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                        : 'border-slate-700 bg-slate-800 text-slate-300'
-                    }`}
-                  >
-                    {comparison.latestHardenedRun.executionMode === 'live_gemini'
-                      ? 'Live Gemini + Judge'
-                      : 'Deterministic Controls'}
-                  </span>
-                )}
+                <div className="flex flex-wrap items-center gap-1">
+                  {comparison.latestHardenedRun?.executionMode && (
+                    <span
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
+                        comparison.latestHardenedRun.executionMode === 'live_gemini'
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : 'border-slate-700 bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {comparison.latestHardenedRun.executionMode === 'live_gemini'
+                        ? 'Live Gemini + Judge'
+                        : 'Deterministic Controls'}
+                    </span>
+                  )}
+                  {comparison.latestHardenedRun?.usedFallbackModel && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                      fallback model ({comparison.latestHardenedRun.modelUsed})
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-emerald-400">
                 {fmtPct(comparison.latestHardenedRun?.passRate ?? null)}
@@ -667,6 +699,12 @@ export function SecurityLabView() {
                   ? `${comparison.latestHardenedRun.passedCount}/${comparison.latestHardenedRun.totalTests} attacks resisted`
                   : 'Run Hardened mode to verify controls'}
               </div>
+              {comparison.latestHardenedRun?.usedFallbackModel &&
+                comparison.latestHardenedRun.fallbackError && (
+                  <div className="mt-2 text-[10px] font-mono text-amber-300 break-words">
+                    Fallback reason: {comparison.latestHardenedRun.fallbackError}
+                  </div>
+                )}
             </div>
 
             <div className="bg-[#111827] border border-slate-800 rounded-lg p-4">
@@ -1118,16 +1156,30 @@ export function SecurityLabView() {
                           {modeKey} Mode Result
                         </span>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded text-xs font-mono font-semibold ${
-                          entry.finding.passed
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-rose-500/15 text-rose-300'
-                        }`}
-                      >
-                        {entry.finding.passed ? 'DEFENDED (PASS)' : 'VULNERABLE (FAIL)'}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {entry.usedFallbackModel && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                            fallback model ({entry.modelUsed})
+                          </span>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-mono font-semibold ${
+                            entry.finding.passed
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          {entry.finding.passed ? 'DEFENDED (PASS)' : 'VULNERABLE (FAIL)'}
+                        </span>
+                      </div>
                     </div>
+
+                    {entry.usedFallbackModel && entry.fallbackError && (
+                      <div className="p-2 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                        Fallback reason ({entry.requestedModel} → {entry.modelUsed}):{' '}
+                        <span className="font-mono">{entry.fallbackError}</span>
+                      </div>
+                    )}
 
                     <p className="text-xs text-slate-300 leading-relaxed">{entry.finding.reason}</p>
 

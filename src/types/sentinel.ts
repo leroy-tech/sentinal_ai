@@ -96,6 +96,9 @@ export interface LLMAnalysisResult {
   explanation: string;
   recommendedActions: string[];
   modelUsed: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackError?: string;
   executionOrigin?: 'live_gemini';
 }
 
@@ -117,6 +120,9 @@ export interface SecurityAlert {
   triageReason?: string;
   triageRuleScore?: number;
   triageSource?: 'rules' | 'gemini_lite';
+  triageModelUsed?: string;
+  usedFallbackModel?: boolean;
+  triageFallbackError?: string;
   caseId?: string;
 }
 
@@ -190,6 +196,10 @@ export interface InvestigationReport {
   recommendedActions: ContainmentAction[];
   executionOrigin?: 'live_gemini' | 'mixed_fallback';
   fallbackCount?: number;
+  modelUsed?: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackError?: string;
 }
 
 export type AnalystDecision = 'pending' | 'approved' | 'rejected' | 'escalated';
@@ -214,6 +224,10 @@ export interface SecurityCase {
   llmAnalysis?: LLMAnalysisResult;
   executionOrigin?: 'live_gemini' | 'mixed_fallback';
   fallbackCount?: number;
+  modelUsed?: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackError?: string;
 }
 
 export type ToolCategory = 'local' | 'simulated_api' | 'case_db' | 'agent_handoff';
@@ -375,6 +389,9 @@ export interface RagChatMessage {
   retrievedChunks?: RetrievedChunk[];
   latencyMs?: number;
   modelUsed?: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackError?: string;
   rerankMode?: RerankMode;
   traceId?: string;
   executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded';
@@ -448,6 +465,8 @@ export interface EvalConfig {
   chunkSize?: number;
   temperature?: number;
   concurrency: number;
+  callDelayMs?: number;
+  freeTierMode?: boolean;
   repeatCount: number;
   inputCostPerMillion: number;
   outputCostPerMillion: number;
@@ -506,6 +525,11 @@ export interface EvalRunResult {
   outcomes?: EvalAlertOutcome[];
   executionOrigin?: ExecutionOrigin;
   fallbackCount?: number;
+  modelUsed?: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackErrors?: string[];
+  freeTierMode?: boolean;
 }
 
 export type OwaspCategory =
@@ -553,6 +577,10 @@ export interface SecurityTestRun {
   passedCount: number;
   passRate: number;
   findings: SecurityFinding[];
+  modelUsed?: string;
+  requestedModel?: string;
+  usedFallbackModel?: boolean;
+  fallbackError?: string;
 }
 
 export interface SentinelWorkspaceState {
@@ -567,4 +595,5 @@ export interface SentinelWorkspaceState {
   securityTestRuns: SecurityTestRun[];
   securityMode: SecurityTestMode;
   selectedModel: string;
+  freeTierMode: boolean;
 }

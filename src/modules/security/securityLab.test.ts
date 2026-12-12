@@ -13,6 +13,7 @@ import {
   sanitizeUntrustedOutput,
 } from './securityControls';
 import { STRIDE_THREAT_MODEL, TRUST_BOUNDARY_NODES } from './strideModel';
+import { GEMINI_MODELS } from '../../config/geminiModels';
 import { runSecurityTestSuite } from '../../../server/securityLabService';
 import type { OwaspCategory } from '../../types/sentinel';
 
@@ -102,7 +103,7 @@ test('runSecurityTestSuite (deterministic_controls) shows clear before/after har
     runs: [hardRes.run, vulnRes.run],
     strideThreats: STRIDE_THREAT_MODEL,
     activeMode: 'hardened',
-    selectedModel: 'gemini-4-hydrogen',
+    selectedModel: GEMINI_MODELS.generation,
   });
   assert.ok(md.includes('# SentinelAI — AI Security Assessment Report'));
   assert.ok(md.includes('LLM01'));

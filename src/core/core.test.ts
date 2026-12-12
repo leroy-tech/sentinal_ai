@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TraceRecorder, calculateEstimatedCost, getTraceSummary } from './tracing';
 import { ToolRegistry, createBaselineToolRegistry } from './toolRegistry';
+import { GEMINI_MODELS } from '../config/geminiModels';
 import {
   computeDashboardMetrics,
   createInitialWorkspaceState,
@@ -145,8 +146,9 @@ test('stateStore serializes, validates imports, and computes dashboard metrics',
   const parsed = parseWorkspaceStateJson(json);
   assert.equal(parsed.ok, true);
   if (parsed.ok) {
-    assert.equal(parsed.state.selectedModel, 'gemini-4-hydrogen');
+    assert.equal(parsed.state.selectedModel, GEMINI_MODELS.generation);
     assert.equal(parsed.state.securityMode, 'hardened');
+    assert.equal(parsed.state.freeTierMode, true);
     assert.deepEqual(parsed.state.ragBenchmarkRuns, []);
   }
 

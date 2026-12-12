@@ -15,6 +15,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import {
+  GEMINI_MODELS,
+  GEMINI_ORCHESTRATION_OPTIONS,
+  GEMINI_RATE_LIMITS,
+} from '../../config/geminiModels';
 import type {
   EvalArchitecture,
   EvalConfig,
@@ -46,6 +51,7 @@ const ARCH_COLORS: Record<EvalArchitecture, { bar: string; text: string; short: 
 export function EvaluationObservabilityView() {
   const {
     workspace,
+    setFreeTierMode,
     addEvaluationResults,
     selectedTraceId,
     setSelectedTraceId,
@@ -60,8 +66,13 @@ export function EvaluationObservabilityView() {
 
   // Reproducible experiment settings
   const [sampleSize, setSampleSize] = useState<number>(6);
-  const [model, setModel] = useState<string>('gemini-3.5-flash-lite');
-  const [concurrency, setConcurrency] = useState<number>(2);
+  const [model, setModel] = useState<string>(GEMINI_MODELS.lite);
+  const [concurrency, setConcurrency] = useState<number>(GEMINI_RATE_LIMITS.defaultConcurrency);
+  const [callDelayMs, setCallDelayMs] = useState<number>(
+    workspace.freeTierMode
+      ? GEMINI_RATE_LIMITS.freeTierCallDelayMs
+      : GEMINI_RATE_LIMITS.defaultCallDelayMs,
+  );
   const [repeatCount, setRepeatCount] = useState<number>(1);
   const [temperature, setTemperature] = useState<number>(0);
   const [chunkSize, setChunkSize] = useState<number>(800);
@@ -73,6 +84,21 @@ export function EvaluationObservabilityView() {
   const [progressText, setProgressText] = useState<string | null>(null);
   const [progressPercent, setProgressPercent] = useState<number>(0);
   const [runError, setRunError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (workspace.freeTierMode) {
+      setSampleSize((prev) => Math.min(prev, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts));
+      setRepeatCount((prev) => Math.min(prev, GEMINI_RATE_LIMITS.freeTierMaxRepeats));
+      setConcurrency((prev) => Math.min(prev, GEMINI_RATE_LIMITS.freeTierConcurrency));
+      setCallDelayMs((prev) => Math.max(prev, GEMINI_RATE_LIMITS.freeTierCallDelayMs));
+    } else {
+      setCallDelayMs((prev) =>
+        prev === GEMINI_RATE_LIMITS.freeTierCallDelayMs
+          ? GEMINI_RATE_LIMITS.defaultCallDelayMs
+          : prev,
+      );
+    }
+  }, [workspace.freeTierMode]);
 
   useEffect(() => {
     setActiveTab(evaluationInitialTab);
@@ -113,7 +139,10 @@ export function EvaluationObservabilityView() {
     architectures: EvalArchitecture[],
     overrideConfig?: Partial<EvalConfig> & { alertCount?: number },
   ) => {
-    const count = overrideConfig?.alertCount ?? sampleSize;
+    const rawCount = overrideConfig?.alertCount ?? sampleSize;
+    const count = workspace.freeTierMode
+      ? Math.min(rawCount, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
+      : rawCount;
     const sampleAlerts = selectBalancedEvalSample(workspace.alerts, count);
 
     setIsRunning(true);
@@ -124,8 +153,18 @@ export function EvaluationObservabilityView() {
     );
 
     const effectiveModel = overrideConfig?.model ?? model;
-    const effectiveConcurrency = overrideConfig?.concurrency ?? concurrency;
-    const effectiveRepeat = overrideConfig?.repeatCount ?? repeatCount;
+    const rawConcurrency = overrideConfig?.concurrency ?? concurrency;
+    const effectiveConcurrency = workspace.freeTierMode
+      ? Math.min(rawConcurrency, GEMINI_RATE_LIMITS.freeTierConcurrency)
+      : rawConcurrency;
+    const rawRepeat = overrideConfig?.repeatCount ?? repeatCount;
+    const effectiveRepeat = workspace.freeTierMode
+      ? Math.min(rawRepeat, GEMINI_RATE_LIMITS.freeTierMaxRepeats)
+      : rawRepeat;
+    const rawDelay = overrideConfig?.callDelayMs ?? callDelayMs;
+    const effectiveCallDelay = workspace.freeTierMode
+      ? Math.max(rawDelay, GEMINI_RATE_LIMITS.freeTierCallDelayMs)
+      : rawDelay;
     const effectiveTemp = overrideConfig?.temperature ?? temperature;
     const effectiveChunkSize = overrideConfig?.chunkSize ?? chunkSize;
 
@@ -141,6 +180,8 @@ export function EvaluationObservabilityView() {
           chunkSize: effectiveChunkSize,
           temperature: effectiveTemp,
           concurrency: effectiveConcurrency,
+          callDelayMs: effectiveCallDelay,
+          freeTierMode: workspace.freeTierMode,
           repeatCount: effectiveRepeat,
           caseDatabase: workspace.cases.slice(0, 20),
           knowledgeDocs: workspace.knowledgeDocs,
@@ -272,6 +313,28 @@ export function EvaluationObservabilityView() {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              role="switch"
+              aria-checked={workspace.freeTierMode}
+              disabled={isRunning}
+              onClick={() => setFreeTierMode(!workspace.freeTierMode)}
+              title="Free-tier mode caps eval runs to <= 12 alerts, 1x repeat, concurrency <= 2, and >= 450ms pacing"
+              className={`inline-flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 ${
+                workspace.freeTierMode
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-[#0B1120] border-slate-700 text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  workspace.freeTierMode ? 'bg-emerald-400' : 'bg-slate-500'
+                }`}
+                aria-hidden="true"
+              />
+              <span>Free-tier Mode: {workspace.freeTierMode ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
               disabled={isRunning}
               onClick={() => void runBenchmark(['plain_llm', 'single_agent', 'multi_agent'])}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
@@ -290,7 +353,7 @@ export function EvaluationObservabilityView() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-800">
           <div>
             <label htmlFor="eval-sample-size" className="block text-[11px] text-slate-400 mb-1">
-              Balanced Sample
+              Balanced Sample {workspace.freeTierMode ? `(Max ${GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts})` : ''}
             </label>
             <select
               id="eval-sample-size"
@@ -302,7 +365,13 @@ export function EvaluationObservabilityView() {
               <option value={4}>4 alerts (2 TP / 2 FP)</option>
               <option value={6}>6 alerts (3 TP / 3 FP)</option>
               <option value={9}>9 alerts (stratified)</option>
-              <option value={12}>12 alerts (stratified)</option>
+              <option value={12}>12 alerts (Free-tier cap)</option>
+              <option value={16} disabled={workspace.freeTierMode}>
+                16 alerts {workspace.freeTierMode ? '(Free-tier OFF)' : '(stratified)'}
+              </option>
+              <option value={20} disabled={workspace.freeTierMode}>
+                20 alerts {workspace.freeTierMode ? '(Free-tier OFF)' : '(stratified)'}
+              </option>
             </select>
           </div>
 
@@ -317,15 +386,17 @@ export function EvaluationObservabilityView() {
               onChange={(e) => setModel(e.target.value)}
               className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
             >
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Batch Default)</option>
-              <option value="gemini-4-hydrogen">Hybrid: Hydrogen + Lite</option>
-              <option value="gemini-4-hydrogen-deep">gemini-4-hydrogen (Deep)</option>
+              {GEMINI_ORCHESTRATION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
             <label htmlFor="eval-concurrency" className="block text-[11px] text-slate-400 mb-1">
-              Concurrency
+              Concurrency {workspace.freeTierMode ? `(Max ${GEMINI_RATE_LIMITS.freeTierConcurrency})` : ''}
             </label>
             <select
               id="eval-concurrency"
@@ -335,15 +406,19 @@ export function EvaluationObservabilityView() {
               className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
             >
               <option value={1}>1 worker</option>
-              <option value={2}>2 workers (Balanced)</option>
-              <option value={3}>3 workers</option>
-              <option value={4}>4 workers</option>
+              <option value={2}>2 workers (Balanced Default)</option>
+              <option value={3} disabled={workspace.freeTierMode}>
+                3 workers {workspace.freeTierMode ? '(Free-tier OFF)' : ''}
+              </option>
+              <option value={4} disabled={workspace.freeTierMode}>
+                4 workers {workspace.freeTierMode ? '(Free-tier OFF)' : ''}
+              </option>
             </select>
           </div>
 
           <div>
             <label htmlFor="eval-repeat" className="block text-[11px] text-slate-400 mb-1">
-              Repeat Runs
+              Repeat Runs {workspace.freeTierMode ? `(Max ${GEMINI_RATE_LIMITS.freeTierMaxRepeats}x)` : ''}
             </label>
             <select
               id="eval-repeat"
@@ -353,8 +428,35 @@ export function EvaluationObservabilityView() {
               className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
             >
               <option value={1}>1x (Single Pass)</option>
-              <option value={2}>2x (Consistency Check)</option>
-              <option value={3}>3x (Reliability Audit)</option>
+              <option value={2} disabled={workspace.freeTierMode}>
+                2x (Consistency Check){workspace.freeTierMode ? ' — Free-tier OFF' : ''}
+              </option>
+              <option value={3} disabled={workspace.freeTierMode}>
+                3x (Reliability Audit){workspace.freeTierMode ? ' — Free-tier OFF' : ''}
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="eval-call-delay" className="block text-[11px] text-slate-400 mb-1">
+              Call Delay (Quota Pacing)
+            </label>
+            <select
+              id="eval-call-delay"
+              value={callDelayMs}
+              disabled={isRunning}
+              onChange={(e) => setCallDelayMs(Number(e.target.value))}
+              className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
+            >
+              <option value={0} disabled={workspace.freeTierMode}>
+                0ms (No Delay)
+              </option>
+              <option value={250} disabled={workspace.freeTierMode}>
+                250ms (Standard Default)
+              </option>
+              <option value={450}>450ms (Free-tier Pacing)</option>
+              <option value={750}>750ms (Conservative)</option>
+              <option value={1000}>1000ms (Ultra-Safe)</option>
             </select>
           </div>
 
@@ -391,7 +493,7 @@ export function EvaluationObservabilityView() {
             </select>
           </div>
 
-          <div className="sm:col-span-2 flex flex-col justify-end">
+          <div className="flex flex-col justify-end">
             <label htmlFor="single-arch-select" className="block text-[11px] text-slate-400 mb-1">
               Single Configuration Benchmark
             </label>
@@ -662,9 +764,15 @@ export function EvaluationObservabilityView() {
                                       : `Mixed Fallback (${run.fallbackCount ?? 0})`}
                                   </span>
                                 )}
+                                {run.usedFallbackModel && (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
+                                    fallback model ({run.modelUsed ?? GEMINI_MODELS.fallbackGeneration})
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400">
-                                {run.config.model} · {run.alertCount} alerts · {run.config.repeatCount}x
+                                {run.modelUsed ?? run.config.model} · {run.alertCount} alerts · {run.config.repeatCount}x
+                                {run.freeTierMode ? ' · free-tier' : ''}
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-100 font-semibold">
@@ -853,7 +961,12 @@ export function EvaluationObservabilityView() {
                         failure rates.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {inspectedRun.usedFallbackModel && (
+                        <span className="px-2 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-amber-300 text-[11px] font-mono">
+                          fallback model ({inspectedRun.modelUsed ?? GEMINI_MODELS.fallbackGeneration})
+                        </span>
+                      )}
                       <label htmlFor="inspect-run-select" className="text-xs text-slate-400">
                         Run:
                       </label>
@@ -872,6 +985,22 @@ export function EvaluationObservabilityView() {
                       </select>
                     </div>
                   </div>
+
+                  {inspectedRun.usedFallbackModel &&
+                    inspectedRun.fallbackErrors &&
+                    inspectedRun.fallbackErrors.length > 0 && (
+                      <div
+                        role="status"
+                        className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          Fallback model active ({inspectedRun.requestedModel} →{' '}
+                          <span className="font-mono">{inspectedRun.modelUsed}</span>):{' '}
+                          <span className="font-mono">{inspectedRun.fallbackErrors[0]}</span>
+                        </span>
+                      </div>
+                    )}
 
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                     {/* Confusion Matrix */}

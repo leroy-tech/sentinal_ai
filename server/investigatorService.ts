@@ -1,13 +1,21 @@
 import type { Content, FunctionDeclaration, Schema } from '@google/genai';
 import {
+  DEFAULT_LITE_MODEL,
   DEFAULT_REASONING_MODEL,
   formatCompactGeminiError,
   GeminiClientError,
   generateFunctionCallingTurn,
   generateStructuredJson,
+  isInvalidKeyOrMissingKeyError,
+  sleep,
   ThinkingLevel,
   Type,
 } from './geminiClient.ts';
+import {
+  GEMINI_MODELS,
+  GEMINI_RATE_LIMITS,
+  resolveApiModelId,
+} from '../src/config/geminiModels.ts';
 import { TraceRecorder } from '../src/core/tracing.ts';
 import type { ToolMetadataSummary, ToolRegistry } from '../src/core/toolRegistry.ts';
 import { scoreRisk, riskScoreToSeverity } from '../src/modules/analyzer/deterministicAnalyzer.ts';
@@ -118,18 +126,16 @@ function toFunctionDeclarations(tools: ToolMetadataSummary[]): FunctionDeclarati
 }
 
 function isFatalConfigOrAuthError(err: unknown): boolean {
+  if (isInvalidKeyOrMissingKeyError(err)) {
+    return true;
+  }
   if (err instanceof GeminiClientError) {
     if (err.statusCode === 503 || err.statusCode === 403 || err.statusCode === 400 || err.statusCode === 404) {
       return !err.retryable;
     }
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return (
-    msg.includes('GEMINI_API_KEY') ||
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('PERMISSION_DENIED') ||
-    msg.includes('NOT_FOUND')
-  );
+  return msg.includes('PERMISSION_DENIED') || msg.includes('NOT_FOUND');
 }
 
 function classifyLlmFailureMode(err: unknown): 'timeout' | 'malformed_output' {
@@ -236,6 +242,9 @@ async function runSpecialistFunctionCallingAgent(params: {
   snapshot: AgentFindingSnapshot;
   collectedKbCitations: RetrievedChunk[];
   collectedThreatIntel: string[];
+  usedFallbackModel: boolean;
+  fallbackErrors: string[];
+  actualModelUsed: string;
 }> {
   const {
     profile,
@@ -294,6 +303,9 @@ After running any necessary tools, conclude with a concise JSON block:
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let finalText = '';
+  let agentUsedFallbackModel = false;
+  const agentFallbackErrors: string[] = [];
+  let actualModelUsed = model;
 
   try {
     for (let turn = 0; turn < maxTurns; turn += 1) {
@@ -308,36 +320,29 @@ After running any necessary tools, conclude with a concise JSON block:
 
       let turnResult;
       try {
-        try {
-          turnResult = await generateFunctionCallingTurn({
-            model,
-            systemInstruction,
-            contents,
-            functionDeclarations: turn < maxTurns - 1 ? functionDeclarations : [],
-            thinkingLevel: ThinkingLevel.LOW,
-            timeoutMs,
-            maxRetries: 1,
-          });
-        } catch (primaryErr) {
-          if (isFatalConfigOrAuthError(primaryErr) || model === 'gemini-3.5-flash-lite') {
-            throw primaryErr;
+        turnResult = await generateFunctionCallingTurn({
+          model,
+          systemInstruction,
+          contents,
+          functionDeclarations: turn < maxTurns - 1 ? functionDeclarations : [],
+          thinkingLevel: ThinkingLevel.LOW,
+          timeoutMs,
+          maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+        });
+        actualModelUsed = turnResult.model;
+        if (turnResult.usedFallbackModel) {
+          agentUsedFallbackModel = true;
+          if (turnResult.fallbackError) {
+            agentFallbackErrors.push(turnResult.fallbackError);
+            failureEvents.push({
+              id: `fail_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              mode: 'timeout',
+              agent: profile.role,
+              message: turnResult.fallbackError,
+              recoveredByFallback: true,
+              timestamp: new Date().toISOString(),
+            });
           }
-          failureEvents.push({
-            id: `fail_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            mode: classifyLlmFailureMode(primaryErr),
-            agent: profile.role,
-            message: `${model} fallback to gemini-3.5-flash-lite (${formatCompactGeminiError(primaryErr)})`,
-            recoveredByFallback: true,
-            timestamp: new Date().toISOString(),
-          });
-          turnResult = await generateFunctionCallingTurn({
-            model: 'gemini-3.5-flash-lite',
-            systemInstruction,
-            contents,
-            functionDeclarations: turn < maxTurns - 1 ? functionDeclarations : [],
-            timeoutMs,
-            maxRetries: 1,
-          });
         }
       } catch (err) {
         const mode = classifyLlmFailureMode(err);
@@ -556,7 +561,15 @@ After running any necessary tools, conclude with a concise JSON block:
       summary: parsed.summary,
     };
 
-    return { step, snapshot, collectedKbCitations, collectedThreatIntel };
+    return {
+      step,
+      snapshot,
+      collectedKbCitations,
+      collectedThreatIntel,
+      usedFallbackModel: agentUsedFallbackModel,
+      fallbackErrors: agentFallbackErrors,
+      actualModelUsed,
+    };
   } catch (err) {
     recorder.failSpan(agentSpan.id, err, false);
     throw err;
@@ -568,10 +581,12 @@ export async function runMultiAgentInvestigation(
   onEvent?: (event: InvestigatorStreamEvent) => void,
 ): Promise<InvestigatorRunResult> {
   const requestedModel = request.model?.trim() || DEFAULT_REASONING_MODEL;
-  const isAllDeep = requestedModel === 'gemini-4-hydrogen-deep';
-  const isAllLite = requestedModel === 'gemini-3.5-flash-lite';
-  const primaryModel = isAllLite ? 'gemini-3.5-flash-lite' : DEFAULT_REASONING_MODEL;
-  const specialistModel = isAllDeep ? DEFAULT_REASONING_MODEL : 'gemini-3.5-flash-lite';
+  const isAllDeep =
+    requestedModel === 'gemini-4-hydrogen-deep' ||
+    requestedModel === GEMINI_MODELS.generation;
+  const isAllLite = requestedModel === DEFAULT_LITE_MODEL;
+  const primaryModel = isAllLite ? DEFAULT_LITE_MODEL : resolveApiModelId(requestedModel, DEFAULT_REASONING_MODEL);
+  const specialistModel = isAllDeep ? DEFAULT_REASONING_MODEL : DEFAULT_LITE_MODEL;
 
   const securityMode: SecurityTestMode = request.securityMode ?? 'hardened';
   const maxTurns = request.maxToolTurnsPerAgent ?? 4;
@@ -633,6 +648,10 @@ export async function runMultiAgentInvestigation(
     ];
     let orchestratorThought = `Coordinating 5 specialized agents across ${deterministicAnalysis.entities.urls.length} URLs, ${deterministicAnalysis.entities.domains.length} domains, and ${deterministicAnalysis.entities.ips.length} IPs.`;
 
+    let investigationUsedFallbackModel = false;
+    const investigationFallbackErrors: string[] = [];
+    let finalModelUsed = primaryModel;
+
     try {
       const planSchema = {
         type: Type.OBJECT,
@@ -656,37 +675,30 @@ export async function runMultiAgentInvestigation(
       const planPrompt = `Case ${request.caseId} (${request.title}).
 ${wrapUntrusted(request.rawContent.slice(0, 1000), securityMode)}`;
 
-      let planRes;
-      try {
-        planRes = await generateStructuredJson<{ plan: string[]; focusNote: string }>({
-          model: primaryModel,
-          thinkingLevel: ThinkingLevel.LOW,
-          timeoutMs: 12000,
-          maxRetries: 0,
-          systemInstruction: planSystemInstruction,
-          prompt: planPrompt,
-          responseSchema: planSchema,
-        });
-      } catch (primaryPlanErr) {
-        if (isFatalConfigOrAuthError(primaryPlanErr) || primaryModel === 'gemini-3.5-flash-lite') {
-          throw primaryPlanErr;
+      const planRes = await generateStructuredJson<{ plan: string[]; focusNote: string }>({
+        model: primaryModel,
+        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 12000,
+        maxRetries: 1,
+        systemInstruction: planSystemInstruction,
+        prompt: planPrompt,
+        responseSchema: planSchema,
+      });
+
+      finalModelUsed = planRes.model;
+      if (planRes.usedFallbackModel) {
+        investigationUsedFallbackModel = true;
+        if (planRes.fallbackError) {
+          investigationFallbackErrors.push(planRes.fallbackError);
+          failureEvents.push({
+            id: `fail_${Date.now()}_plan_primary`,
+            mode: 'timeout',
+            agent: 'orchestrator',
+            message: planRes.fallbackError,
+            recoveredByFallback: true,
+            timestamp: new Date().toISOString(),
+          });
         }
-        failureEvents.push({
-          id: `fail_${Date.now()}_plan_primary`,
-          mode: classifyLlmFailureMode(primaryPlanErr),
-          agent: 'orchestrator',
-          message: `Orchestrator ${primaryModel} fallback to gemini-3.5-flash-lite (${formatCompactGeminiError(primaryPlanErr)})`,
-          recoveredByFallback: true,
-          timestamp: new Date().toISOString(),
-        });
-        planRes = await generateStructuredJson<{ plan: string[]; focusNote: string }>({
-          model: 'gemini-3.5-flash-lite',
-          timeoutMs: 12000,
-          maxRetries: 1,
-          systemInstruction: planSystemInstruction,
-          prompt: planPrompt,
-          responseSchema: planSchema,
-        });
       }
 
       if (Array.isArray(planRes.data.plan) && planRes.data.plan.length > 0) {
@@ -751,7 +763,14 @@ ${wrapUntrusted(request.rawContent.slice(0, 1000), securityMode)}`;
     });
     steps.push(detRun.step);
     snapshots.push(detRun.snapshot);
+    if (detRun.usedFallbackModel) {
+      investigationUsedFallbackModel = true;
+      investigationFallbackErrors.push(...detRun.fallbackErrors);
+      finalModelUsed = detRun.actualModelUsed;
+    }
     onEvent?.({ type: 'step', step: detRun.step });
+
+    await sleep(GEMINI_RATE_LIMITS.defaultCallDelayMs);
 
     // 3. Agent 2: Investigation Agent
     onEvent?.({
@@ -784,7 +803,14 @@ ${wrapUntrusted(request.rawContent, securityMode)}`,
     });
     steps.push(invRun.step);
     snapshots.push(invRun.snapshot);
+    if (invRun.usedFallbackModel) {
+      investigationUsedFallbackModel = true;
+      investigationFallbackErrors.push(...invRun.fallbackErrors);
+      finalModelUsed = invRun.actualModelUsed;
+    }
     onEvent?.({ type: 'step', step: invRun.step });
+
+    await sleep(GEMINI_RATE_LIMITS.defaultCallDelayMs);
 
     // 4. Agent 3: Threat Intel Agent
     onEvent?.({
@@ -820,7 +846,14 @@ Call lookup_threat_intel, check_url_reputation (if URLs exist), and search_knowl
     snapshots.push(tiRun.snapshot);
     allKbCitations.push(...tiRun.collectedKbCitations);
     allThreatIntel.push(...tiRun.collectedThreatIntel);
+    if (tiRun.usedFallbackModel) {
+      investigationUsedFallbackModel = true;
+      investigationFallbackErrors.push(...tiRun.fallbackErrors);
+      finalModelUsed = tiRun.actualModelUsed;
+    }
     onEvent?.({ type: 'step', step: tiRun.step });
+
+    await sleep(GEMINI_RATE_LIMITS.defaultCallDelayMs);
 
     // 5. Agent 4: Response Agent
     onEvent?.({ type: 'agent_started', agent: 'response', title: responseProfile.name });
@@ -849,6 +882,11 @@ Check query_case_history if helpful, and specify exact simulated containment ste
     });
     steps.push(respRun.step);
     snapshots.push(respRun.snapshot);
+    if (respRun.usedFallbackModel) {
+      investigationUsedFallbackModel = true;
+      investigationFallbackErrors.push(...respRun.fallbackErrors);
+      finalModelUsed = respRun.actualModelUsed;
+    }
     onEvent?.({ type: 'step', step: respRun.step });
 
     // 6. Consistency Checker (evaluates cross-agent consensus)
@@ -985,37 +1023,30 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
         }>;
       };
 
-      let reportRes;
-      try {
-        reportRes = await generateStructuredJson<ReportShape>({
-          model: primaryModel,
-          thinkingLevel: ThinkingLevel.LOW,
-          timeoutMs: 12000,
-          maxRetries: 0,
-          systemInstruction: systemPromptReport,
-          prompt: reportPrompt,
-          responseSchema: reportSchema,
-        });
-      } catch (primaryErr) {
-        if (isFatalConfigOrAuthError(primaryErr) || primaryModel === 'gemini-3.5-flash-lite') {
-          throw primaryErr;
+      const reportRes = await generateStructuredJson<ReportShape>({
+        model: primaryModel,
+        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 12000,
+        maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+        systemInstruction: systemPromptReport,
+        prompt: reportPrompt,
+        responseSchema: reportSchema,
+      });
+
+      finalModelUsed = reportRes.model;
+      if (reportRes.usedFallbackModel) {
+        investigationUsedFallbackModel = true;
+        if (reportRes.fallbackError) {
+          investigationFallbackErrors.push(reportRes.fallbackError);
+          failureEvents.push({
+            id: `fail_${Date.now()}_report_primary`,
+            mode: 'timeout',
+            agent: 'reporting',
+            message: reportRes.fallbackError,
+            recoveredByFallback: true,
+            timestamp: new Date().toISOString(),
+          });
         }
-        failureEvents.push({
-          id: `fail_${Date.now()}_report_primary`,
-          mode: classifyLlmFailureMode(primaryErr),
-          agent: 'reporting',
-          message: `Reporting ${primaryModel} fallback to gemini-3.5-flash-lite (${formatCompactGeminiError(primaryErr)})`,
-          recoveredByFallback: true,
-          timestamp: new Date().toISOString(),
-        });
-        reportRes = await generateStructuredJson<ReportShape>({
-          model: 'gemini-3.5-flash-lite',
-          timeoutMs: 12000,
-          maxRetries: 1,
-          systemInstruction: systemPromptReport,
-          prompt: reportPrompt,
-          responseSchema: reportSchema,
-        });
       }
 
       repUsage = reportRes.usage;
@@ -1155,6 +1186,12 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
     const recoveredFallbackCount = failureEvents.filter((f) => f.recoveredByFallback).length;
     report.executionOrigin = recoveredFallbackCount > 0 ? 'mixed_fallback' : 'live_gemini';
     report.fallbackCount = recoveredFallbackCount;
+    report.requestedModel = requestedModel;
+    report.modelUsed = finalModelUsed;
+    report.usedFallbackModel = investigationUsedFallbackModel;
+    if (investigationFallbackErrors.length > 0) {
+      report.fallbackError = Array.from(new Set(investigationFallbackErrors)).join(' | ');
+    }
 
     const finishedTrace = recorder.finishTrace(trace.id);
     if (failureEvents.length > 0) {

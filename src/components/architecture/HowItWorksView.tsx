@@ -16,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_MODELS } from '../../config/geminiModels';
 import type { AgentRole, ModuleRoute } from '../../types/sentinel';
 
 interface PipelineStage {
@@ -389,7 +390,7 @@ export function HowItWorksView() {
             </span>{' '}
             &amp;{' '}
             <span className="font-mono text-slate-300">
-              {serverHealth?.models.embedding ?? 'gemini-embedding-2'}
+              {serverHealth?.models.embedding ?? GEMINI_MODELS.embedding}
             </span>
             .
           </p>

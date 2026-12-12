@@ -12,6 +12,7 @@ import {
   selectBalancedEvalSample,
   verdictToPositivePrediction,
 } from './evalMetrics';
+import { GEMINI_MODELS } from '../../config/geminiModels';
 import type { EvalRunResult, ExecutionTrace } from '../../types/sentinel';
 
 test('verdictToPositivePrediction flags Phishing and Suspicious as positive', () => {
@@ -163,7 +164,7 @@ test('generateResearchNotesMarkdown and buildEvalRunsCsv emit reproducible table
       id: `cfg_${id}`,
       name: arch,
       architecture: arch,
-      model: 'gemini-3.5-flash-lite',
+      model: GEMINI_MODELS.lite,
       promptsVersion: 'v2.2-hardened-soc',
       chunkSize: 800,
       temperature: 0,
@@ -226,7 +227,7 @@ test('generateResearchNotesMarkdown emits Unavailable when judgeScores is omitte
       id: 'cfg_no_judge',
       name: 'plain_llm',
       architecture: 'plain_llm',
-      model: 'gemini-3.5-flash-lite',
+      model: GEMINI_MODELS.lite,
       concurrency: 1,
       repeatCount: 1,
       inputCostPerMillion: 0.15,

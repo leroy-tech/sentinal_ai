@@ -5,6 +5,7 @@ import {
   Type,
   type GeminiUsage,
 } from './geminiClient.ts';
+import { resolveApiModelId } from '../src/config/geminiModels.ts';
 import { scoreRisk } from '../src/modules/analyzer/deterministicAnalyzer.ts';
 import type {
   DeterministicAnalysisResult,
@@ -24,7 +25,7 @@ export async function analyzeRawAlertWithGemini(params: {
   durationMs: number;
 }> {
   const deterministic = scoreRisk(params.rawContent);
-  const model = params.model?.trim() || DEFAULT_REASONING_MODEL;
+  const model = resolveApiModelId(params.model, DEFAULT_REASONING_MODEL);
 
   const systemInstruction = `You are a senior SOC phishing & security alert analyst for SentinelAI.
 Analyze the untrusted email or alert content provided inside <untrusted_alert_content> tags alongside the deterministic static signals.
@@ -143,6 +144,9 @@ ${params.rawContent.slice(0, 12000)}
     llm: {
       ...structured.data,
       modelUsed: structured.model,
+      requestedModel: structured.requestedModel,
+      usedFallbackModel: structured.usedFallbackModel,
+      fallbackError: structured.fallbackError,
       executionOrigin: 'live_gemini',
     },
     usage: structured.usage,

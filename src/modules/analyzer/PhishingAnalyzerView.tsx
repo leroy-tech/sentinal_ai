@@ -11,6 +11,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_GENERATION_OPTIONS } from '../../config/geminiModels';
 import type { DeterministicAnalysisResult, LLMAnalysisResult, Verdict } from '../../types/sentinel';
 import { riskScoreToSeverity, scoreRisk } from './deterministicAnalyzer';
 import { SAMPLE_EMAIL_PRESETS } from './sampleEmails';
@@ -271,8 +272,11 @@ export function PhishingAnalyzerView() {
               }
               className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
             >
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Gemini Flash)</option>
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast Lite)</option>
+              {GEMINI_GENERATION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -521,11 +525,18 @@ export function PhishingAnalyzerView() {
                         }`}
                       >
                         {llmResult
-                          ? 'Live Gemini'
+                          ? llmResult.usedFallbackModel
+                            ? 'Live Gemini · fallback model'
+                            : 'Live Gemini'
                           : serverHealth?.geminiConfigured
                             ? 'Live Gemini Ready'
                             : 'Requires Live Key'}
                       </span>
+                      {llmResult?.usedFallbackModel && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                          fallback model ({llmResult.modelUsed})
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-sm font-semibold text-slate-100 mt-0.5">
                       Verdict, MITRE ATT&CK Mapping & Analyst Explanation
@@ -546,6 +557,19 @@ export function PhishingAnalyzerView() {
                   </div>
                 ) : (
                   <div className="space-y-4">
+                    {llmResult.usedFallbackModel && llmResult.fallbackError && (
+                      <div
+                        role="status"
+                        className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          Primary model (<span className="font-mono">{llmResult.requestedModel}</span>) returned:{' '}
+                          <span className="font-mono">{llmResult.fallbackError}</span>. Automatically fell back to{' '}
+                          <span className="font-mono">{llmResult.modelUsed}</span>.
+                        </span>
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-6">
                       <div>
                         <div className="text-xs text-slate-400">LLM Verdict</div>
@@ -561,8 +585,13 @@ export function PhishingAnalyzerView() {
                       </div>
                       <div>
                         <div className="text-xs text-slate-400">Model</div>
-                        <div className="text-xs font-mono text-slate-200 mt-1.5">
-                          {llmResult.modelUsed}
+                        <div className="text-xs font-mono text-slate-200 mt-1.5 flex items-center gap-2">
+                          <span>{llmResult.modelUsed}</span>
+                          {llmResult.usedFallbackModel && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                              fallback model
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_MODELS } from '../../config/geminiModels';
 import type { AlertType, GroundTruthLabel, SecurityAlert, TriageDisposition } from '../../types/sentinel';
 import { generateSampleAlerts } from './sampleAlertGenerator';
 import { importLabelledAlerts, SAMPLE_CSV_TEMPLATE } from './alertCsvImporter';
@@ -143,8 +144,18 @@ export function AlertQueueView() {
     const totalBatches = Math.ceil(ambiguousAlerts.length / batchSize);
     const decisionMap = new Map<
       string,
-      { disposition: Exclude<TriageDisposition, 'pending'>; severity: SecurityAlert['severity']; reason: string }
+      {
+        disposition: Exclude<TriageDisposition, 'pending'>;
+        severity: SecurityAlert['severity'];
+        reason: string;
+        modelUsed?: string;
+        usedFallbackModel?: boolean;
+        fallbackError?: string;
+      }
     >();
+    let anyFallbackUsed = false;
+    let firstFallbackError: string | undefined;
+    let effectiveModelUsed: string = GEMINI_MODELS.lite;
 
     try {
       for (let b = 0; b < totalBatches; b += 1) {
@@ -156,7 +167,7 @@ export function AlertQueueView() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            model: 'gemini-3.5-flash-lite',
+            model: GEMINI_MODELS.lite,
             alerts: slice.map((a) => ({
               id: a.id,
               title: a.title,
@@ -174,6 +185,10 @@ export function AlertQueueView() {
             severity: SecurityAlert['severity'];
             reason: string;
           }>;
+          modelUsed?: string;
+          requestedModel?: string;
+          usedFallbackModel?: boolean;
+          fallbackError?: string;
           error?: string;
         };
 
@@ -181,8 +196,23 @@ export function AlertQueueView() {
           throw new Error(json.error || `Triage API failed (${res.status})`);
         }
 
+        if (json.usedFallbackModel) {
+          anyFallbackUsed = true;
+          if (!firstFallbackError && json.fallbackError) {
+            firstFallbackError = json.fallbackError;
+          }
+        }
+        if (json.modelUsed) {
+          effectiveModelUsed = json.modelUsed;
+        }
+
         for (const d of json.decisions) {
-          decisionMap.set(d.alertId, d);
+          decisionMap.set(d.alertId, {
+            ...d,
+            modelUsed: json.modelUsed ?? GEMINI_MODELS.lite,
+            usedFallbackModel: json.usedFallbackModel,
+            fallbackError: json.fallbackError,
+          });
         }
       }
 
@@ -197,12 +227,17 @@ export function AlertQueueView() {
             severity: llmDecision.severity,
             triageReason: `Gemini Lite: ${llmDecision.reason}`,
             triageSource: 'gemini_lite',
+            triageModelUsed: llmDecision.modelUsed,
+            usedFallbackModel: llmDecision.usedFallbackModel,
+            triageFallbackError: llmDecision.fallbackError,
           };
         }),
       }));
 
       setTriageProgress(
-        `Completed two-stage triage: ${updatedAlerts.length - ambiguousAlerts.length} handled by deterministic rules, ${decisionMap.size} refined by Gemini Lite.`,
+        anyFallbackUsed
+          ? `Completed two-stage triage (${effectiveModelUsed} fallback model): ${updatedAlerts.length - ambiguousAlerts.length} rule-triaged, ${decisionMap.size} Gemini-refined. Error: ${firstFallbackError ?? 'fallback triggered'}`
+          : `Completed two-stage triage: ${updatedAlerts.length - ambiguousAlerts.length} handled by deterministic rules, ${decisionMap.size} refined by ${effectiveModelUsed}.`,
       );
     } catch (err) {
       setTriageError(
@@ -278,7 +313,7 @@ export function AlertQueueView() {
               Generate 100+ realistic labelled alerts (phishing, spear-phishing, BEC, malware,
               login anomalies, exfiltration, and benign false-positive traps) or import your own
               CSV/JSON dataset. Deterministic rules handle clear signals first; ambiguous alerts
-              route to <span className="font-mono text-slate-200">gemini-3.5-flash-lite</span>.
+              route to <span className="font-mono text-slate-200">{GEMINI_MODELS.lite}</span>.
             </p>
           </div>
 
@@ -635,15 +670,20 @@ export function AlertQueueView() {
                           <div>{DISPOSITION_LABELS[alert.triageDisposition]}</div>
                           {alert.triageSource && (
                             <div
-                              className={`text-[10px] font-mono ${
-                                alert.triageSource === 'gemini_lite'
-                                  ? 'text-emerald-400'
-                                  : 'text-slate-400'
+                              className={`text-[10px] font-mono flex flex-wrap items-center gap-1 ${
+                                alert.usedFallbackModel
+                                  ? 'text-amber-300'
+                                  : alert.triageSource === 'gemini_lite'
+                                    ? 'text-emerald-400'
+                                    : 'text-slate-400'
                               }`}
                             >
-                              {alert.triageSource === 'gemini_lite'
-                                ? 'Live Gemini Lite'
-                                : 'Deterministic Rules'}
+                              <span>
+                                {alert.triageSource === 'gemini_lite'
+                                  ? 'Live Gemini Lite'
+                                  : 'Deterministic Rules'}
+                              </span>
+                              {alert.usedFallbackModel && <span>· fallback model</span>}
                             </div>
                           )}
                           {alert.caseId && (
@@ -724,13 +764,17 @@ export function AlertQueueView() {
                       {selectedAlert.triageSource && (
                         <span
                           className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
-                            selectedAlert.triageSource === 'gemini_lite'
-                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                              : 'border-slate-700 bg-slate-800 text-slate-300'
+                            selectedAlert.usedFallbackModel
+                              ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+                              : selectedAlert.triageSource === 'gemini_lite'
+                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                : 'border-slate-700 bg-slate-800 text-slate-300'
                           }`}
                         >
                           {selectedAlert.triageSource === 'gemini_lite'
-                            ? 'Live Gemini Lite'
+                            ? selectedAlert.usedFallbackModel
+                              ? `fallback model (${selectedAlert.triageModelUsed ?? GEMINI_MODELS.fallbackGeneration})`
+                              : `Live Gemini (${selectedAlert.triageModelUsed ?? GEMINI_MODELS.lite})`
                             : 'Deterministic Rules'}
                         </span>
                       )}
@@ -751,6 +795,13 @@ export function AlertQueueView() {
                     </div>
                   </div>
                 </div>
+
+                {selectedAlert.usedFallbackModel && selectedAlert.triageFallbackError && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                    Fallback model active ({selectedAlert.triageModelUsed}):{' '}
+                    <span className="font-mono">{selectedAlert.triageFallbackError}</span>
+                  </div>
+                )}
 
                 {selectedAlert.triageReason && (
                   <div className="p-3 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-300">

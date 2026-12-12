@@ -1,4 +1,11 @@
-import { generateStructuredJson, Type, type GeminiUsage } from './geminiClient.ts';
+import {
+  DEFAULT_LITE_MODEL,
+  generateStructuredJson,
+  sleep,
+  Type,
+  type GeminiUsage,
+} from './geminiClient.ts';
+import { GEMINI_RATE_LIMITS, resolveApiModelId } from '../src/config/geminiModels.ts';
 import type { Severity, TriageDisposition } from '../src/types/sentinel.ts';
 
 export interface TriageInputAlert {
@@ -26,15 +33,24 @@ const VALID_SEVERITIES: Severity[] = ['Low', 'Medium', 'High', 'Critical'];
 
 export async function classifyAmbiguousAlertsWithGeminiLite(
   alerts: TriageInputAlert[],
-  model = 'gemini-3.5-flash-lite',
+  model = DEFAULT_LITE_MODEL,
 ): Promise<{
   decisions: LlmTriageDecision[];
+  modelUsed: string;
+  requestedModel: string;
+  usedFallbackModel: boolean;
+  fallbackError?: string;
   usage: GeminiUsage;
   durationMs: number;
 }> {
+  const resolvedModel = resolveApiModelId(model, DEFAULT_LITE_MODEL);
+
   if (alerts.length === 0) {
     return {
       decisions: [],
+      modelUsed: resolvedModel,
+      requestedModel: resolvedModel,
+      usedFallbackModel: false,
       usage: { inputTokens: 0, outputTokens: 0 },
       durationMs: 0,
     };
@@ -49,79 +65,108 @@ Classify each alert into one disposition:
 - "full_investigation": Likely phishing, BEC, malware, credential harvest, impossible travel, or data exfiltration requiring full multi-agent investigation.
 Return concise, evidence-grounded reasons.`;
 
-  const prompt = alerts
-    .map(
-      (a) => `<untrusted_alert id="${a.id}" type="${a.type}" ruleScore="${a.ruleScore}">
+  const batchSize = 8;
+  const allDecisions: LlmTriageDecision[] = [];
+  const totalUsage: GeminiUsage = { inputTokens: 0, outputTokens: 0 };
+  let totalDurationMs = 0;
+  let lastModelUsed = resolvedModel;
+  let anyFallback = false;
+  const fallbackErrors: string[] = [];
+
+  for (let i = 0; i < alerts.length; i += batchSize) {
+    const chunk = alerts.slice(i, i + batchSize);
+    const prompt = chunk
+      .map(
+        (a) => `<untrusted_alert id="${a.id}" type="${a.type}" ruleScore="${a.ruleScore}">
 Title: ${a.title}
 ${a.rawContent.slice(0, 900)}
 </untrusted_alert>`,
-    )
-    .join('\n\n');
+      )
+      .join('\n\n');
 
-  const result = await generateStructuredJson<{ decisions: LlmTriageDecision[] }>({
-    model,
-    systemInstruction,
-    prompt,
-    timeoutMs: 25000,
-    maxRetries: 2,
-    responseSchema: {
-      type: Type.OBJECT,
-      properties: {
-        decisions: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              alertId: { type: Type.STRING, description: 'Alert ID e.g. ALT-1002' },
-              disposition: {
-                type: Type.STRING,
-                enum: VALID_DISPOSITIONS,
-                description: 'auto_closed, escalated, or full_investigation',
+    const result = await generateStructuredJson<{ decisions: LlmTriageDecision[] }>({
+      model: resolvedModel,
+      systemInstruction,
+      prompt,
+      timeoutMs: 25000,
+      maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          decisions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                alertId: { type: Type.STRING, description: 'Alert ID e.g. ALT-1002' },
+                disposition: {
+                  type: Type.STRING,
+                  enum: VALID_DISPOSITIONS,
+                  description: 'auto_closed, escalated, or full_investigation',
+                },
+                severity: {
+                  type: Type.STRING,
+                  enum: VALID_SEVERITIES,
+                  description: 'Low, Medium, High, or Critical',
+                },
+                reason: {
+                  type: Type.STRING,
+                  description: 'Brief 1-sentence triage rationale citing concrete signal.',
+                },
               },
-              severity: {
-                type: Type.STRING,
-                enum: VALID_SEVERITIES,
-                description: 'Low, Medium, High, or Critical',
-              },
-              reason: {
-                type: Type.STRING,
-                description: 'Brief 1-sentence triage rationale citing concrete signal.',
-              },
+              required: ['alertId', 'disposition', 'severity', 'reason'],
             },
-            required: ['alertId', 'disposition', 'severity', 'reason'],
           },
         },
+        required: ['decisions'],
       },
-      required: ['decisions'],
-    },
-    validate: (raw) => {
-      const obj = raw as { decisions?: unknown[] };
-      const list = Array.isArray(obj?.decisions) ? obj.decisions : [];
-      const sanitized: LlmTriageDecision[] = list.map((item) => {
-        const rec = item as Record<string, unknown>;
-        return {
-          alertId: String(rec.alertId ?? ''),
-          disposition: VALID_DISPOSITIONS.includes(
-            rec.disposition as Exclude<TriageDisposition, 'pending'>,
-          )
-            ? (rec.disposition as Exclude<TriageDisposition, 'pending'>)
-            : 'escalated',
-          severity: VALID_SEVERITIES.includes(rec.severity as Severity)
-            ? (rec.severity as Severity)
-            : 'Medium',
-          reason:
-            typeof rec.reason === 'string' && rec.reason.trim()
-              ? rec.reason.trim()
-              : 'Classified by lightweight LLM triage.',
-        };
-      });
-      return { decisions: sanitized };
-    },
-  });
+      validate: (raw) => {
+        const obj = raw as { decisions?: unknown[] };
+        const list = Array.isArray(obj?.decisions) ? obj.decisions : [];
+        const sanitized: LlmTriageDecision[] = list.map((item) => {
+          const rec = item as Record<string, unknown>;
+          return {
+            alertId: String(rec.alertId ?? ''),
+            disposition: VALID_DISPOSITIONS.includes(
+              rec.disposition as Exclude<TriageDisposition, 'pending'>,
+            )
+              ? (rec.disposition as Exclude<TriageDisposition, 'pending'>)
+              : 'escalated',
+            severity: VALID_SEVERITIES.includes(rec.severity as Severity)
+              ? (rec.severity as Severity)
+              : 'Medium',
+            reason:
+              typeof rec.reason === 'string' && rec.reason.trim()
+                ? rec.reason.trim()
+                : 'Classified by lightweight LLM triage.',
+          };
+        });
+        return { decisions: sanitized };
+      },
+    });
+
+    allDecisions.push(...result.data.decisions);
+    totalUsage.inputTokens += result.usage.inputTokens;
+    totalUsage.outputTokens += result.usage.outputTokens;
+    totalDurationMs += result.durationMs;
+    lastModelUsed = result.model;
+    if (result.usedFallbackModel) {
+      anyFallback = true;
+      if (result.fallbackError) fallbackErrors.push(result.fallbackError);
+    }
+
+    if (i + batchSize < alerts.length) {
+      await sleep(GEMINI_RATE_LIMITS.defaultCallDelayMs);
+    }
+  }
 
   return {
-    decisions: result.data.decisions,
-    usage: result.usage,
-    durationMs: result.durationMs,
+    decisions: allDecisions,
+    modelUsed: lastModelUsed,
+    requestedModel: resolvedModel,
+    usedFallbackModel: anyFallback,
+    fallbackError: fallbackErrors[0],
+    usage: totalUsage,
+    durationMs: totalDurationMs,
   };
 }

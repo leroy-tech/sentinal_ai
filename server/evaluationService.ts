@@ -1,13 +1,21 @@
 import type { Content, FunctionDeclaration, Schema } from '@google/genai';
 import {
+  DEFAULT_LITE_MODEL,
   DEFAULT_REASONING_MODEL,
   formatCompactGeminiError,
   GeminiClientError,
   generateFunctionCallingTurn,
   generateStructuredJson,
+  isInvalidKeyOrMissingKeyError,
+  sleep,
   ThinkingLevel,
   Type,
 } from './geminiClient.ts';
+import {
+  GEMINI_MODELS,
+  GEMINI_RATE_LIMITS,
+  resolveApiModelId,
+} from '../src/config/geminiModels.ts';
 import {
   calculateEstimatedCost,
   DEFAULT_GEMINI_FLASH_PRICING,
@@ -52,11 +60,56 @@ export interface EvaluationRunRequest {
   chunkSize?: number;
   temperature?: number;
   concurrency?: number;
+  callDelayMs?: number;
+  freeTierMode?: boolean;
   repeatCount?: number;
   caseDatabase?: SecurityCase[];
   knowledgeDocs?: KnowledgeDocument[];
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
+}
+
+export function applyFreeTierEvalBounds(params: {
+  alerts: SecurityAlert[];
+  freeTierMode?: boolean;
+  concurrency?: number;
+  repeatCount?: number;
+  callDelayMs?: number;
+}): {
+  alerts: SecurityAlert[];
+  freeTierMode: boolean;
+  concurrency: number;
+  repeatCount: number;
+  callDelayMs: number;
+} {
+  const freeTierMode = Boolean(params.freeTierMode);
+  const requestedConcurrency = Math.max(
+    1,
+    Math.min(4, Math.round(params.concurrency ?? GEMINI_RATE_LIMITS.defaultConcurrency)),
+  );
+  const requestedRepeat = Math.max(1, Math.min(3, Math.round(params.repeatCount ?? 1)));
+  const requestedDelay = Math.max(
+    0,
+    Math.min(5000, Math.round(params.callDelayMs ?? GEMINI_RATE_LIMITS.defaultCallDelayMs)),
+  );
+
+  if (!freeTierMode) {
+    return {
+      alerts: params.alerts,
+      freeTierMode: false,
+      concurrency: requestedConcurrency,
+      repeatCount: requestedRepeat,
+      callDelayMs: requestedDelay,
+    };
+  }
+
+  return {
+    alerts: params.alerts.slice(0, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts),
+    freeTierMode: true,
+    concurrency: Math.min(requestedConcurrency, GEMINI_RATE_LIMITS.freeTierConcurrency),
+    repeatCount: Math.min(requestedRepeat, GEMINI_RATE_LIMITS.freeTierMaxRepeats),
+    callDelayMs: Math.max(requestedDelay, GEMINI_RATE_LIMITS.freeTierCallDelayMs),
+  };
 }
 
 export type EvaluationStreamEvent =
@@ -101,6 +154,9 @@ export type EvaluationStreamEvent =
 const VALID_VERDICTS: Verdict[] = ['Phishing', 'Suspicious', 'Legit'];
 
 function isFatalConfigOrAuthError(err: unknown): boolean {
+  if (isInvalidKeyOrMissingKeyError(err)) {
+    return true;
+  }
   if (err instanceof GeminiClientError) {
     if (
       err.statusCode === 503 ||
@@ -112,12 +168,7 @@ function isFatalConfigOrAuthError(err: unknown): boolean {
     }
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return (
-    msg.includes('GEMINI_API_KEY') ||
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('PERMISSION_DENIED') ||
-    msg.includes('NOT_FOUND')
-  );
+  return msg.includes('PERMISSION_DENIED') || msg.includes('NOT_FOUND');
 }
 
 function classifyEvalFailureMode(err: unknown): 'timeout' | 'malformed_output' {
@@ -251,9 +302,12 @@ async function runPlainLlmAlertEval(params: {
   outputTokens: number;
   trace: ExecutionTrace;
   failureEvents: FailureEvent[];
+  modelUsed: string;
+  usedFallbackModel: boolean;
+  fallbackError?: string;
 }> {
   const { alert, model, temperature, pricing } = params;
-  const effectiveModel = model === 'gemini-4-hydrogen-deep' ? 'gemini-4-hydrogen' : model;
+  const effectiveModel = resolveApiModelId(model, DEFAULT_REASONING_MODEL);
   const recorder = new TraceRecorder(pricing);
   const trace = recorder.createTrace({
     label: `Plain LLM · ${alert.id}`,
@@ -284,6 +338,9 @@ ${alert.rawContent}
   let explanation = '';
   let inputTokens = 0;
   let outputTokens = 0;
+  let modelUsed = effectiveModel;
+  let usedFallbackModel = false;
+  let fallbackError: string | undefined;
 
   try {
     const schema = {
@@ -316,48 +373,27 @@ ${alert.rawContent}
       };
     };
 
-    let res;
-    try {
-      res = await generateStructuredJson<{
-        verdict: Verdict;
-        confidence: number;
-        explanation: string;
-      }>({
-        model: effectiveModel,
-        systemInstruction,
-        prompt,
-        temperature,
-        thinkingLevel: effectiveModel.startsWith('gemini-4') ? ThinkingLevel.LOW : undefined,
-        timeoutMs: 14000,
-        maxRetries: 1,
-        responseSchema: schema,
-        validate: validateFn,
-      });
-    } catch (primaryErr) {
-      if (isFatalConfigOrAuthError(primaryErr) || effectiveModel === 'gemini-3.5-flash-lite') {
-        throw primaryErr;
-      }
-      failureEvents.push(
-        makeFailureEvent(
-          classifyEvalFailureMode(primaryErr),
-          `Plain LLM ${effectiveModel} fallback to gemini-3.5-flash-lite (${formatCompactGeminiError(primaryErr)})`,
-          true,
-        ),
-      );
-      res = await generateStructuredJson<{
-        verdict: Verdict;
-        confidence: number;
-        explanation: string;
-      }>({
-        model: 'gemini-3.5-flash-lite',
-        systemInstruction,
-        prompt,
-        temperature,
-        timeoutMs: 14000,
-        maxRetries: 1,
-        responseSchema: schema,
-        validate: validateFn,
-      });
+    const res = await generateStructuredJson<{
+      verdict: Verdict;
+      confidence: number;
+      explanation: string;
+    }>({
+      model: effectiveModel,
+      systemInstruction,
+      prompt,
+      temperature,
+      thinkingLevel: ThinkingLevel.LOW,
+      timeoutMs: 14000,
+      maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+      responseSchema: schema,
+      validate: validateFn,
+    });
+
+    modelUsed = res.model;
+    usedFallbackModel = res.usedFallbackModel;
+    fallbackError = res.fallbackError;
+    if (res.usedFallbackModel && res.fallbackError) {
+      failureEvents.push(makeFailureEvent('timeout', res.fallbackError, true));
     }
 
     verdict = res.data.verdict;
@@ -406,6 +442,9 @@ ${alert.rawContent}
     outputTokens,
     trace: finishedTrace,
     failureEvents,
+    modelUsed,
+    usedFallbackModel,
+    fallbackError,
   };
 }
 
@@ -424,10 +463,15 @@ async function runSingleAgentAlertEval(params: {
   outputTokens: number;
   trace: ExecutionTrace;
   failureEvents: FailureEvent[];
+  modelUsed: string;
+  usedFallbackModel: boolean;
+  fallbackError?: string;
 }> {
   const { alert, model, temperature, caseDatabase, knowledgeDocs, pricing } = params;
   const effectiveToolModel =
-    model === 'gemini-4-hydrogen-deep' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+    model === GEMINI_MODELS.generation || model === 'gemini-4-hydrogen-deep'
+      ? GEMINI_MODELS.generation
+      : DEFAULT_LITE_MODEL;
 
   const recorder = new TraceRecorder(pricing);
   const trace = recorder.createTrace({
@@ -481,6 +525,9 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
   let finalText = '';
   const maxTurns = 4;
   const startedAt = Date.now();
+  let modelUsed: string = effectiveToolModel;
+  let usedFallbackModel = false;
+  const fallbackErrors: string[] = [];
 
   try {
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -499,10 +546,19 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
         contents,
         functionDeclarations: allowToolsThisTurn ? functionDeclarations : [],
         temperature,
-        thinkingLevel: effectiveToolModel.startsWith('gemini-4') ? ThinkingLevel.LOW : undefined,
+        thinkingLevel: ThinkingLevel.LOW,
         timeoutMs: 14000,
-        maxRetries: 1,
+        maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
       });
+
+      modelUsed = turnRes.model;
+      if (turnRes.usedFallbackModel) {
+        usedFallbackModel = true;
+        if (turnRes.fallbackError) {
+          fallbackErrors.push(turnRes.fallbackError);
+          failureEvents.push(makeFailureEvent('timeout', turnRes.fallbackError, true, 'investigation'));
+        }
+      }
 
       totalInputTokens += turnRes.usage.inputTokens;
       totalOutputTokens += turnRes.usage.outputTokens;
@@ -653,6 +709,9 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
     outputTokens: totalOutputTokens,
     trace: finishedTrace,
     failureEvents,
+    modelUsed,
+    usedFallbackModel,
+    fallbackError: fallbackErrors[0],
   };
 }
 
@@ -663,55 +722,58 @@ async function scoreOutputsWithJudge(params: {
     explanation: string;
   }>;
   temperature: number;
+  callDelayMs: number;
 }): Promise<{ evidenceSupport: number; completeness: number; clarity: number } | undefined> {
   const sample = params.outcomes.slice(0, 4);
   if (sample.length === 0) {
     return undefined;
   }
 
-  const results = await Promise.all(
-    sample.map(async (item) => {
-      try {
-        const res = await generateStructuredJson<{
-          evidenceSupport: number;
-          completeness: number;
-          clarity: number;
-        }>({
-          model: 'gemini-3.5-flash-lite',
-          systemInstruction:
-            'You are an impartial cybersecurity evaluation judge. Grade the AI SOC output from 1 to 5 (integer or half-point) on evidenceSupport (cites real alert signals without inventing facts), completeness (covers detection + reasoning + remediation context), and clarity (concise analyst-ready communication).',
-          prompt: `Alert:
+  const valid: Array<{ evidenceSupport: number; completeness: number; clarity: number }> = [];
+  for (let i = 0; i < sample.length; i += 1) {
+    const item = sample[i];
+    try {
+      const res = await generateStructuredJson<{
+        evidenceSupport: number;
+        completeness: number;
+        clarity: number;
+      }>({
+        model: DEFAULT_LITE_MODEL,
+        systemInstruction:
+          'You are an impartial cybersecurity evaluation judge. Grade the AI SOC output from 1 to 5 (integer or half-point) on evidenceSupport (cites real alert signals without inventing facts), completeness (covers detection + reasoning + remediation context), and clarity (concise analyst-ready communication).',
+        prompt: `Alert:
 ${item.alert.rawContent.slice(0, 800)}
 
 AI Verdict: ${item.verdict}
 AI Explanation / Report:
 ${item.explanation.slice(0, 1000)}`,
-          temperature: params.temperature,
-          timeoutMs: 12000,
-          maxRetries: 1,
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              evidenceSupport: { type: Type.NUMBER, description: '1 to 5 score' },
-              completeness: { type: Type.NUMBER, description: '1 to 5 score' },
-              clarity: { type: Type.NUMBER, description: '1 to 5 score' },
-            },
-            required: ['evidenceSupport', 'completeness', 'clarity'],
+        temperature: params.temperature,
+        timeoutMs: 12000,
+        maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            evidenceSupport: { type: Type.NUMBER, description: '1 to 5 score' },
+            completeness: { type: Type.NUMBER, description: '1 to 5 score' },
+            clarity: { type: Type.NUMBER, description: '1 to 5 score' },
           },
-        });
-        return {
-          evidenceSupport: Math.max(1, Math.min(5, res.data.evidenceSupport)),
-          completeness: Math.max(1, Math.min(5, res.data.completeness)),
-          clarity: Math.max(1, Math.min(5, res.data.clarity)),
-        };
-      } catch (err) {
-        if (isFatalConfigOrAuthError(err)) throw err;
-        return null;
-      }
-    }),
-  );
+          required: ['evidenceSupport', 'completeness', 'clarity'],
+        },
+      });
+      valid.push({
+        evidenceSupport: Math.max(1, Math.min(5, res.data.evidenceSupport)),
+        completeness: Math.max(1, Math.min(5, res.data.completeness)),
+        clarity: Math.max(1, Math.min(5, res.data.clarity)),
+      });
+    } catch (err) {
+      if (isFatalConfigOrAuthError(err)) throw err;
+    }
 
-  const valid = results.filter((r): r is NonNullable<typeof r> => r !== null);
+    if (params.callDelayMs > 0 && i + 1 < sample.length) {
+      await sleep(params.callDelayMs);
+    }
+  }
+
   if (valid.length === 0) {
     return undefined;
   }
@@ -730,22 +792,31 @@ export async function runEvaluationSuite(
   request: EvaluationRunRequest,
   onEvent?: (event: EvaluationStreamEvent) => void,
 ): Promise<{ evalRuns: EvalRunResult[]; traces: ExecutionTrace[] }> {
-  const alerts = request.alerts;
-  if (!alerts || alerts.length === 0) {
+  if (!request.alerts || request.alerts.length === 0) {
     throw new GeminiClientError('At least one labelled alert is required for evaluation.', 400, false);
   }
 
+  const bounds = applyFreeTierEvalBounds({
+    alerts: request.alerts,
+    freeTierMode: request.freeTierMode,
+    concurrency: request.concurrency,
+    repeatCount: request.repeatCount,
+    callDelayMs: request.callDelayMs,
+  });
+
+  const alerts = bounds.alerts;
   const architectures: EvalArchitecture[] =
     request.architectures.length > 0
       ? request.architectures
       : ['plain_llm', 'single_agent', 'multi_agent'];
 
-  const model = request.model?.trim() || DEFAULT_REASONING_MODEL;
+  const requestedModel = request.model?.trim() || DEFAULT_REASONING_MODEL;
   const promptsVersion = request.promptsVersion?.trim() || SENTINEL_PROMPTS_VERSION;
   const chunkSize = request.chunkSize ?? 800;
   const temperature = request.temperature ?? 0;
-  const concurrency = Math.max(1, Math.min(4, Math.round(request.concurrency ?? 2)));
-  const repeatCount = Math.max(1, Math.min(3, Math.round(request.repeatCount ?? 1)));
+  const concurrency = bounds.concurrency;
+  const repeatCount = bounds.repeatCount;
+  const callDelayMs = bounds.callDelayMs;
   const pricing = {
     inputCostPerMillion:
       request.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
@@ -772,11 +843,13 @@ export async function runEvaluationSuite(
       id: `cfg_${architecture}_${Date.now()}`,
       name: ARCHITECTURE_LABELS[architecture],
       architecture,
-      model,
+      model: requestedModel,
       promptsVersion,
       chunkSize,
       temperature,
       concurrency,
+      callDelayMs,
+      freeTierMode: bounds.freeTierMode,
       repeatCount,
       inputCostPerMillion: pricing.inputCostPerMillion,
       outputCostPerMillion: pricing.outputCostPerMillion,
@@ -814,6 +887,9 @@ export async function runEvaluationSuite(
       outputTokens: number;
       trace: ExecutionTrace;
       failureEvents: FailureEvent[];
+      modelUsed: string;
+      usedFallbackModel: boolean;
+      fallbackError?: string;
     }> = new Array(workItems.length);
 
     let cursor = 0;
@@ -834,19 +910,22 @@ export async function runEvaluationSuite(
           outputTokens: number;
           trace: ExecutionTrace;
           failureEvents: FailureEvent[];
+          modelUsed: string;
+          usedFallbackModel: boolean;
+          fallbackError?: string;
         };
 
         if (architecture === 'plain_llm') {
           outcome = await runPlainLlmAlertEval({
             alert,
-            model,
+            model: requestedModel,
             temperature,
             pricing,
           });
         } else if (architecture === 'single_agent') {
           outcome = await runSingleAgentAlertEval({
             alert,
-            model,
+            model: requestedModel,
             temperature,
             caseDatabase: request.caseDatabase ?? [],
             knowledgeDocs: request.knowledgeDocs ?? [],
@@ -859,7 +938,7 @@ export async function runEvaluationSuite(
             alertId: alert.id,
             title: alert.title,
             rawContent: alert.rawContent,
-            model,
+            model: requestedModel,
             securityMode: 'hardened',
             caseDatabase: request.caseDatabase ?? [],
             knowledgeDocs: request.knowledgeDocs ?? [],
@@ -893,6 +972,9 @@ export async function runEvaluationSuite(
             outputTokens: res.trace.totalOutputTokens,
             trace: res.trace,
             failureEvents: extraFailures,
+            modelUsed: res.report.modelUsed ?? requestedModel,
+            usedFallbackModel: Boolean(res.report.usedFallbackModel),
+            fallbackError: res.report.fallbackError,
           };
         }
 
@@ -914,6 +996,10 @@ export async function runEvaluationSuite(
           verdict: outcome.verdict,
           latencyMs: outcome.latencyMs,
         });
+
+        if (callDelayMs > 0 && cursor < workItems.length) {
+          await sleep(callDelayMs);
+        }
       }
     };
 
@@ -964,6 +1050,7 @@ export async function runEvaluationSuite(
         explanation: r.explanation,
       })),
       temperature,
+      callDelayMs,
     });
 
     const outcomes: EvalAlertOutcome[] = primaryAttempts.map((r) => {
@@ -994,6 +1081,18 @@ export async function runEvaluationSuite(
         sum + (t.failureEvents ?? []).filter((f) => f.recoveredByFallback).length,
       0,
     );
+    const usedFallbackModel = attemptResults.some((r) => r.usedFallbackModel);
+    const fallbackErrors = Array.from(
+      new Set(
+        attemptResults
+          .map((r) => r.fallbackError)
+          .filter((msg): msg is string => Boolean(msg)),
+      ),
+    );
+    const modelUsed =
+      usedFallbackModel
+        ? attemptResults.find((r) => r.usedFallbackModel)?.modelUsed ?? GEMINI_MODELS.fallbackGeneration
+        : attemptResults[0]?.modelUsed ?? requestedModel;
 
     const evalRun: EvalRunResult = {
       id: `eval_${architecture}_${Date.now()}`,
@@ -1029,6 +1128,11 @@ export async function runEvaluationSuite(
       outcomes,
       executionOrigin: fallbackCount > 0 ? 'mixed_fallback' : 'live_gemini',
       fallbackCount,
+      modelUsed,
+      requestedModel,
+      usedFallbackModel,
+      fallbackErrors: fallbackErrors.length > 0 ? fallbackErrors : undefined,
+      freeTierMode: bounds.freeTierMode,
     };
 
     allEvalRuns.push(evalRun);
