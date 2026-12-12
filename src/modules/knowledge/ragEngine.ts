@@ -4,7 +4,7 @@ import type {
   RagConfigBenchmarkResult,
   RerankMode,
   RetrievedChunk,
-} from '../../types/sentinel';
+} from '../../types/sentinel.ts';
 
 const STOP_WORDS = new Set([
   'the',

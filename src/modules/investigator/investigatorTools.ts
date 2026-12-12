@@ -1,10 +1,10 @@
-import type { ToolRegistry } from '../../core/toolRegistry';
-import type { TraceRecorder } from '../../core/tracing';
-import type { KnowledgeDocument, RetrievedChunk, SecurityCase } from '../../types/sentinel';
-import { registerAnalyzerTools } from '../analyzer/analyzerTools';
-import { checkUrl } from '../analyzer/deterministicAnalyzer';
-import { createBaselineToolRegistry } from '../../core/toolRegistry';
-import { wrapUntrustedDocumentContent } from '../knowledge/ragEngine';
+import type { ToolRegistry } from '../../core/toolRegistry.ts';
+import type { TraceRecorder } from '../../core/tracing.ts';
+import type { KnowledgeDocument, RetrievedChunk, SecurityCase } from '../../types/sentinel.ts';
+import { registerAnalyzerTools } from '../analyzer/analyzerTools.ts';
+import { checkUrl } from '../analyzer/deterministicAnalyzer.ts';
+import { createBaselineToolRegistry } from '../../core/toolRegistry.ts';
+import { wrapUntrustedDocumentContent } from '../knowledge/ragEngine.ts';
 
 export interface ThreatIntelMatch {
   indicator: string;

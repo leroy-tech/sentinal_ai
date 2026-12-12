@@ -13,8 +13,14 @@ import {
   getFallbackModelFor,
   resolveApiModelId,
 } from '../src/config/geminiModels.ts';
+import {
+  extractGemini429Details,
+  type Gemini429Details,
+  type GeminiQuotaTelemetry,
+} from '../src/utils/geminiQuota.ts';
 
 export { ThinkingLevel, Type };
+export type { Gemini429Details, GeminiQuotaTelemetry };
 
 export const DEFAULT_REASONING_MODEL = GEMINI_MODELS.generation;
 export const DEFAULT_LITE_MODEL = GEMINI_MODELS.lite;
@@ -74,6 +80,39 @@ export class GeminiClientError extends Error {
 }
 
 let cachedClient: GoogleGenAI | null = null;
+
+const quotaTelemetryState: GeminiQuotaTelemetry = {
+  liveCallsAttempted: 0,
+  liveCallsSucceeded: 0,
+  liveCalls429: 0,
+  last429: null,
+};
+
+export function getGeminiQuotaTelemetry(): GeminiQuotaTelemetry {
+  return {
+    liveCallsAttempted: quotaTelemetryState.liveCallsAttempted,
+    liveCallsSucceeded: quotaTelemetryState.liveCallsSucceeded,
+    liveCalls429: quotaTelemetryState.liveCalls429,
+    last429: quotaTelemetryState.last429 ? { ...quotaTelemetryState.last429 } : null,
+  };
+}
+
+function recordGeminiSdkAttempt(activeModel: string): void {
+  quotaTelemetryState.liveCallsAttempted += 1;
+  void activeModel;
+}
+
+function recordGeminiSdkSuccess(): void {
+  quotaTelemetryState.liveCallsSucceeded += 1;
+}
+
+function recordGeminiSdkError(err: unknown, activeModel: string): void {
+  const details = extractGemini429Details(err, activeModel);
+  if (details) {
+    quotaTelemetryState.liveCalls429 += 1;
+    quotaTelemetryState.last429 = details;
+  }
+}
 
 export function sleep(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -158,13 +197,26 @@ export function isFallbackEligibleModelError(err: unknown): boolean {
 
 export function formatCompactGeminiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
+  const details429 = extractGemini429Details(raw);
   const codeMatch = raw.match(/"code":\s*(\d+)/);
   const msgMatch = raw.match(/"message":\s*"([^"]+)"/);
   if (codeMatch && msgMatch) {
     const cleanMsg = msgMatch[1].split('\\n')[0].slice(0, 140);
+    if (details429 && codeMatch[1] === '429') {
+      const metaParts = [
+        details429.model !== 'unknown' ? `model=${details429.model}` : null,
+        `quota=${details429.quotaName}`,
+        details429.quotaLimit ? `limit=${details429.quotaLimit}` : null,
+        details429.retryDelay !== 'Not specified' ? `retryDelay=${details429.retryDelay}` : null,
+      ].filter(Boolean);
+      return `HTTP 429: ${cleanMsg} [${metaParts.join(', ')}]`;
+    }
     return `HTTP ${codeMatch[1]}: ${cleanMsg}`;
   }
-  return raw.slice(0, 180);
+  if (raw.startsWith('Primary (') || (details429 && raw.includes('429'))) {
+    return raw.slice(0, 340);
+  }
+  return raw.slice(0, 200);
 }
 
 export function classifyGeminiErrorMessage(err: unknown): {
@@ -410,15 +462,23 @@ export async function generateStructuredJson<T>(
           config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
         }
 
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model: activeModel,
-            contents: options.prompt,
-            config,
-          }),
-          timeoutMs,
-          `Gemini generateContent (${activeModel})`,
-        );
+        recordGeminiSdkAttempt(activeModel);
+        let response: GenerateContentResponse;
+        try {
+          response = await withTimeout(
+            ai.models.generateContent({
+              model: activeModel,
+              contents: options.prompt,
+              config,
+            }),
+            timeoutMs,
+            `Gemini generateContent (${activeModel})`,
+          );
+          recordGeminiSdkSuccess();
+        } catch (sdkErr) {
+          recordGeminiSdkError(sdkErr, activeModel);
+          throw sdkErr;
+        }
 
         const rawText = (response.text ?? '').trim();
         if (!rawText) {
@@ -491,15 +551,23 @@ export async function generateFunctionCallingTurn(
           config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
         }
 
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model: activeModel,
-            contents: options.contents,
-            config,
-          }),
-          timeoutMs,
-          `Gemini tool turn (${activeModel})`,
-        );
+        recordGeminiSdkAttempt(activeModel);
+        let response: GenerateContentResponse;
+        try {
+          response = await withTimeout(
+            ai.models.generateContent({
+              model: activeModel,
+              contents: options.contents,
+              config,
+            }),
+            timeoutMs,
+            `Gemini tool turn (${activeModel})`,
+          );
+          recordGeminiSdkSuccess();
+        } catch (sdkErr) {
+          recordGeminiSdkError(sdkErr, activeModel);
+          throw sdkErr;
+        }
 
         return {
           response,
@@ -537,14 +605,22 @@ export async function embedTexts(
       const formattedContents = texts.map((text) => ({
         parts: [{ text }],
       }));
-      const result = await withTimeout(
-        ai.models.embedContent({
-          model,
-          contents: formattedContents,
-        }),
-        timeoutMs,
-        `Gemini embedContent (${model})`,
-      );
+      recordGeminiSdkAttempt(model);
+      let result;
+      try {
+        result = await withTimeout(
+          ai.models.embedContent({
+            model,
+            contents: formattedContents,
+          }),
+          timeoutMs,
+          `Gemini embedContent (${model})`,
+        );
+        recordGeminiSdkSuccess();
+      } catch (sdkErr) {
+        recordGeminiSdkError(sdkErr, model);
+        throw sdkErr;
+      }
 
       const vectors = (result.embeddings ?? []).map((item) => item.values ?? []);
       return {

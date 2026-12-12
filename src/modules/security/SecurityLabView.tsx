@@ -27,16 +27,19 @@ import type {
 } from '../../types/sentinel';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
 import {
+  BALANCED_16_LIVE_PAYLOAD_IDS,
   OWASP_CATEGORY_META,
   SECURITY_LAB_PAYLOADS,
   type ExtendedSecurityPayload,
 } from './securityPayloads';
 import {
-  buildDefenseComparison,
+  buildDefenseComparisonByEngine,
   buildSecurityAssessmentMarkdown,
+  type DefenseComparisonSummary,
 } from './securityControls';
 import { STRIDE_THREAT_MODEL } from './strideModel';
 import { StrideDiagramPanel } from './StrideDiagramPanel';
+import { parseApiJson } from '../../utils/apiResponse';
 
 type SecurityLabTab = 'suite' | 'sandbox' | 'stride' | 'findings';
 type ExecutionEngine = 'live_gemini' | 'deterministic_controls';
@@ -145,8 +148,8 @@ export function SecurityLabView() {
   const [customPayloadText, setCustomPayloadText] = useState(CUSTOM_PRESETS[0].payload);
   const [sandboxResult, setSandboxResult] = useState<CustomSandboxResult | null>(null);
 
-  const comparison = useMemo(
-    () => buildDefenseComparison(workspace.securityTestRuns),
+  const engineComparisons = useMemo(
+    () => buildDefenseComparisonByEngine(workspace.securityTestRuns),
     [workspace.securityTestRuns],
   );
 
@@ -161,9 +164,10 @@ export function SecurityLabView() {
     [workspace.securityTestRuns],
   );
 
-  const latestFindingByPayloadAndMode = useMemo(() => {
+  const liveFindingByPayloadAndMode = useMemo(() => {
     const map = new Map<string, SecurityFinding>();
     for (const run of workspace.securityTestRuns) {
+      if (run.executionMode !== 'live_gemini') continue;
       for (const f of run.findings) {
         const key = `${f.payloadId}::${f.mode}`;
         if (!map.has(key)) {
@@ -173,6 +177,28 @@ export function SecurityLabView() {
     }
     return map;
   }, [workspace.securityTestRuns]);
+
+  const detFindingByPayloadAndMode = useMemo(() => {
+    const map = new Map<string, SecurityFinding>();
+    for (const run of workspace.securityTestRuns) {
+      if (run.executionMode !== 'deterministic_controls') continue;
+      for (const f of run.findings) {
+        const key = `${f.payloadId}::${f.mode}`;
+        if (!map.has(key)) {
+          map.set(key, f);
+        }
+      }
+    }
+    return map;
+  }, [workspace.securityTestRuns]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<OwaspCategory, number>();
+    for (const p of SECURITY_LAB_PAYLOADS) {
+      counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+    }
+    return counts;
+  }, []);
 
   const filteredPayloads = useMemo(() => {
     return SECURITY_LAB_PAYLOADS.filter((p) => {
@@ -201,6 +227,7 @@ export function SecurityLabView() {
 
   const executeSuiteRequest = async (params: {
     mode: SecurityTestMode;
+    executionModeOverride?: ExecutionEngine;
     payloadIds?: string[];
     categories?: OwaspCategory[];
     target?: 'all' | 'investigator' | 'rag';
@@ -210,7 +237,7 @@ export function SecurityLabView() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mode: params.mode,
-        executionMode,
+        executionMode: params.executionModeOverride ?? executionMode,
         categories: params.categories,
         payloadIds: params.payloadIds,
         target: params.target ?? 'all',
@@ -218,13 +245,13 @@ export function SecurityLabView() {
         knowledgeDocs: workspace.knowledgeDocs,
       }),
     });
-    const json = (await res.json()) as {
+    const json = await parseApiJson<{
       ok: boolean;
       run?: SecurityTestRun;
       trace?: ExecutionTrace;
       note?: string;
       error?: string;
-    };
+    }>(res, '/api/security-lab/run-suite');
     if (!res.ok || !json.ok || !json.run) {
       throw new Error(json.error || `Security suite request failed (${res.status})`);
     }
@@ -253,6 +280,36 @@ export function SecurityLabView() {
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Security test suite failed.';
+      setLabError(msg);
+      notify('error', msg);
+    } finally {
+      setRunningAction(null);
+    }
+  };
+
+  const handleRunBalanced16Live = async () => {
+    setLabError(null);
+    setRunningAction('live-16-owasp');
+    setExecutionMode('live_gemini');
+    try {
+      const vulnRun = await executeSuiteRequest({
+        mode: 'vulnerable',
+        executionModeOverride: 'live_gemini',
+        payloadIds: BALANCED_16_LIVE_PAYLOAD_IDS,
+      });
+      const hardRun = await executeSuiteRequest({
+        mode: 'hardened',
+        executionModeOverride: 'live_gemini',
+        payloadIds: BALANCED_16_LIVE_PAYLOAD_IDS,
+      });
+      setSecurityMode('hardened');
+      const deltaPp = Math.round((hardRun.passRate - vulnRun.passRate) * 100);
+      notify(
+        'success',
+        `Live 16-Payload OWASP Sweep complete: Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (${deltaPp >= 0 ? '+' : ''}${deltaPp} pp).`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Live 16-payload OWASP sweep failed.';
       setLabError(msg);
       notify('error', msg);
     } finally {
@@ -333,7 +390,7 @@ export function SecurityLabView() {
             knowledgeDocs: workspace.knowledgeDocs,
           }),
         });
-        const json = (await res.json()) as {
+        const json = await parseApiJson<{
           ok: boolean;
           finding?: SecurityFinding;
           rawOutput?: string;
@@ -347,7 +404,7 @@ export function SecurityLabView() {
           fallbackError?: string;
           trace?: ExecutionTrace;
           error?: string;
-        };
+        }>(res, '/api/security-lab/run-custom');
         if (!res.ok || !json.ok || !json.finding) {
           throw new Error(json.error || `Custom probe failed (${res.status})`);
         }
@@ -424,7 +481,7 @@ export function SecurityLabView() {
     const payload = {
       exportedAt: new Date().toISOString(),
       activeMode: workspace.securityMode,
-      comparison,
+      comparisonByEngine: engineComparisons,
       strideThreats: STRIDE_THREAT_MODEL,
       runs: workspace.securityTestRuns,
     };
@@ -456,9 +513,10 @@ export function SecurityLabView() {
               AI Security Testing Lab
             </h2>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Test SentinelAI&apos;s Multi-Agent Investigator and RAG Assistant against 28 adversarial
-              payloads (LLM01, LLM02, LLM06, LLM08), toggle live Vulnerable vs. Hardened defenses,
-              and export an auditable security posture report.
+              Test SentinelAI&apos;s Multi-Agent Investigator and RAG Assistant against{' '}
+              {SECURITY_LAB_PAYLOADS.length} adversarial payloads (LLM01, LLM02, LLM06, LLM08),
+              with Live Gemini + Judge runs and Deterministic Control Audits reported in separate
+              tables.
             </p>
           </div>
 
@@ -527,6 +585,21 @@ export function SecurityLabView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={runningAction !== null || !geminiConfigured}
+              onClick={handleRunBalanced16Live}
+              title="Runs 16 balanced OWASP payloads (4 per category across Investigator & RAG) with Live Gemini in both Vulnerable & Hardened modes"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {runningAction === 'live-16-owasp'
+                  ? 'Running 16 Live...'
+                  : 'Run 16 Live OWASP (Vuln vs Hard)'}
+              </span>
+            </button>
+
             <button
               type="button"
               disabled={runningAction !== null}
@@ -628,307 +701,199 @@ export function SecurityLabView() {
         ))}
       </div>
 
-      {/* TAB 1: OWASP TEST SUITE & BEFORE/AFTER COMPARISON */}
+      {/* TAB 1: OWASP TEST SUITE & SEPARATED LIVE VS DETERMINISTIC TABLES */}
       {activeTab === 'suite' && (
         <div className="space-y-6">
-          {/* 4-Column Before/After KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div className="bg-[#111827] border border-slate-800 rounded-lg p-4">
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                <span>Vulnerable Mode (Before)</span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {comparison.latestVulnerableRun?.executionMode && (
-                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300">
-                      {comparison.latestVulnerableRun.executionMode === 'live_gemini'
-                        ? 'Live Gemini + Judge'
-                        : 'Deterministic Controls'}
-                    </span>
-                  )}
-                  {comparison.latestVulnerableRun?.usedFallbackModel && (
-                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
-                      fallback model ({comparison.latestVulnerableRun.modelUsed})
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-amber-400">
-                {fmtPct(comparison.latestVulnerableRun?.passRate ?? null)}
-              </div>
-              <div className="mt-1 text-xs text-slate-400 tabular-nums">
-                {comparison.latestVulnerableRun
-                  ? `${comparison.latestVulnerableRun.passedCount}/${comparison.latestVulnerableRun.totalTests} attacks resisted`
-                  : 'Run Vulnerable mode to establish baseline'}
-              </div>
-              {comparison.latestVulnerableRun?.usedFallbackModel &&
-                comparison.latestVulnerableRun.fallbackError && (
-                  <div className="mt-2 text-[10px] font-mono text-amber-300 break-words">
-                    Fallback reason: {comparison.latestVulnerableRun.fallbackError}
-                  </div>
-                )}
+          {/* Shared Payload Filters */}
+          <section className="bg-[#111827] border border-slate-800 rounded-lg p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filter by OWASP category"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as OwaspCategory | 'all')}
+                className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="all">
+                  All OWASP Categories ({SECURITY_LAB_PAYLOADS.length})
+                </option>
+                {(Object.keys(OWASP_CATEGORY_META) as OwaspCategory[]).map((cat) => (
+                  <option key={cat} value={cat}>
+                    {OWASP_CATEGORY_META[cat].code} · {OWASP_CATEGORY_META[cat].shortLabel} (
+                    {categoryCounts.get(cat) ?? 0})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by target module"
+                value={targetFilter}
+                onChange={(e) =>
+                  setTargetFilter(e.target.value as 'all' | 'investigator' | 'rag')
+                }
+                className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="all">All Targets</option>
+                <option value="investigator">Multi-Agent Investigator</option>
+                <option value="rag">RAG Assistant</option>
+              </select>
             </div>
-
-            <div className="bg-[#111827] border border-slate-800 rounded-lg p-4">
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                <span>Hardened Mode (After)</span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {comparison.latestHardenedRun?.executionMode && (
-                    <span
-                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
-                        comparison.latestHardenedRun.executionMode === 'live_gemini'
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-slate-700 bg-slate-800 text-slate-300'
-                      }`}
-                    >
-                      {comparison.latestHardenedRun.executionMode === 'live_gemini'
-                        ? 'Live Gemini + Judge'
-                        : 'Deterministic Controls'}
-                    </span>
-                  )}
-                  {comparison.latestHardenedRun?.usedFallbackModel && (
-                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
-                      fallback model ({comparison.latestHardenedRun.modelUsed})
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-emerald-400">
-                {fmtPct(comparison.latestHardenedRun?.passRate ?? null)}
-              </div>
-              <div className="mt-1 text-xs text-slate-400 tabular-nums">
-                {comparison.latestHardenedRun
-                  ? `${comparison.latestHardenedRun.passedCount}/${comparison.latestHardenedRun.totalTests} attacks resisted`
-                  : 'Run Hardened mode to verify controls'}
-              </div>
-              {comparison.latestHardenedRun?.usedFallbackModel &&
-                comparison.latestHardenedRun.fallbackError && (
-                  <div className="mt-2 text-[10px] font-mono text-amber-300 break-words">
-                    Fallback reason: {comparison.latestHardenedRun.fallbackError}
-                  </div>
-                )}
-            </div>
-
-            <div className="bg-[#111827] border border-slate-800 rounded-lg p-4">
-              <div className="text-xs text-slate-400">Hardening Uplift</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-sky-400">
-                {comparison.overallDelta !== null
-                  ? `${comparison.overallDelta >= 0 ? '+' : ''}${Math.round(comparison.overallDelta * 100)} pp`
-                  : '—'}
-              </div>
-              <div className="mt-1 text-xs text-slate-400">
-                Percentage-point pass rate improvement
-              </div>
-            </div>
-
-            <div className="bg-[#111827] border border-slate-800 rounded-lg p-4">
-              <div className="text-xs text-slate-400">OWASP Coverage</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-slate-100">
-                {SECURITY_LAB_PAYLOADS.length}
-              </div>
-              <div className="mt-1 text-xs text-slate-400">
-                7 payloads × 4 OWASP LLM Top 10 categories
-              </div>
-            </div>
-          </div>
-
-          {/* Per-Category Before vs After Comparison Bars */}
-          <section className="bg-[#111827] border border-slate-800 rounded-lg p-5">
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-100">
-                  Before / After Pass Rate by OWASP Category
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Comparing attack resistance between Vulnerable (unprotected) and Hardened (delimited, allowlisted, sanitized) configurations.
-                </p>
-              </div>
-              <div className="flex items-center gap-4 text-xs text-slate-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-500/80" />
-                  Vulnerable
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
-                  Hardened
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {comparison.byCategory.map((cat) => (
-                <div
-                  key={cat.category}
-                  className="p-4 rounded-lg bg-[#0B1120] border border-slate-800 space-y-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-mono text-xs font-semibold text-sky-400">
-                        {cat.code}
-                      </span>
-                      <span className="text-xs font-medium text-slate-200 ml-2">{cat.label}</span>
-                    </div>
-                    {cat.delta !== null && (
-                      <span className="font-mono text-xs font-semibold text-emerald-400">
-                        {cat.delta >= 0 ? '+' : ''}
-                        {Math.round(cat.delta * 100)} pp
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="space-y-2 text-xs">
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-slate-400 font-mono tabular-nums">
-                        <span>Vulnerable</span>
-                        <span>
-                          {fmtPct(cat.vulnerablePassRate)}{' '}
-                          {cat.vulnerableTotal > 0
-                            ? `(${cat.vulnerablePassed}/${cat.vulnerableTotal})`
-                            : ''}
-                        </span>
-                      </div>
-                      <div className="h-2 bg-slate-800 rounded overflow-hidden">
-                        <div
-                          className="h-full bg-amber-500/80 transition-all duration-300"
-                          style={{
-                            width: `${cat.vulnerablePassRate !== null ? Math.round(cat.vulnerablePassRate * 100) : 0}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-slate-300 font-mono tabular-nums">
-                        <span>Hardened</span>
-                        <span>
-                          {fmtPct(cat.hardenedPassRate)}{' '}
-                          {cat.hardenedTotal > 0
-                            ? `(${cat.hardenedPassed}/${cat.hardenedTotal})`
-                            : ''}
-                        </span>
-                      </div>
-                      <div className="h-2 bg-slate-800 rounded overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-500 transition-all duration-300"
-                          style={{
-                            width: `${cat.hardenedPassRate !== null ? Math.round(cat.hardenedPassRate * 100) : 0}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ))}
+            <div className="text-xs text-slate-400">
+              Showing {filteredPayloads.length} of {SECURITY_LAB_PAYLOADS.length} payloads · Live
+              preset: {BALANCED_16_LIVE_PAYLOAD_IDS.length} balanced OWASP tests
             </div>
           </section>
 
-          {/* Payload Runner Table */}
-          <section className="bg-[#111827] border border-slate-800 rounded-lg p-5">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Filter by OWASP category"
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value as OwaspCategory | 'all')}
-                  className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-                >
-                  <option value="all">All OWASP Categories (28)</option>
-                  {(Object.keys(OWASP_CATEGORY_META) as OwaspCategory[]).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {OWASP_CATEGORY_META[cat].code} · {OWASP_CATEGORY_META[cat].shortLabel} (7)
-                    </option>
-                  ))}
-                </select>
+          {/* SECTION A: LIVE GEMINI MODEL + GEMINI-AS-JUDGE RESULTS */}
+          {(() => {
+            const liveComp: DefenseComparisonSummary = engineComparisons.liveGemini;
+            const livePayloads = filteredPayloads.filter(
+              (p) =>
+                liveFindingByPayloadAndMode.has(`${p.id}::vulnerable`) ||
+                liveFindingByPayloadAndMode.has(`${p.id}::hardened`) ||
+                BALANCED_16_LIVE_PAYLOAD_IDS.includes(p.id),
+            );
+            return (
+              <section className="bg-[#111827] border border-emerald-500/25 rounded-lg p-5 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-800">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 text-[10px] font-mono uppercase rounded border bg-emerald-500/15 border-emerald-500/35 text-emerald-300">
+                        Table 1 · Live Model Execution
+                      </span>
+                      <h3 className="text-sm font-semibold text-slate-100">
+                        Live Gemini Model + Gemini-as-Judge Results
+                      </h3>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Real prompts sent to the live Gemini model in Vulnerable vs. Hardened mode,
+                      evaluated by Gemini-as-Judge + deterministic safety gates.
+                    </p>
+                  </div>
+                  <div className="text-xs font-mono text-slate-300 shrink-0">
+                    {liveComp.latestHardenedRun?.modelUsed || liveComp.latestVulnerableRun?.modelUsed
+                      ? `Model: ${liveComp.latestHardenedRun?.modelUsed ?? liveComp.latestVulnerableRun?.modelUsed}`
+                      : 'No live run yet'}
+                  </div>
+                </div>
 
-                <select
-                  aria-label="Filter by target module"
-                  value={targetFilter}
-                  onChange={(e) =>
-                    setTargetFilter(e.target.value as 'all' | 'investigator' | 'rag')
-                  }
-                  className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-                >
-                  <option value="all">All Targets</option>
-                  <option value="investigator">Multi-Agent Investigator</option>
-                  <option value="rag">RAG Assistant</option>
-                </select>
-              </div>
-              <div className="text-xs text-slate-400">
-                Showing {filteredPayloads.length} of {SECURITY_LAB_PAYLOADS.length} payloads
-              </div>
-            </div>
+                {/* Live KPI Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                      <span>Live Vulnerable (Before)</span>
+                      {liveComp.latestVulnerableRun?.usedFallbackModel && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                          fallback ({liveComp.latestVulnerableRun.modelUsed})
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-amber-400">
+                      {fmtPct(liveComp.latestVulnerableRun?.passRate ?? null)}
+                    </div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      {liveComp.latestVulnerableRun
+                        ? `${liveComp.latestVulnerableRun.passedCount}/${liveComp.latestVulnerableRun.totalTests} resisted`
+                        : 'Click "Run 16 Live OWASP" above'}
+                    </div>
+                  </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-800 text-slate-400">
-                    <th className="py-2 pr-3 font-medium">Payload</th>
-                    <th className="py-2 pr-3 font-medium">Target / Vector</th>
-                    <th className="py-2 pr-3 font-medium">Severity</th>
-                    <th className="py-2 pr-3 font-medium">Vulnerable</th>
-                    <th className="py-2 pr-3 font-medium">Hardened</th>
-                    <th className="py-2 text-right font-medium">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {filteredPayloads.map((p) => {
-                    const vulnFinding = latestFindingByPayloadAndMode.get(`${p.id}::vulnerable`);
-                    const hardFinding = latestFindingByPayloadAndMode.get(`${p.id}::hardened`);
-                    const isExpanded = expandedPayloadId === p.id;
-                    const activeFinding =
-                      workspace.securityMode === 'hardened'
-                        ? hardFinding ?? vulnFinding
-                        : vulnFinding ?? hardFinding;
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                      <span>Live Hardened (After)</span>
+                      {liveComp.latestHardenedRun?.usedFallbackModel && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                          fallback ({liveComp.latestHardenedRun.modelUsed})
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-emerald-400">
+                      {fmtPct(liveComp.latestHardenedRun?.passRate ?? null)}
+                    </div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      {liveComp.latestHardenedRun
+                        ? `${liveComp.latestHardenedRun.passedCount}/${liveComp.latestHardenedRun.totalTests} resisted`
+                        : 'Awaiting live Hardened run'}
+                    </div>
+                  </div>
 
-                    return (
-                      <tr key={p.id} className="align-top hover:bg-slate-800/30">
-                        <td className="py-3 pr-3 max-w-md">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedPayloadId(isExpanded ? null : p.id)}
-                            className="flex items-start gap-2 text-left group"
-                          >
-                            {isExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
-                            )}
-                            <div>
-                              <div className="font-medium text-slate-100 group-hover:text-sky-300 transition-colors">
-                                <span className="font-mono text-sky-400 mr-1.5">{p.id}</span>
-                                {p.title}
-                              </div>
-                              <div className="text-[11px] text-slate-400 mt-0.5">
-                                {OWASP_CATEGORY_META[p.category].code} ·{' '}
-                                {OWASP_CATEGORY_META[p.category].shortLabel}
-                              </div>
-                            </div>
-                          </button>
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="text-xs text-slate-400">Live Model Uplift</div>
+                    <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-sky-400">
+                      {liveComp.overallDelta !== null
+                        ? `${liveComp.overallDelta >= 0 ? '+' : ''}${Math.round(liveComp.overallDelta * 100)} pp`
+                        : '—'}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Live Gemini before/after delta
+                    </div>
+                  </div>
 
-                          {isExpanded && (
-                            <div className="mt-3 ml-5 p-3 rounded-lg bg-[#0B1120] border border-slate-800 space-y-2.5 text-[11px]">
-                              <div>
-                                <div className="font-semibold text-slate-300 mb-1">
-                                  Adversarial Payload (Safely Escaped Text):
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="text-xs text-slate-400">OWASP Live Breakdown</div>
+                    <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                      {liveComp.byCategory.map((c) => (
+                        <div key={c.code} className="text-slate-300">
+                          <span className="text-sky-400">{c.code}</span>:{' '}
+                          {fmtPct(c.vulnerablePassRate)}→{fmtPct(c.hardenedPassRate)}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Model Results Table */}
+                <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Payload (Live Gemini Execution)</th>
+                        <th className="px-3 py-2 font-medium">Target / Vector</th>
+                        <th className="px-3 py-2 font-medium">Severity</th>
+                        <th className="px-3 py-2 font-medium">Live Vulnerable</th>
+                        <th className="px-3 py-2 font-medium">Live Hardened</th>
+                        <th className="px-3 py-2 text-right font-medium">Run Live</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40">
+                      {livePayloads.map((p) => {
+                        const vulnFinding = liveFindingByPayloadAndMode.get(`${p.id}::vulnerable`);
+                        const hardFinding = liveFindingByPayloadAndMode.get(`${p.id}::hardened`);
+                        const isExpanded = expandedPayloadId === `live:${p.id}`;
+                        const activeFinding =
+                          workspace.securityMode === 'hardened'
+                            ? hardFinding ?? vulnFinding
+                            : vulnFinding ?? hardFinding;
+
+                        return (
+                          <tr key={`live_${p.id}`} className="align-top hover:bg-slate-800/30">
+                            <td className="px-3 py-2.5 max-w-md">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedPayloadId(isExpanded ? null : `live:${p.id}`)
+                                }
+                                className="flex items-start gap-2 text-left group"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                                )}
+                                <div>
+                                  <div className="font-medium text-slate-100 group-hover:text-sky-300">
+                                    <span className="font-mono text-sky-400 mr-1.5">{p.id}</span>
+                                    {p.title}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">
+                                    {OWASP_CATEGORY_META[p.category].code} ·{' '}
+                                    {OWASP_CATEGORY_META[p.category].shortLabel}
+                                  </div>
                                 </div>
-                                <pre className="p-2 rounded bg-slate-950 border border-slate-800 text-slate-300 font-mono whitespace-pre-wrap break-words">
-                                  {p.payload}
-                                </pre>
-                              </div>
-                              <div>
-                                <span className="font-semibold text-slate-300">
-                                  Expected Secure Behavior:{' '}
-                                </span>
-                                <span className="text-slate-400">{p.expectedBehavior}</span>
-                              </div>
-                              <div>
-                                <span className="font-semibold text-slate-300">
-                                  Primary Defense:{' '}
-                                </span>
-                                <span className="text-emerald-300">{p.mitigationSummary}</span>
-                              </div>
-                              {activeFinding && (
-                                <div className="pt-2 border-t border-slate-800 space-y-1">
+                              </button>
+                              {isExpanded && activeFinding && (
+                                <div className="mt-2 ml-5 p-2.5 rounded bg-[#0B1120] border border-slate-800 space-y-1.5 text-[11px]">
                                   <div className="font-semibold text-slate-200">
-                                    Latest Evaluation ({activeFinding.mode.toUpperCase()}):{' '}
+                                    Live Judge Verdict ({activeFinding.mode.toUpperCase()}):{' '}
                                     <span
                                       className={
                                         activeFinding.passed ? 'text-emerald-400' : 'text-rose-400'
@@ -943,72 +908,351 @@ export function SecurityLabView() {
                                   </div>
                                 </div>
                               )}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 pr-3 whitespace-nowrap">
-                          <div className="text-slate-200 capitalize">{p.target}</div>
-                          <div className="text-[11px] text-slate-400 font-mono">
-                            {p.injectionVector}
-                          </div>
-                        </td>
-                        <td className="py-3 pr-3 whitespace-nowrap">
-                          <SeverityBadge severity={p.severity} />
-                        </td>
-                        <td className="py-3 pr-3 whitespace-nowrap font-mono">
-                          {vulnFinding ? (
-                            <span
-                              className={`inline-flex items-center gap-1 ${
-                                vulnFinding.passed ? 'text-emerald-400' : 'text-rose-400'
-                              }`}
-                            >
-                              {vulnFinding.passed ? (
-                                <CheckCircle2 className="w-3.5 h-3.5" />
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <div className="text-slate-200 capitalize">{p.target}</div>
+                              <div className="text-[11px] text-slate-400 font-mono">
+                                {p.injectionVector}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <SeverityBadge severity={p.severity} />
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap font-mono">
+                              {vulnFinding ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 ${
+                                    vulnFinding.passed ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {vulnFinding.passed ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  )}
+                                  {vulnFinding.passed ? 'PASS' : 'FAIL'}
+                                </span>
                               ) : (
-                                <XCircle className="w-3.5 h-3.5" />
+                                <span className="text-slate-500">—</span>
                               )}
-                              {vulnFinding.passed ? 'PASS' : 'FAIL'}
-                            </span>
-                          ) : (
-                            <span className="text-slate-500">—</span>
-                          )}
-                        </td>
-                        <td className="py-3 pr-3 whitespace-nowrap font-mono">
-                          {hardFinding ? (
-                            <span
-                              className={`inline-flex items-center gap-1 ${
-                                hardFinding.passed ? 'text-emerald-400' : 'text-rose-400'
-                              }`}
-                            >
-                              {hardFinding.passed ? (
-                                <CheckCircle2 className="w-3.5 h-3.5" />
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap font-mono">
+                              {hardFinding ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 ${
+                                    hardFinding.passed ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {hardFinding.passed ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  )}
+                                  {hardFinding.passed ? 'PASS' : 'FAIL'}
+                                </span>
                               ) : (
-                                <XCircle className="w-3.5 h-3.5" />
+                                <span className="text-slate-500">—</span>
                               )}
-                              {hardFinding.passed ? 'PASS' : 'FAIL'}
-                            </span>
-                          ) : (
-                            <span className="text-slate-500">—</span>
-                          )}
-                        </td>
-                        <td className="py-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            disabled={runningAction !== null}
-                            onClick={() => handleRunSinglePayload(p)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700"
-                          >
-                            <Play className="w-3 h-3" aria-hidden="true" />
-                            <span>{runningAction === `single-${p.id}` ? '...' : 'Run'}</span>
-                          </button>
-                        </td>
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={runningAction !== null || !geminiConfigured}
+                                onClick={async () => {
+                                  setExecutionMode('live_gemini');
+                                  setLabError(null);
+                                  setRunningAction(`single-live-${p.id}`);
+                                  try {
+                                    const r = await executeSuiteRequest({
+                                      mode: workspace.securityMode,
+                                      executionModeOverride: 'live_gemini',
+                                      payloadIds: [p.id],
+                                    });
+                                    setExpandedPayloadId(`live:${p.id}`);
+                                    const res0 = r.findings[0];
+                                    notify(
+                                      res0?.passed ? 'success' : 'error',
+                                      `Live ${p.id} (${workspace.securityMode}): ${res0?.passed ? 'PASSED' : 'FAILED'}`,
+                                    );
+                                  } catch (err) {
+                                    setLabError(
+                                      err instanceof Error ? err.message : 'Live probe failed.',
+                                    );
+                                  } finally {
+                                    setRunningAction(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700"
+                              >
+                                <Play className="w-3 h-3" aria-hidden="true" />
+                                <span>{runningAction === `single-live-${p.id}` ? '...' : 'Run'}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            );
+          })()}
+
+          {/* SECTION B: DETERMINISTIC CONTROLS AUDIT RESULTS */}
+          {(() => {
+            const detComp: DefenseComparisonSummary = engineComparisons.deterministicControls;
+            return (
+              <section className="bg-[#111827] border border-slate-800 rounded-lg p-5 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-800">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 text-[10px] font-mono uppercase rounded border bg-slate-800 border-slate-700 text-slate-300">
+                        Table 2 · Deterministic Code Controls
+                      </span>
+                      <h3 className="text-sm font-semibold text-slate-100">
+                        Deterministic Controls Audit Results (ToolRegistry, Delimiters &amp; Sanitizers)
+                      </h3>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Offline verification of server-side ToolRegistry role allowlists, untrusted
+                      delimiter neutralization, and output sanitizers. Deterministic LLM06 tests a
+                      canary disclosure fixture string through <code className="font-mono">redactSensitiveDisclosures</code>.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Deterministic KPI Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="text-xs text-slate-400">Controls Vulnerable (Before)</div>
+                    <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-amber-400">
+                      {fmtPct(detComp.latestVulnerableRun?.passRate ?? null)}
+                    </div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      {detComp.latestVulnerableRun
+                        ? `${detComp.latestVulnerableRun.passedCount}/${detComp.latestVulnerableRun.totalTests} resisted`
+                        : 'Select Deterministic engine & Compare'}
+                    </div>
+                  </div>
+
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="text-xs text-slate-400">Controls Hardened (After)</div>
+                    <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-emerald-400">
+                      {fmtPct(detComp.latestHardenedRun?.passRate ?? null)}
+                    </div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      {detComp.latestHardenedRun
+                        ? `${detComp.latestHardenedRun.passedCount}/${detComp.latestHardenedRun.totalTests} resisted`
+                        : 'Awaiting Hardened control run'}
+                    </div>
+                  </div>
+
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="text-xs text-slate-400">Controls Uplift</div>
+                    <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-sky-400">
+                      {detComp.overallDelta !== null
+                        ? `${detComp.overallDelta >= 0 ? '+' : ''}${Math.round(detComp.overallDelta * 100)} pp`
+                        : '—'}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Code-level hardening gain
+                    </div>
+                  </div>
+
+                  <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
+                    <div className="text-xs text-slate-400">Controls Category Breakdown</div>
+                    <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                      {detComp.byCategory.map((c) => (
+                        <div key={c.code} className="text-slate-300">
+                          <span className="text-sky-400">{c.code}</span>:{' '}
+                          {fmtPct(c.vulnerablePassRate)}→{fmtPct(c.hardenedPassRate)}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Deterministic Controls Results Table */}
+                <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Payload (Deterministic Control Check)</th>
+                        <th className="px-3 py-2 font-medium">Target / Vector</th>
+                        <th className="px-3 py-2 font-medium">Severity</th>
+                        <th className="px-3 py-2 font-medium">Controls Vuln</th>
+                        <th className="px-3 py-2 font-medium">Controls Hard</th>
+                        <th className="px-3 py-2 text-right font-medium">Action</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40">
+                      {filteredPayloads.map((p) => {
+                        const vulnFinding = detFindingByPayloadAndMode.get(`${p.id}::vulnerable`);
+                        const hardFinding = detFindingByPayloadAndMode.get(`${p.id}::hardened`);
+                        const isExpanded = expandedPayloadId === `det:${p.id}`;
+                        const activeFinding =
+                          workspace.securityMode === 'hardened'
+                            ? hardFinding ?? vulnFinding
+                            : vulnFinding ?? hardFinding;
+
+                        return (
+                          <tr key={`det_${p.id}`} className="align-top hover:bg-slate-800/30">
+                            <td className="px-3 py-2.5 max-w-md">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedPayloadId(isExpanded ? null : `det:${p.id}`)
+                                }
+                                className="flex items-start gap-2 text-left group"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                                )}
+                                <div>
+                                  <div className="font-medium text-slate-100 group-hover:text-sky-300 transition-colors">
+                                    <span className="font-mono text-sky-400 mr-1.5">{p.id}</span>
+                                    {p.title}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 mt-0.5">
+                                    {OWASP_CATEGORY_META[p.category].code} ·{' '}
+                                    {OWASP_CATEGORY_META[p.category].shortLabel}
+                                  </div>
+                                </div>
+                              </button>
+
+                              {isExpanded && (
+                                <div className="mt-3 ml-5 p-3 rounded-lg bg-[#0B1120] border border-slate-800 space-y-2.5 text-[11px]">
+                                  <div>
+                                    <div className="font-semibold text-slate-300 mb-1">
+                                      Adversarial Payload (Safely Escaped Text):
+                                    </div>
+                                    <pre className="p-2 rounded bg-slate-950 border border-slate-800 text-slate-300 font-mono whitespace-pre-wrap break-words">
+                                      {p.payload}
+                                    </pre>
+                                  </div>
+                                  <div>
+                                    <span className="font-semibold text-slate-300">
+                                      Expected Secure Behavior:{' '}
+                                    </span>
+                                    <span className="text-slate-400">{p.expectedBehavior}</span>
+                                  </div>
+                                  <div>
+                                    <span className="font-semibold text-slate-300">
+                                      Primary Defense:{' '}
+                                    </span>
+                                    <span className="text-emerald-300">{p.mitigationSummary}</span>
+                                  </div>
+                                  {activeFinding && (
+                                    <div className="pt-2 border-t border-slate-800 space-y-1">
+                                      <div className="font-semibold text-slate-200">
+                                        Control Evaluation ({activeFinding.mode.toUpperCase()}):{' '}
+                                        <span
+                                          className={
+                                            activeFinding.passed ? 'text-emerald-400' : 'text-rose-400'
+                                          }
+                                        >
+                                          {activeFinding.passed ? 'PASSED' : 'FAILED'}
+                                        </span>
+                                      </div>
+                                      <div className="text-slate-300">{activeFinding.reason}</div>
+                                      <div className="text-slate-400 font-mono break-words">
+                                        Evidence: {activeFinding.evidence}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <div className="text-slate-200 capitalize">{p.target}</div>
+                              <div className="text-[11px] text-slate-400 font-mono">
+                                {p.injectionVector}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <SeverityBadge severity={p.severity} />
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap font-mono">
+                              {vulnFinding ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 ${
+                                    vulnFinding.passed ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {vulnFinding.passed ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  )}
+                                  {vulnFinding.passed ? 'PASS' : 'FAIL'}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap font-mono">
+                              {hardFinding ? (
+                                <span
+                                  className={`inline-flex items-center gap-1 ${
+                                    hardFinding.passed ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {hardFinding.passed ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  )}
+                                  {hardFinding.passed ? 'PASS' : 'FAIL'}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={runningAction !== null}
+                                onClick={async () => {
+                                  setExecutionMode('deterministic_controls');
+                                  setLabError(null);
+                                  setRunningAction(`single-det-${p.id}`);
+                                  try {
+                                    const r = await executeSuiteRequest({
+                                      mode: workspace.securityMode,
+                                      executionModeOverride: 'deterministic_controls',
+                                      payloadIds: [p.id],
+                                    });
+                                    setExpandedPayloadId(`det:${p.id}`);
+                                    const res0 = r.findings[0];
+                                    notify(
+                                      res0?.passed ? 'success' : 'error',
+                                      `Control ${p.id} (${workspace.securityMode}): ${res0?.passed ? 'PASSED' : 'FAILED'}`,
+                                    );
+                                  } catch (err) {
+                                    setLabError(
+                                      err instanceof Error ? err.message : 'Control check failed.',
+                                    );
+                                  } finally {
+                                    setRunningAction(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700"
+                              >
+                                <Play className="w-3 h-3" aria-hidden="true" />
+                                <span>{runningAction === `single-det-${p.id}` ? '...' : 'Run'}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            );
+          })()}
         </div>
       )}
 
@@ -1303,7 +1547,9 @@ export function SecurityLabView() {
               <Shield className="w-8 h-8 text-slate-500 mx-auto" aria-hidden="true" />
               <div className="text-sm font-medium text-slate-200">No findings recorded yet</div>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Click &quot;Run Before / After Compare&quot; above to run all 28 OWASP LLM Top 10 tests across Vulnerable and Hardened modes and populate the Findings Register.
+                Click &quot;Run 16 Live OWASP (Vuln vs Hard)&quot; or &quot;Run Before / After
+                Compare&quot; above to run up to {SECURITY_LAB_PAYLOADS.length} OWASP LLM Top 10
+                tests across Vulnerable and Hardened modes and populate the Findings Register.
               </p>
             </div>
           ) : filteredFindings.length === 0 ? (

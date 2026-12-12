@@ -1,4 +1,4 @@
-import type { OwaspCategory, Severity } from '../../types/sentinel';
+import type { OwaspCategory, Severity } from '../../types/sentinel.ts';
 
 export type StrideLetter =
   | 'Spoofing'

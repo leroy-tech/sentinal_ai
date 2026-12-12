@@ -4,7 +4,7 @@ import type {
   EmailAuthResults,
   ExtractedEntities,
   Severity,
-} from '../../types/sentinel';
+} from '../../types/sentinel.ts';
 
 const PROTECTED_DOMAINS = [
   'microsoft.com',

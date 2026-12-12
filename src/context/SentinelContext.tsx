@@ -27,6 +27,8 @@ import { createFullSentinelToolRegistry } from '../modules/investigator/investig
 import { riskScoreToSeverity } from '../modules/analyzer/deterministicAnalyzer';
 import { generateSampleAlerts } from '../modules/alerts/sampleAlertGenerator';
 import { GEMINI_MODELS, GEMINI_RATE_LIMITS } from '../config/geminiModels';
+import { parseApiJson } from '../utils/apiResponse';
+import type { Gemini429Details, GeminiQuotaTelemetry } from '../utils/geminiQuota';
 
 export interface ServerHealthStatus {
   status: string;
@@ -38,6 +40,7 @@ export interface ServerHealthStatus {
     embedding: string;
   };
   rateLimits?: typeof GEMINI_RATE_LIMITS;
+  quotaTelemetry?: GeminiQuotaTelemetry;
   registeredTools: Array<{
     name: string;
     category: string;
@@ -59,6 +62,7 @@ export interface GeminiConnectionProbeResult {
     latencyMs: number;
     summary?: string;
     error?: string;
+    rateLimitDetails?: Gemini429Details | null;
   };
   embedding: {
     ok: boolean;
@@ -66,7 +70,9 @@ export interface GeminiConnectionProbeResult {
     latencyMs: number;
     dimensions?: number;
     error?: string;
+    rateLimitDetails?: Gemini429Details | null;
   };
+  quotaTelemetry?: GeminiQuotaTelemetry;
   error?: string;
 }
 
@@ -78,7 +84,7 @@ interface SentinelContextValue {
   metrics: DashboardMetrics;
   serverHealth: ServerHealthStatus | null;
   healthError: string | null;
-  refreshHealth: () => Promise<void>;
+  refreshHealth: () => Promise<ServerHealthStatus | null>;
   geminiProbeResult: GeminiConnectionProbeResult | null;
   isTestingGemini: boolean;
   testGeminiConnection: () => Promise<GeminiConnectionProbeResult>;
@@ -176,17 +182,25 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   const metrics = useMemo(() => computeDashboardMetrics(workspace), [workspace]);
 
-  const refreshHealth = useCallback(async () => {
+  const refreshHealth = useCallback(async (): Promise<ServerHealthStatus | null> => {
     try {
       setHealthError(null);
       const res = await fetch('/api/health');
+      const data = await parseApiJson<ServerHealthStatus & { error?: string }>(res, '/api/health');
       if (!res.ok) {
-        throw new Error(`Health check failed (${res.status})`);
+        throw new Error(data.error || `Health check failed (${res.status})`);
       }
-      const data = (await res.json()) as ServerHealthStatus;
       setServerHealth(data);
+      return data;
     } catch (err) {
-      setHealthError(err instanceof Error ? err.message : 'Unable to reach backend API.');
+      const message =
+        err instanceof TypeError
+          ? 'Backend not reachable (unable to connect to /api/health).'
+          : err instanceof Error
+            ? err.message
+            : 'Backend not reachable.';
+      setHealthError(message);
+      return null;
     }
   }, []);
 
@@ -202,7 +216,10 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: workspace.selectedModel }),
       });
-      const json = (await res.json()) as Partial<GeminiConnectionProbeResult>;
+      const json = await parseApiJson<Partial<GeminiConnectionProbeResult>>(
+        res,
+        '/api/gemini/health-check',
+      );
       const normalized: GeminiConnectionProbeResult = {
         ok: Boolean(res.ok && json.ok),
         geminiConfigured: Boolean(json.geminiConfigured),
@@ -219,13 +236,22 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           latencyMs: 0,
           error: json.error,
         },
+        quotaTelemetry: json.quotaTelemetry,
         error: json.error,
       };
       setGeminiProbeResult(normalized);
       await refreshHealth();
       return normalized;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to probe Gemini connection.';
+      const message =
+        err instanceof TypeError
+          ? 'Backend not reachable (network request to /api/gemini/health-check failed).'
+          : err instanceof Error
+            ? err.message
+            : 'Backend not reachable (unable to probe Gemini connection).';
+      if (message.startsWith('Backend not reachable')) {
+        setHealthError(message);
+      }
       const failed: GeminiConnectionProbeResult = {
         ok: false,
         geminiConfigured: Boolean(serverHealth?.geminiConfigured),

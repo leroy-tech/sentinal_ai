@@ -1,11 +1,11 @@
-import { createBaselineToolRegistry, type ToolRegistry } from '../../core/toolRegistry';
-import type { TraceRecorder } from '../../core/tracing';
+import { createBaselineToolRegistry, type ToolRegistry } from '../../core/toolRegistry.ts';
+import type { TraceRecorder } from '../../core/tracing.ts';
 import {
   analyzeEmailHeaders,
   checkUrl,
   extractEntities,
   scoreRisk,
-} from './deterministicAnalyzer';
+} from './deterministicAnalyzer.ts';
 
 export function registerAnalyzerTools(registry: ToolRegistry): ToolRegistry {
   registry.register({

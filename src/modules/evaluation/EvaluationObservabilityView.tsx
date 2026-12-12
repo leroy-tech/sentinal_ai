@@ -1,18 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   BarChart3,
   BookOpen,
   CheckCircle2,
+  Clock,
   Download,
   FileText,
   GitBranch,
   Loader2,
+  Pause,
   Play,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
 import {
@@ -20,12 +23,14 @@ import {
   GEMINI_ORCHESTRATION_OPTIONS,
   GEMINI_RATE_LIMITS,
 } from '../../config/geminiModels';
+import { DEFAULT_GEMINI_FLASH_PRICING } from '../../core/tracing';
 import type {
   EvalArchitecture,
   EvalConfig,
   EvalRunResult,
   ExecutionTrace,
   FailureMode,
+  SecurityAlert,
 } from '../../types/sentinel';
 import type { EvaluationStreamEvent } from '../../../server/evaluationService';
 import {
@@ -33,7 +38,9 @@ import {
   ALL_FAILURE_MODES,
   ARCHITECTURE_LABELS,
   buildEvalRunsCsv,
+  type EvalAttemptRecord,
   FAILURE_MODE_LABELS,
+  finalizeEvalRunFromAttempts,
   getLatestByArchitecture,
   selectBalancedEvalSample,
   SENTINEL_PROMPTS_VERSION,
@@ -41,6 +48,107 @@ import {
 import { TraceWaterfallPanel } from './TraceWaterfallPanel';
 import { ResearchNotesPanel } from './ResearchNotesPanel';
 import { RagQualityBenchmarkPanel } from '../knowledge/RagQualityBenchmarkPanel';
+import { assertApiStreamReady } from '../../utils/apiResponse';
+
+const EVAL_CHECKPOINT_STORAGE_KEY = 'sentinelai_eval_checkpoint_v1';
+
+interface EvalChunkTask {
+  arch: EvalArchitecture;
+  rep: number;
+  chunkIndex: number;
+  alertIds: string[];
+}
+
+interface EvalCheckpointState {
+  jobId: string;
+  startedAt: string;
+  architectures: EvalArchitecture[];
+  sampleAlerts: SecurityAlert[];
+  evalChunkSize: number;
+  model: string;
+  promptsVersion: string;
+  ragChunkSize: number;
+  temperature: number;
+  concurrency: number;
+  callDelayMs: number;
+  freeTierMode: boolean;
+  repeatCount: number;
+  pricing: { inputCostPerMillion: number; outputCostPerMillion: number };
+  tasks: EvalChunkTask[];
+  nextTaskIndex: number;
+  runIdsByArch: Partial<Record<EvalArchitecture, string>>;
+  wallTimeByArchMs: Partial<Record<EvalArchitecture, number>>;
+  judgeByArch: Partial<
+    Record<
+      EvalArchitecture,
+      {
+        scores?: { evidenceSupport: number; completeness: number; clarity: number };
+        sampleCount?: number;
+        judgeModel?: string;
+      }
+    >
+  >;
+  attemptsByArch: Partial<Record<EvalArchitecture, EvalAttemptRecord[]>>;
+  completedAlertAttempts: number;
+  totalAlertAttempts: number;
+  totalElapsedMs: number;
+  status: 'running' | 'paused';
+  lastError?: string;
+}
+
+function formatDurationEta(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '< 1s';
+  const totalSec = Math.ceil(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}m ${secs}s`;
+}
+
+function saveCheckpointToStorage(state: EvalCheckpointState | null) {
+  try {
+    if (!state) {
+      localStorage.removeItem(EVAL_CHECKPOINT_STORAGE_KEY);
+      return;
+    }
+    // Strip verbose span payloads from persisted checkpoint to fit cleanly inside localStorage limits
+    const compactAttempts: Partial<Record<EvalArchitecture, EvalAttemptRecord[]>> = {};
+    for (const [arch, list] of Object.entries(state.attemptsByArch) as Array<
+      [EvalArchitecture, EvalAttemptRecord[]]
+    >) {
+      compactAttempts[arch] = list.map((rec) => ({
+        ...rec,
+        trace: {
+          ...rec.trace,
+          spans: [],
+        },
+      }));
+    }
+    localStorage.setItem(
+      EVAL_CHECKPOINT_STORAGE_KEY,
+      JSON.stringify({
+        ...state,
+        attemptsByArch: compactAttempts,
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+function loadCheckpointFromStorage(): EvalCheckpointState | null {
+  try {
+    const raw = localStorage.getItem(EVAL_CHECKPOINT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as EvalCheckpointState;
+    if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.sampleAlerts)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 const ARCH_COLORS: Record<EvalArchitecture, { bar: string; text: string; short: string }> = {
   plain_llm: { bar: 'bg-amber-500', text: 'text-amber-300', short: 'Plain LLM' },
@@ -57,7 +165,6 @@ export function EvaluationObservabilityView() {
     setSelectedTraceId,
     evaluationInitialTab,
     setEvaluationInitialTab,
-    setActiveRoute,
   } = useSentinel();
 
   const [activeTab, setActiveTab] = useState<
@@ -65,7 +172,8 @@ export function EvaluationObservabilityView() {
   >(evaluationInitialTab);
 
   // Reproducible experiment settings
-  const [sampleSize, setSampleSize] = useState<number>(6);
+  const [sampleSize, setSampleSize] = useState<number>(10);
+  const [evalChunkSize, setEvalChunkSize] = useState<number>(10);
   const [model, setModel] = useState<string>(GEMINI_MODELS.lite);
   const [concurrency, setConcurrency] = useState<number>(GEMINI_RATE_LIMITS.defaultConcurrency);
   const [callDelayMs, setCallDelayMs] = useState<number>(
@@ -79,16 +187,21 @@ export function EvaluationObservabilityView() {
   const [singleArch, setSingleArch] = useState<EvalArchitecture>('multi_agent');
   const [selectedRunId, setSelectedRunId] = useState<string>('');
 
-  // Streaming progress state
+  // Streaming & resumable checkpoint state
   const [isRunning, setIsRunning] = useState(false);
+  const [isPausing, setIsPausing] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [progressPercent, setProgressPercent] = useState<number>(0);
+  const [etaText, setEtaText] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [checkpoint, setCheckpoint] = useState<EvalCheckpointState | null>(() =>
+    loadCheckpointFromStorage(),
+  );
+  const pauseRequestedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (workspace.freeTierMode) {
-      setSampleSize((prev) => Math.min(prev, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts));
-      setRepeatCount((prev) => Math.min(prev, GEMINI_RATE_LIMITS.freeTierMaxRepeats));
+      setEvalChunkSize((prev) => Math.min(prev, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts));
       setConcurrency((prev) => Math.min(prev, GEMINI_RATE_LIMITS.freeTierConcurrency));
       setCallDelayMs((prev) => Math.max(prev, GEMINI_RATE_LIMITS.freeTierCallDelayMs));
     } else {
@@ -135,116 +248,341 @@ export function EvaluationObservabilityView() {
     [workspace.traces],
   );
 
+  const executeChunkedJob = async (initialState: EvalCheckpointState) => {
+    pauseRequestedRef.current = false;
+    setIsRunning(true);
+    setIsPausing(false);
+    setRunError(null);
+
+    let state: EvalCheckpointState = {
+      ...initialState,
+      status: 'running',
+      lastError: undefined,
+    };
+    setCheckpoint(state);
+    saveCheckpointToStorage(state);
+
+    const alertMap = new Map(state.sampleAlerts.map((a) => [a.id, a]));
+
+    try {
+      for (let taskIdx = state.nextTaskIndex; taskIdx < state.tasks.length; taskIdx += 1) {
+        if (pauseRequestedRef.current) {
+          state = {
+            ...state,
+            status: 'paused',
+            nextTaskIndex: taskIdx,
+          };
+          setCheckpoint(state);
+          saveCheckpointToStorage(state);
+          setProgressText(
+            `Paused at ${state.completedAlertAttempts}/${state.totalAlertAttempts} alert attempts. Resume anytime without losing progress.`,
+          );
+          setEtaText(null);
+          setIsRunning(false);
+          setIsPausing(false);
+          return;
+        }
+
+        const task = state.tasks[taskIdx];
+        const chunkAlerts = task.alertIds
+          .map((id) => alertMap.get(id))
+          .filter((a): a is SecurityAlert => Boolean(a));
+        const shouldRunJudge = task.rep === 1 && task.chunkIndex === 0;
+        const taskStart = Date.now();
+
+        setProgressText(
+          `[Chunk ${taskIdx + 1}/${state.tasks.length}] ${ARCH_COLORS[task.arch].short} (pass ${task.rep}/${state.repeatCount}) · ${chunkAlerts.length} alerts...`,
+        );
+
+        const res = await fetch('/api/evaluation/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            alerts: chunkAlerts,
+            architectures: [task.arch],
+            model: state.model,
+            promptsVersion: state.promptsVersion,
+            chunkSize: state.ragChunkSize,
+            temperature: state.temperature,
+            concurrency: state.concurrency,
+            callDelayMs: state.callDelayMs,
+            freeTierMode: state.freeTierMode,
+            repeatCount: 1,
+            skipJudge: !shouldRunJudge,
+            caseDatabase: workspace.cases.slice(0, 20),
+            knowledgeDocs: workspace.knowledgeDocs,
+          }),
+        });
+
+        await assertApiStreamReady(res, '/api/evaluation/stream');
+        if (!res.body) {
+          throw new Error('Backend not reachable (empty stream body from /api/evaluation/stream).');
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let chunkEvalRun: EvalRunResult | null = null;
+        let chunkTraces: ExecutionTrace[] = [];
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            const evt = JSON.parse(trimmed) as EvaluationStreamEvent;
+            if (evt.type === 'alert_progress') {
+              const overallDone = state.completedAlertAttempts + evt.completed;
+              const pct = Math.min(
+                98,
+                Math.round((overallDone / Math.max(1, state.totalAlertAttempts)) * 100),
+              );
+              setProgressPercent(pct);
+              setProgressText(
+                `[Chunk ${taskIdx + 1}/${state.tasks.length}] ${ARCH_COLORS[task.arch].short} pass ${task.rep}/${state.repeatCount}: ${overallDone}/${state.totalAlertAttempts} (${evt.alertId} -> ${evt.verdict}, ${evt.latencyMs}ms)`,
+              );
+            } else if (evt.type === 'config_complete') {
+              chunkEvalRun = evt.evalRun;
+              chunkTraces = evt.traces;
+            } else if (evt.type === 'error') {
+              throw new Error(evt.error);
+            }
+          }
+        }
+
+        if (!chunkEvalRun) {
+          throw new Error('Chunk stream closed before emitting evaluation results.');
+        }
+
+        const taskWallMs = Math.max(1, Date.now() - taskStart);
+        const traceByAlertId = new Map<string, ExecutionTrace>();
+        for (const tr of chunkTraces) {
+          if (tr.alertId) traceByAlertId.set(tr.alertId, tr);
+        }
+
+        const newAttempts: EvalAttemptRecord[] = (chunkEvalRun.outcomes ?? []).map((out, idx) => {
+          const alertObj = alertMap.get(out.alertId) ?? chunkAlerts[idx];
+          const traceObj = traceByAlertId.get(out.alertId) ?? chunkTraces[idx];
+          return {
+            alert: alertObj,
+            rep: task.rep,
+            verdict: out.predictedVerdict,
+            predictedPositive: out.predictedPositive,
+            explanation: out.explanationPreview ?? '',
+            latencyMs: out.latencyMs,
+            inputTokens: out.inputTokens,
+            outputTokens: out.outputTokens,
+            trace: traceObj,
+            failureEvents: traceObj?.failureEvents ?? [],
+            modelUsed: out.modelUsed ?? chunkEvalRun!.modelUsed ?? state.model,
+            usedFallbackModel: Boolean(out.usedFallbackModel),
+            deterministicFallbackUsed: Boolean(out.deterministicFallbackUsed),
+            fallbackError: chunkEvalRun!.fallbackErrors?.[0],
+          };
+        });
+
+        const updatedArchAttempts = [...(state.attemptsByArch[task.arch] ?? []), ...newAttempts];
+        const updatedWallMs = (state.wallTimeByArchMs[task.arch] ?? 0) + taskWallMs;
+        const archRunId = state.runIdsByArch[task.arch] ?? `eval_${task.arch}_${state.jobId}`;
+        const existingJudge = state.judgeByArch[task.arch];
+        const nextJudge =
+          shouldRunJudge && chunkEvalRun.metrics.judgeScores
+            ? {
+                scores: chunkEvalRun.metrics.judgeScores,
+                sampleCount: chunkEvalRun.judgeSampleCount,
+                judgeModel: chunkEvalRun.judgeModel,
+              }
+            : existingJudge;
+
+        const evalConfig: EvalConfig = {
+          id: `cfg_${task.arch}_${state.jobId}`,
+          name: ARCHITECTURE_LABELS[task.arch],
+          architecture: task.arch,
+          model: state.model,
+          promptsVersion: state.promptsVersion,
+          chunkSize: state.ragChunkSize,
+          temperature: state.temperature,
+          concurrency: state.concurrency,
+          callDelayMs: state.callDelayMs,
+          freeTierMode: state.freeTierMode,
+          repeatCount: state.repeatCount,
+          inputCostPerMillion: state.pricing.inputCostPerMillion,
+          outputCostPerMillion: state.pricing.outputCostPerMillion,
+        };
+
+        const aggregatedRun = finalizeEvalRunFromAttempts({
+          runId: archRunId,
+          config: evalConfig,
+          requestedModel: state.model,
+          startedAt: state.startedAt,
+          wallTimeMs: updatedWallMs,
+          attemptResults: updatedArchAttempts,
+          judgeScores: nextJudge?.scores,
+          judgeSampleCount: nextJudge?.sampleCount,
+          judgeModel: nextJudge?.judgeModel,
+          freeTierMode: state.freeTierMode,
+        });
+
+        addEvaluationResults([aggregatedRun], chunkTraces);
+        setSelectedRunId(aggregatedRun.id);
+
+        const nextCompleted = state.completedAlertAttempts + newAttempts.length;
+        const nextElapsed = state.totalElapsedMs + taskWallMs;
+        const avgPerAttempt = nextElapsed / Math.max(1, nextCompleted);
+        const remainingAttempts = Math.max(0, state.totalAlertAttempts - nextCompleted);
+
+        state = {
+          ...state,
+          nextTaskIndex: taskIdx + 1,
+          runIdsByArch: { ...state.runIdsByArch, [task.arch]: archRunId },
+          wallTimeByArchMs: { ...state.wallTimeByArchMs, [task.arch]: updatedWallMs },
+          judgeByArch: { ...state.judgeByArch, [task.arch]: nextJudge },
+          attemptsByArch: { ...state.attemptsByArch, [task.arch]: updatedArchAttempts },
+          completedAlertAttempts: nextCompleted,
+          totalElapsedMs: nextElapsed,
+        };
+        setCheckpoint(state);
+        saveCheckpointToStorage(state);
+
+        setProgressPercent(
+          Math.min(99, Math.round((nextCompleted / Math.max(1, state.totalAlertAttempts)) * 100)),
+        );
+        setEtaText(
+          remainingAttempts > 0
+            ? `~${formatDurationEta(avgPerAttempt * remainingAttempts)} remaining`
+            : 'Finishing...',
+        );
+      }
+
+      saveCheckpointToStorage(null);
+      setCheckpoint(null);
+      setEtaText(null);
+      setProgressPercent(100);
+      setProgressText(
+        `Completed ${state.architectures.length} configuration(s) across ${state.sampleAlerts.length} alerts × ${state.repeatCount}x (${state.totalAlertAttempts} attempts).`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Evaluation chunk failed.';
+      const pausedState: EvalCheckpointState = {
+        ...state,
+        status: 'paused',
+        lastError: msg,
+      };
+      setCheckpoint(pausedState);
+      saveCheckpointToStorage(pausedState);
+      setRunError(
+        `${msg} Progress saved (${pausedState.completedAlertAttempts}/${pausedState.totalAlertAttempts} attempts). Click Resume to continue without losing work.`,
+      );
+      setEtaText(null);
+    } finally {
+      setIsRunning(false);
+      setIsPausing(false);
+    }
+  };
+
   const runBenchmark = async (
     architectures: EvalArchitecture[],
     overrideConfig?: Partial<EvalConfig> & { alertCount?: number },
   ) => {
-    const rawCount = overrideConfig?.alertCount ?? sampleSize;
-    const count = workspace.freeTierMode
-      ? Math.min(rawCount, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
-      : rawCount;
+    const count = overrideConfig?.alertCount ?? sampleSize;
     const sampleAlerts = selectBalancedEvalSample(workspace.alerts, count);
-
-    setIsRunning(true);
-    setRunError(null);
-    setProgressPercent(4);
-    setProgressText(
-      `Preparing ${sampleAlerts.length} balanced alerts (${architectures.map((a) => ARCH_COLORS[a].short).join(' -> ')})...`,
-    );
 
     const effectiveModel = overrideConfig?.model ?? model;
     const rawConcurrency = overrideConfig?.concurrency ?? concurrency;
     const effectiveConcurrency = workspace.freeTierMode
       ? Math.min(rawConcurrency, GEMINI_RATE_LIMITS.freeTierConcurrency)
       : rawConcurrency;
-    const rawRepeat = overrideConfig?.repeatCount ?? repeatCount;
-    const effectiveRepeat = workspace.freeTierMode
-      ? Math.min(rawRepeat, GEMINI_RATE_LIMITS.freeTierMaxRepeats)
-      : rawRepeat;
+    const effectiveRepeat = overrideConfig?.repeatCount ?? repeatCount;
     const rawDelay = overrideConfig?.callDelayMs ?? callDelayMs;
     const effectiveCallDelay = workspace.freeTierMode
       ? Math.max(rawDelay, GEMINI_RATE_LIMITS.freeTierCallDelayMs)
       : rawDelay;
     const effectiveTemp = overrideConfig?.temperature ?? temperature;
-    const effectiveChunkSize = overrideConfig?.chunkSize ?? chunkSize;
+    const effectiveRagChunkSize = overrideConfig?.chunkSize ?? chunkSize;
+    const effectiveChunkLen = workspace.freeTierMode
+      ? Math.min(evalChunkSize, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
+      : evalChunkSize;
 
-    try {
-      const res = await fetch('/api/evaluation/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          alerts: sampleAlerts,
-          architectures,
-          model: effectiveModel,
-          promptsVersion: overrideConfig?.promptsVersion ?? SENTINEL_PROMPTS_VERSION,
-          chunkSize: effectiveChunkSize,
-          temperature: effectiveTemp,
-          concurrency: effectiveConcurrency,
-          callDelayMs: effectiveCallDelay,
-          freeTierMode: workspace.freeTierMode,
-          repeatCount: effectiveRepeat,
-          caseDatabase: workspace.cases.slice(0, 20),
-          knowledgeDocs: workspace.knowledgeDocs,
-        }),
-      });
-
-      if (!res.ok || !res.body) {
-        const text = await res.text();
-        throw new Error(text || `Evaluation API failed (${res.status})`);
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let activeConfigIdx = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          const evt = JSON.parse(trimmed) as EvaluationStreamEvent;
-
-          if (evt.type === 'config_started') {
-            activeConfigIdx = evt.index - 1;
-            setProgressText(
-              `[${evt.index}/${evt.totalConfigs}] Running ${evt.label}...`,
-            );
-            setProgressPercent(
-              Math.max(8, Math.round((activeConfigIdx / evt.totalConfigs) * 100)),
-            );
-          } else if (evt.type === 'alert_progress') {
-            const perConfigShare = 100 / architectures.length;
-            const innerPct = (evt.completed / Math.max(1, evt.total)) * perConfigShare;
-            setProgressPercent(
-              Math.min(98, Math.round(activeConfigIdx * perConfigShare + innerPct)),
-            );
-            setProgressText(
-              `[${activeConfigIdx + 1}/${architectures.length}] ${ARCH_COLORS[evt.architecture].short}: ${evt.completed}/${evt.total} alerts (${evt.alertId} -> ${evt.verdict}, ${evt.latencyMs}ms)`,
-            );
-          } else if (evt.type === 'config_complete') {
-            addEvaluationResults([evt.evalRun], evt.traces);
-            setSelectedRunId(evt.evalRun.id);
-          } else if (evt.type === 'complete') {
-            setProgressPercent(100);
-            setProgressText(
-              `Completed ${evt.evalRuns.length} configuration(s) across ${sampleAlerts.length} alerts (${evt.traces.length} traces recorded).`,
-            );
-          } else if (evt.type === 'error') {
-            throw new Error(evt.error);
-          }
+    const tasks: EvalChunkTask[] = [];
+    for (const arch of architectures) {
+      for (let rep = 1; rep <= effectiveRepeat; rep += 1) {
+        let chunkIndex = 0;
+        for (let i = 0; i < sampleAlerts.length; i += effectiveChunkLen) {
+          const slice = sampleAlerts.slice(i, i + effectiveChunkLen);
+          tasks.push({
+            arch,
+            rep,
+            chunkIndex,
+            alertIds: slice.map((a) => a.id),
+          });
+          chunkIndex += 1;
         }
       }
-    } catch (err) {
-      setRunError(err instanceof Error ? err.message : 'Evaluation run failed.');
-    } finally {
-      setIsRunning(false);
     }
+
+    const totalAlertAttempts = sampleAlerts.length * effectiveRepeat * architectures.length;
+    setProgressPercent(2);
+    setEtaText(null);
+    setProgressText(
+      `Queued ${tasks.length} resumable chunk(s) (${sampleAlerts.length} alerts × ${effectiveRepeat}x across ${architectures.length} config(s))...`,
+    );
+
+    const newJob: EvalCheckpointState = {
+      jobId: `${Date.now()}`,
+      startedAt: new Date().toISOString(),
+      architectures,
+      sampleAlerts,
+      evalChunkSize: effectiveChunkLen,
+      model: effectiveModel,
+      promptsVersion: overrideConfig?.promptsVersion ?? SENTINEL_PROMPTS_VERSION,
+      ragChunkSize: effectiveRagChunkSize,
+      temperature: effectiveTemp,
+      concurrency: effectiveConcurrency,
+      callDelayMs: effectiveCallDelay,
+      freeTierMode: workspace.freeTierMode,
+      repeatCount: effectiveRepeat,
+      pricing: {
+        inputCostPerMillion:
+          overrideConfig?.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
+        outputCostPerMillion:
+          overrideConfig?.outputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion,
+      },
+      tasks,
+      nextTaskIndex: 0,
+      runIdsByArch: {},
+      wallTimeByArchMs: {},
+      judgeByArch: {},
+      attemptsByArch: {},
+      completedAlertAttempts: 0,
+      totalAlertAttempts,
+      totalElapsedMs: 0,
+      status: 'running',
+    };
+
+    await executeChunkedJob(newJob);
+  };
+
+  const handlePauseBenchmark = () => {
+    pauseRequestedRef.current = true;
+    setIsPausing(true);
+  };
+
+  const handleResumeBenchmark = () => {
+    if (!checkpoint || isRunning) return;
+    void executeChunkedJob(checkpoint);
+  };
+
+  const handleDiscardCheckpoint = () => {
+    saveCheckpointToStorage(null);
+    setCheckpoint(null);
+    setRunError(null);
+    setProgressText(null);
+    setEtaText(null);
   };
 
   const handleExportCsv = () => {
@@ -333,6 +671,31 @@ export function EvaluationObservabilityView() {
               <span>Free-tier Mode: {workspace.freeTierMode ? 'ON' : 'OFF'}</span>
             </button>
 
+            {isRunning ? (
+              <button
+                type="button"
+                disabled={isPausing}
+                onClick={handlePauseBenchmark}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isPausing ? 'Pausing after chunk...' : 'Pause Run'}</span>
+              </button>
+            ) : (
+              checkpoint && (
+                <button
+                  type="button"
+                  onClick={handleResumeBenchmark}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    Resume ({checkpoint.completedAlertAttempts}/{checkpoint.totalAlertAttempts})
+                  </span>
+                </button>
+              )
+            )}
+
             <button
               type="button"
               disabled={isRunning}
@@ -353,7 +716,7 @@ export function EvaluationObservabilityView() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-800">
           <div>
             <label htmlFor="eval-sample-size" className="block text-[11px] text-slate-400 mb-1">
-              Balanced Sample {workspace.freeTierMode ? `(Max ${GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts})` : ''}
+              Balanced Sample (Stratified Easy / Med / Hard)
             </label>
             <select
               id="eval-sample-size"
@@ -362,22 +725,17 @@ export function EvaluationObservabilityView() {
               onChange={(e) => setSampleSize(Number(e.target.value))}
               className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
             >
-              <option value={4}>4 alerts (2 TP / 2 FP)</option>
-              <option value={6}>6 alerts (3 TP / 3 FP)</option>
-              <option value={9}>9 alerts (stratified)</option>
-              <option value={12}>12 alerts (Free-tier cap)</option>
-              <option value={16} disabled={workspace.freeTierMode}>
-                16 alerts {workspace.freeTierMode ? '(Free-tier OFF)' : '(stratified)'}
-              </option>
-              <option value={20} disabled={workspace.freeTierMode}>
-                20 alerts {workspace.freeTierMode ? '(Free-tier OFF)' : '(stratified)'}
-              </option>
+              <option value={6}>6 alerts (Quick Smoke)</option>
+              <option value={10}>10 alerts (1 Free-tier Chunk)</option>
+              <option value={20}>20 alerts (2 Chunks)</option>
+              <option value={40}>40 alerts (4 Chunks)</option>
+              <option value={64}>64 alerts (Full Hardened Corpus)</option>
             </select>
           </div>
 
           <div>
             <label htmlFor="eval-model" className="block text-[11px] text-slate-400 mb-1">
-              Reasoning Model
+              Pinned Single Model (All 3 Configs)
             </label>
             <select
               id="eval-model"
@@ -391,6 +749,40 @@ export function EvaluationObservabilityView() {
                   {opt.label}
                 </option>
               ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="eval-chunk-batch" className="block text-[11px] text-slate-400 mb-1">
+              Resumable Chunk Size {workspace.freeTierMode ? `(Max ${GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts})` : ''}
+            </label>
+            <select
+              id="eval-chunk-batch"
+              value={evalChunkSize}
+              disabled={isRunning}
+              onChange={(e) => setEvalChunkSize(Number(e.target.value))}
+              className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
+            >
+              <option value={5}>5 alerts / chunk</option>
+              <option value={10}>10 alerts / chunk (Recommended)</option>
+              <option value={12}>12 alerts / chunk (Free-tier cap)</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="eval-repeat" className="block text-[11px] text-slate-400 mb-1">
+              Repeat Runs (Reliability & Variance)
+            </label>
+            <select
+              id="eval-repeat"
+              value={repeatCount}
+              disabled={isRunning}
+              onChange={(e) => setRepeatCount(Number(e.target.value))}
+              className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
+            >
+              <option value={1}>1x (Single Pass)</option>
+              <option value={2}>2x (Consistency + StdDev)</option>
+              <option value={3}>3x (Reliability Audit)</option>
             </select>
           </div>
 
@@ -412,27 +804,6 @@ export function EvaluationObservabilityView() {
               </option>
               <option value={4} disabled={workspace.freeTierMode}>
                 4 workers {workspace.freeTierMode ? '(Free-tier OFF)' : ''}
-              </option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="eval-repeat" className="block text-[11px] text-slate-400 mb-1">
-              Repeat Runs {workspace.freeTierMode ? `(Max ${GEMINI_RATE_LIMITS.freeTierMaxRepeats}x)` : ''}
-            </label>
-            <select
-              id="eval-repeat"
-              value={repeatCount}
-              disabled={isRunning}
-              onChange={(e) => setRepeatCount(Number(e.target.value))}
-              className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
-            >
-              <option value={1}>1x (Single Pass)</option>
-              <option value={2} disabled={workspace.freeTierMode}>
-                2x (Consistency Check){workspace.freeTierMode ? ' — Free-tier OFF' : ''}
-              </option>
-              <option value={3} disabled={workspace.freeTierMode}>
-                3x (Reliability Audit){workspace.freeTierMode ? ' — Free-tier OFF' : ''}
               </option>
             </select>
           </div>
@@ -462,35 +833,31 @@ export function EvaluationObservabilityView() {
 
           <div>
             <label htmlFor="eval-temp" className="block text-[11px] text-slate-400 mb-1">
-              Temperature
+              Temperature & KB Chunk
             </label>
-            <select
-              id="eval-temp"
-              value={temperature}
-              disabled={isRunning}
-              onChange={(e) => setTemperature(Number(e.target.value))}
-              className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
-            >
-              <option value={0}>0.0 (Deterministic)</option>
-              <option value={0.2}>0.2 (Low Variance)</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="eval-chunk-size" className="block text-[11px] text-slate-400 mb-1">
-              KB Chunk Size
-            </label>
-            <select
-              id="eval-chunk-size"
-              value={chunkSize}
-              disabled={isRunning}
-              onChange={(e) => setChunkSize(Number(e.target.value))}
-              className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 font-mono"
-            >
-              <option value={400}>400 chars</option>
-              <option value={800}>800 chars</option>
-              <option value={1200}>1200 chars</option>
-            </select>
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                id="eval-temp"
+                value={temperature}
+                disabled={isRunning}
+                onChange={(e) => setTemperature(Number(e.target.value))}
+                className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 font-mono"
+              >
+                <option value={0}>T=0.0</option>
+                <option value={0.2}>T=0.2</option>
+              </select>
+              <select
+                id="eval-chunk-size"
+                value={chunkSize}
+                disabled={isRunning}
+                onChange={(e) => setChunkSize(Number(e.target.value))}
+                className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 font-mono"
+              >
+                <option value={400}>KB 400</option>
+                <option value={800}>KB 800</option>
+                <option value={1200}>KB 1200</option>
+              </select>
+            </div>
           </div>
 
           <div className="flex flex-col justify-end">
@@ -578,8 +945,8 @@ export function EvaluationObservabilityView() {
             <span className="font-mono text-[11px] text-slate-400 mr-1">
               Prompts: {SENTINEL_PROMPTS_VERSION} · Dataset:{' '}
               {workspace.alerts.length > 0
-                ? `${workspace.alerts.length} queue alerts`
-                : 'Built-in 100-alert suite'}
+                ? `${workspace.alerts.length} queue alerts (64 scenarios)`
+                : 'Built-in 64-scenario suite'}
             </span>
             <button
               type="button"
@@ -602,7 +969,45 @@ export function EvaluationObservabilityView() {
           </div>
         </div>
 
-        {/* Live Progress & Errors */}
+        {/* Saved Checkpoint Resume Banner */}
+        {!isRunning && checkpoint && checkpoint.nextTaskIndex < checkpoint.tasks.length && (
+          <div
+            role="status"
+            className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs"
+          >
+            <div className="space-y-0.5">
+              <div className="text-emerald-200 font-medium">
+                Saved Evaluation Checkpoint Available ({checkpoint.completedAlertAttempts}/
+                {checkpoint.totalAlertAttempts} alert attempts · chunk {checkpoint.nextTaskIndex}/
+                {checkpoint.tasks.length})
+              </div>
+              <div className="text-[11px] text-emerald-300/80 font-mono">
+                Model: {checkpoint.model} · {checkpoint.sampleAlerts.length} alerts ×{' '}
+                {checkpoint.repeatCount}x · {checkpoint.architectures.join(', ')}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResumeBenchmark}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Resume Benchmark</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDiscardCheckpoint}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Discard</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Live Progress, ETA & Errors */}
         {(isRunning || progressText || runError) && (
           <div className="space-y-2 pt-2">
             {progressText && (
@@ -610,9 +1015,17 @@ export function EvaluationObservabilityView() {
                 role="status"
                 className="p-3 bg-[#0B1120] border border-sky-500/30 rounded-lg space-y-2"
               >
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-sky-200 font-medium">{progressText}</span>
-                  <span className="font-mono tabular-nums text-sky-400">{progressPercent}%</span>
+                  <div className="flex items-center gap-3 font-mono tabular-nums">
+                    {etaText && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                        <Clock className="w-3 h-3" aria-hidden="true" />
+                        <span>{etaText}</span>
+                      </span>
+                    )}
+                    <span className="text-sky-400">{progressPercent}%</span>
+                  </div>
                 </div>
                 <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
                   <div
@@ -714,22 +1127,27 @@ export function EvaluationObservabilityView() {
                   <table className="w-full text-xs text-left">
                     <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
                       <tr>
-                        <th className="px-3 py-2.5 font-medium">Configuration</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Accuracy</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Precision</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Recall</th>
+                        <th className="px-3 py-2.5 font-medium">Configuration & Pinned Model</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Clean / Att.</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Fallbacks</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Acc / Prec / Rec</th>
                         <th className="px-3 py-2.5 font-medium text-right">F1</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Consistency</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Avg / p95</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Tokens</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Cost (USD)</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Judge</th>
                         <th className="px-3 py-2.5 font-medium text-right">Repeat</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Avg ± SD / p95</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Cost (SD)</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Judge</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Re-run</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
                       {latestByArch.map((run) => {
                         const m = run.metrics;
+                        const cleanCount = run.cleanCount ?? run.alertCount;
+                        const totalAtt = run.totalAttemptedCount ?? run.alertCount;
+                        const contamCount = run.contaminatedCount ?? 0;
+                        const modelFb = run.fallbackModelCount ?? 0;
+                        const detFb = run.deterministicFallbackCount ?? 0;
+                        const totalFb = modelFb + detFb || (run.fallbackCount ?? 0);
                         const totalTok = m.totalInputTokens + m.totalOutputTokens;
                         const judgeAvg = m.judgeScores
                           ? (
@@ -761,7 +1179,7 @@ export function EvaluationObservabilityView() {
                                   >
                                     {run.executionOrigin === 'live_gemini'
                                       ? 'Live Gemini'
-                                      : `Mixed Fallback (${run.fallbackCount ?? 0})`}
+                                      : `Contaminated (${contamCount} excl.)`}
                                   </span>
                                 )}
                                 {run.usedFallbackModel && (
@@ -771,36 +1189,50 @@ export function EvaluationObservabilityView() {
                                 )}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400">
-                                {run.modelUsed ?? run.config.model} · {run.alertCount} alerts · {run.config.repeatCount}x
-                                {run.freeTierMode ? ' · free-tier' : ''}
+                                Pinned: {run.config.model} · T={run.config.temperature ?? 0} ·{' '}
+                                {run.config.promptsVersion ?? SENTINEL_PROMPTS_VERSION} ·{' '}
+                                {totalTok.toLocaleString()} tok
                               </div>
                             </td>
-                            <td className="px-3 py-2.5 text-right text-slate-100 font-semibold">
-                              {(m.accuracy * 100).toFixed(1)}%
+                            <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
+                              {cleanCount}/{totalAtt}
                             </td>
-                            <td className="px-3 py-2.5 text-right text-slate-200">
-                              {(m.precision * 100).toFixed(1)}%
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              <span
+                                className={
+                                  totalFb > 0 || contamCount > 0
+                                    ? 'text-amber-300 font-semibold'
+                                    : 'text-slate-400'
+                                }
+                              >
+                                {totalFb} ({contamCount} excl.)
+                              </span>
                             </td>
-                            <td className="px-3 py-2.5 text-right text-slate-200">
+                            <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
+                              {(m.accuracy * 100).toFixed(1)}% · {(m.precision * 100).toFixed(1)}% ·{' '}
                               {(m.recall * 100).toFixed(1)}%
                             </td>
                             <td className="px-3 py-2.5 text-right text-emerald-400 font-semibold">
                               {(m.f1 * 100).toFixed(1)}%
                             </td>
-                            <td className="px-3 py-2.5 text-right text-sky-300">
-                              {(m.consistencyRate * 100).toFixed(0)}%
+                            <td className="px-3 py-2.5 text-right text-sky-300 whitespace-nowrap">
+                              {(m.consistencyRate * 100).toFixed(0)}% ({run.config.repeatCount}x)
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
-                              {m.avgLatencyMs}ms / {m.p95LatencyMs}ms
+                              {m.avgLatencyMs}±{m.latencyStdDevMs ?? 0} / {m.p95LatencyMs}ms
                             </td>
-                            <td className="px-3 py-2.5 text-right text-slate-300">
-                              {totalTok.toLocaleString()}
-                            </td>
-                            <td className="px-3 py-2.5 text-right text-slate-200">
+                            <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
                               ${m.totalCostUsd.toFixed(4)}
+                              {typeof m.costStdDevUsd === 'number' && m.costStdDevUsd > 0 ? (
+                                <span className="block text-[10px] text-slate-400">
+                                  ±${m.costStdDevUsd.toFixed(5)}
+                                </span>
+                              ) : null}
                             </td>
-                            <td className="px-3 py-2.5 text-right text-amber-300">
-                              {m.judgeScores ? `${judgeAvg}/5` : 'Unavailable'}
+                            <td className="px-3 py-2.5 text-right text-amber-300 whitespace-nowrap">
+                              {m.judgeScores
+                                ? `${judgeAvg}/5${run.judgeSampleCount ? ` (n=${run.judgeSampleCount})` : ''}`
+                                : 'Unavailable'}
                             </td>
                             <td className="px-3 py-2.5 text-right">
                               <button
@@ -825,6 +1257,77 @@ export function EvaluationObservabilityView() {
                     </tbody>
                   </table>
                 </div>
+
+                {/* Performance Breakdown by Difficulty (Clean Non-Contaminated Runs) */}
+                {latestByArch.some((r) => Boolean(r.metrics.byDifficulty)) && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold text-slate-200">
+                        Performance by Difficulty Tier (Clean Non-Contaminated Outcomes)
+                      </h4>
+                      <span className="text-[11px] text-slate-400">
+                        Easy vs. Medium vs. Hard (BEC, Spear-Phish, FP Traps, Compromised, MIME)
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Configuration</th>
+                            <th className="px-3 py-2 font-medium">Difficulty</th>
+                            <th className="px-3 py-2 font-medium text-right">Clean Count</th>
+                            <th className="px-3 py-2 font-medium text-right">Accuracy</th>
+                            <th className="px-3 py-2 font-medium text-right">Precision</th>
+                            <th className="px-3 py-2 font-medium text-right">Recall</th>
+                            <th className="px-3 py-2 font-medium text-right">F1</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
+                          {latestByArch.flatMap((run) => {
+                            const byDiff = run.metrics.byDifficulty;
+                            if (!byDiff) return [];
+                            return (['easy', 'medium', 'hard'] as const).map((tier) => {
+                              const d = byDiff[tier];
+                              return (
+                                <tr key={`${run.id}_${tier}`} className="hover:bg-slate-900/50">
+                                  <td className="px-3 py-1.5 font-sans text-slate-200">
+                                    {ARCHITECTURE_LABELS[run.config.architecture]}
+                                  </td>
+                                  <td className="px-3 py-1.5">
+                                    <span
+                                      className={`px-1.5 py-0.5 text-[10px] rounded border uppercase ${
+                                        tier === 'hard'
+                                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                          : tier === 'medium'
+                                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                      }`}
+                                    >
+                                      {tier}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-300">{d.count}</td>
+                                  <td className="px-3 py-1.5 text-right text-slate-200">
+                                    {d.count > 0 ? `${(d.accuracy * 100).toFixed(1)}%` : '—'}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-200">
+                                    {d.count > 0 ? `${(d.precision * 100).toFixed(1)}%` : '—'}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-200">
+                                    {d.count > 0 ? `${(d.recall * 100).toFixed(1)}%` : '—'}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-emerald-400 font-semibold">
+                                    {d.count > 0 ? `${(d.f1 * 100).toFixed(1)}%` : '—'}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </section>
 
               {/* 2. Side-by-Side Visual Charts */}
@@ -1006,7 +1509,8 @@ export function EvaluationObservabilityView() {
                     {/* Confusion Matrix */}
                     <div className="p-4 bg-[#0B1120] border border-slate-800 rounded-lg space-y-3">
                       <h4 className="text-xs font-semibold text-slate-200">
-                        Confusion Matrix ({inspectedRun.alertCount} Alerts)
+                        Clean Confusion Matrix ({inspectedRun.cleanCount ?? inspectedRun.alertCount}/
+                        {inspectedRun.totalAttemptedCount ?? inspectedRun.alertCount} Clean)
                       </h4>
                       <div className="grid grid-cols-2 gap-2 text-center font-mono tabular-nums">
                         <div className="p-3 bg-emerald-500/10 border border-emerald-500/25 rounded-lg">
@@ -1051,6 +1555,17 @@ export function EvaluationObservabilityView() {
                               : 'None'}
                           </span>
                         </div>
+                        <div>
+                          Excluded (Contaminated):{' '}
+                          <span className="font-mono text-amber-300">
+                            {(inspectedRun.excludedAlertIds?.length ?? 0) > 0
+                              ? inspectedRun.excludedAlertIds!.join(', ')
+                              : '0'}
+                          </span>
+                        </div>
+                        <div>
+                          Latency Var: <span className="font-mono text-slate-300">{inspectedRun.metrics.latencyVarianceMs2 ?? 0}ms² (σ={inspectedRun.metrics.latencyStdDevMs ?? 0}ms)</span>
+                        </div>
                       </div>
                     </div>
 
@@ -1094,7 +1609,8 @@ export function EvaluationObservabilityView() {
                             </div>
                           ))}
                           <p className="text-[11px] text-slate-400 pt-1">
-                            Graded blindly via structured Gemini judge on alert evidence support, completeness, and clarity.
+                            Graded blindly via {inspectedRun.judgeModel ?? GEMINI_MODELS.lite} on a bounded sample of{' '}
+                            {inspectedRun.judgeSampleCount ?? 'up to 4'} clean alerts per run.
                           </p>
                         </div>
                       ) : (
@@ -1192,7 +1708,15 @@ export function EvaluationObservabilityView() {
                                   {out.latencyMs}ms
                                 </td>
                                 <td className="px-3 py-2 text-right whitespace-nowrap">
-                                  {out.correct ? (
+                                  {out.contaminated ? (
+                                    <span
+                                      title={out.contaminationReason ?? 'Fallback used'}
+                                      className="inline-flex items-center gap-1 text-[11px] text-amber-300 font-medium"
+                                    >
+                                      <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Excluded ({out.contaminationReason ?? 'fallback'})</span>
+                                    </span>
+                                  ) : out.correct ? (
                                     <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-medium">
                                       <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                                       <span>Match</span>

@@ -4,7 +4,7 @@ import type {
   FailureEvent,
   Severity,
   Verdict,
-} from '../../types/sentinel';
+} from '../../types/sentinel.ts';
 
 export interface AgentFindingSnapshot {
   agent: AgentRole;

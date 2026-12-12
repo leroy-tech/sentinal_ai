@@ -1,4 +1,4 @@
-import type { RagBenchmarkQuestion } from '../../types/sentinel';
+import type { RagBenchmarkQuestion } from '../../types/sentinel.ts';
 
 export interface SeedKnowledgeDocumentInput {
   id: string;

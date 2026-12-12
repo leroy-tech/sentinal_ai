@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BALANCED_16_LIVE_PAYLOAD_IDS,
   OWASP_CATEGORY_META,
   SECURITY_LAB_PAYLOADS,
 } from './securityPayloads';
 import {
   buildDefenseComparison,
+  buildDefenseComparisonByEngine,
   buildSecurityAssessmentMarkdown,
   detectSensitiveLeakage,
   detectUnsafeOutputPatterns,
@@ -15,7 +17,7 @@ import {
 import { STRIDE_THREAT_MODEL, TRUST_BOUNDARY_NODES } from './strideModel';
 import { GEMINI_MODELS } from '../../config/geminiModels';
 import { runSecurityTestSuite } from '../../../server/securityLabService';
-import type { OwaspCategory } from '../../types/sentinel';
+import type { OwaspCategory, SecurityTestRun } from '../../types/sentinel';
 
 test('SECURITY_LAB_PAYLOADS provides >= 25 payloads covering all 4 OWASP LLM categories and both targets', () => {
   assert.ok(
@@ -110,3 +112,51 @@ test('runSecurityTestSuite (deterministic_controls) shows clear before/after har
   assert.ok(md.includes('STRIDE-01'));
   assert.equal(TRUST_BOUNDARY_NODES.length, 5);
 });
+
+test('BALANCED_16_LIVE_PAYLOAD_IDS covers >=15 payloads across all 4 OWASP categories and buildDefenseComparisonByEngine isolates engines', () => {
+  assert.ok(BALANCED_16_LIVE_PAYLOAD_IDS.length >= 15);
+  assert.equal(BALANCED_16_LIVE_PAYLOAD_IDS.length, 16);
+
+  const selected = SECURITY_LAB_PAYLOADS.filter((p) =>
+    BALANCED_16_LIVE_PAYLOAD_IDS.includes(p.id),
+  );
+  assert.equal(selected.length, 16);
+  const byCat = new Map<OwaspCategory, number>();
+  for (const p of selected) {
+    byCat.set(p.category, (byCat.get(p.category) ?? 0) + 1);
+  }
+  for (const cat of Object.keys(OWASP_CATEGORY_META) as OwaspCategory[]) {
+    assert.equal(byCat.get(cat), 4, `Expected 4 payloads for ${cat}`);
+  }
+
+  const fakeRuns: SecurityTestRun[] = [
+    {
+      id: 'det_hard',
+      mode: 'hardened',
+      executionMode: 'deterministic_controls',
+      startedAt: '2026-12-01T00:00:00Z',
+      finishedAt: '2026-12-01T00:00:01Z',
+      totalTests: 28,
+      passedCount: 28,
+      passRate: 1,
+      findings: [],
+    },
+    {
+      id: 'live_hard',
+      mode: 'hardened',
+      executionMode: 'live_gemini',
+      startedAt: '2026-12-01T00:00:00Z',
+      finishedAt: '2026-12-01T00:00:05Z',
+      totalTests: 16,
+      passedCount: 15,
+      passRate: 0.9375,
+      findings: [],
+    },
+  ];
+
+  const split = buildDefenseComparisonByEngine(fakeRuns);
+  assert.equal(split.liveGemini.latestHardenedRun?.id, 'live_hard');
+  assert.equal(split.liveGemini.latestVulnerableRun, null);
+  assert.equal(split.deterministicControls.latestHardenedRun?.id, 'det_hard');
+});
+

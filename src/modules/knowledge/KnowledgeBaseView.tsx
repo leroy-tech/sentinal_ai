@@ -32,6 +32,7 @@ import type {
 import { tokenizeSearchTerms } from './ragEngine';
 import { SAMPLE_QA_CHIPS, SEED_KNOWLEDGE_DOCUMENTS } from './seedKnowledge';
 import { RagQualityBenchmarkPanel } from './RagQualityBenchmarkPanel';
+import { parseApiJson } from '../../utils/apiResponse';
 
 interface GroundedQueryResponse {
   answer: string;
@@ -182,14 +183,14 @@ export function KnowledgeBaseView() {
           overlap: Math.min(100, Math.floor(chunkSize * 0.25)),
         }),
       });
-      const json = (await res.json()) as {
+      const json = await parseApiJson<{
         ok: boolean;
         documents?: KnowledgeDocument[];
         embeddingStatus?: 'embedded' | 'partial_fallback' | 'lexical_fallback';
         cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
-      };
+      }>(res, '/api/knowledge/index');
       if (!res.ok || !json.ok || !json.documents) {
         throw new Error(json.error || `Seeding failed (${res.status})`);
       }
@@ -253,14 +254,14 @@ export function KnowledgeBaseView() {
           overlap: Math.min(100, Math.floor(chunkSize * 0.25)),
         }),
       });
-      const json = (await res.json()) as {
+      const json = await parseApiJson<{
         ok: boolean;
         documents?: KnowledgeDocument[];
         embeddingStatus?: 'embedded' | 'partial_fallback' | 'lexical_fallback';
         cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
-      };
+      }>(res, '/api/knowledge/index');
       if (!res.ok || !json.ok || !json.documents) {
         throw new Error(json.error || `Upload failed (${res.status})`);
       }
@@ -302,14 +303,14 @@ export function KnowledgeBaseView() {
           overlap: Math.min(100, Math.floor(newChunkSize * 0.25)),
         }),
       });
-      const json = (await res.json()) as {
+      const json = await parseApiJson<{
         ok: boolean;
         documents?: KnowledgeDocument[];
         embeddingStatus?: 'embedded' | 'partial_fallback' | 'lexical_fallback';
         cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
-      };
+      }>(res, '/api/knowledge/index');
       if (!res.ok || !json.ok || !json.documents) {
         throw new Error(json.error || `Re-index failed (${res.status})`);
       }
@@ -358,7 +359,10 @@ export function KnowledgeBaseView() {
           securityMode: workspace.securityMode,
         }),
       });
-      const json = (await res.json()) as { ok: boolean; error?: string } & Partial<GroundedQueryResponse>;
+      const json = await parseApiJson<{ ok: boolean; error?: string } & Partial<GroundedQueryResponse>>(
+        res,
+        '/api/knowledge/query',
+      );
       if (!res.ok || !json.ok) {
         throw new Error(json.error || `Query failed (${res.status})`);
       }

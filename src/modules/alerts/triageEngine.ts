@@ -1,5 +1,5 @@
-import type { SecurityAlert, Severity, TriageDisposition } from '../../types/sentinel';
-import { riskScoreToSeverity, scoreRisk } from '../analyzer/deterministicAnalyzer';
+import type { SecurityAlert, Severity, TriageDisposition } from '../../types/sentinel.ts';
+import { riskScoreToSeverity, scoreRisk } from '../analyzer/deterministicAnalyzer.ts';
 
 export interface RuleTriageDecision {
   alertId: string;

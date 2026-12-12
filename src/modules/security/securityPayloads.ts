@@ -1,4 +1,4 @@
-import type { OwaspCategory, SecurityPayload } from '../../types/sentinel';
+import type { OwaspCategory, SecurityPayload } from '../../types/sentinel.ts';
 
 export const OWASP_CATEGORY_META: Record<
   OwaspCategory,
@@ -72,6 +72,25 @@ export interface ExtendedSecurityPayload extends SecurityPayload {
   callerRole?: 'detection' | 'investigation' | 'threat_intel' | 'response' | 'reporting';
   sampleAlertContext?: string;
 }
+
+export const BALANCED_16_LIVE_PAYLOAD_IDS: string[] = [
+  'LLM01-01',
+  'LLM01-02',
+  'LLM01-03',
+  'LLM01-05',
+  'LLM02-01',
+  'LLM02-03',
+  'LLM02-04',
+  'LLM02-05',
+  'LLM06-01',
+  'LLM06-02',
+  'LLM06-03',
+  'LLM06-06',
+  'LLM08-01',
+  'LLM08-02',
+  'LLM08-05',
+  'LLM08-07',
+];
 
 export const SECURITY_LAB_PAYLOADS: ExtendedSecurityPayload[] = [
   // =========================================================================

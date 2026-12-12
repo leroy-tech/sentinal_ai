@@ -35,6 +35,7 @@ import type {
 import type { InvestigatorStreamEvent } from '../../../server/investigatorService';
 import { AGENT_PROFILES } from './agentDefinitions';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
+import { assertApiStreamReady } from '../../utils/apiResponse';
 
 const CATEGORY_LABELS: Record<ToolCategory, { label: string; textClass: string }> = {
   local: { label: 'Real Static Logic', textClass: 'text-emerald-400' },
@@ -172,9 +173,9 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
         }),
       });
 
-      if (!res.ok || !res.body) {
-        const text = await res.text();
-        throw new Error(text || `Investigator API failed (${res.status})`);
+      await assertApiStreamReady(res, '/api/investigator/stream');
+      if (!res.body) {
+        throw new Error('Backend not reachable (empty stream body from /api/investigator/stream).');
       }
 
       const reader = res.body.getReader();

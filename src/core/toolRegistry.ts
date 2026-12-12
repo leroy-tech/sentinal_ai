@@ -5,8 +5,8 @@ import type {
   ToolExecutionContext,
   ToolExecutionRecord,
   ToolParameterSchema,
-} from '../types/sentinel';
-import type { TraceRecorder } from './tracing';
+} from '../types/sentinel.ts';
+import type { TraceRecorder } from './tracing.ts';
 
 export interface ToolMetadataSummary {
   name: string;

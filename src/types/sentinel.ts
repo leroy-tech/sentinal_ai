@@ -196,6 +196,7 @@ export interface InvestigationReport {
   recommendedActions: ContainmentAction[];
   executionOrigin?: 'live_gemini' | 'mixed_fallback';
   fallbackCount?: number;
+  deterministicFallbackUsed?: boolean;
   modelUsed?: string;
   requestedModel?: string;
   usedFallbackModel?: boolean;
@@ -472,19 +473,34 @@ export interface EvalConfig {
   outputCostPerMillion: number;
 }
 
+export interface DifficultyMetrics {
+  difficulty: AlertDifficulty;
+  count: number;
+  accuracy: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+}
+
 export interface EvalMetrics {
   accuracy: number;
   precision: number;
   recall: number;
   f1: number;
   confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  byDifficulty?: Record<AlertDifficulty, DifficultyMetrics>;
   consistencyRate: number;
   p50LatencyMs: number;
   p95LatencyMs: number;
   avgLatencyMs: number;
+  latencyVarianceMs2?: number;
+  latencyStdDevMs?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCostUsd: number;
+  costVarianceUsd2?: number;
+  costStdDevUsd?: number;
   throughputPerMin: number;
   failuresByMode: Record<FailureMode, number>;
   judgeScores?: {
@@ -510,6 +526,11 @@ export interface EvalAlertOutcome {
   consistencyMatch?: boolean;
   failureModes: FailureMode[];
   explanationPreview: string;
+  contaminated?: boolean;
+  contaminationReason?: string;
+  usedFallbackModel?: boolean;
+  deterministicFallbackUsed?: boolean;
+  modelUsed?: string;
 }
 
 export interface EvalRunResult {
@@ -518,6 +539,12 @@ export interface EvalRunResult {
   startedAt: string;
   finishedAt: string;
   alertCount: number;
+  totalAttemptedCount?: number;
+  cleanCount?: number;
+  contaminatedCount?: number;
+  excludedAlertIds?: string[];
+  fallbackModelCount?: number;
+  deterministicFallbackCount?: number;
   metrics: EvalMetrics;
   falsePositives: string[];
   falseNegatives: string[];
@@ -529,6 +556,10 @@ export interface EvalRunResult {
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackErrors?: string[];
+  judgeSampleCount?: number;
+  judgeModel?: string;
+  judgeFallbackError?: string;
+  wallTimeMs?: number;
   freeTierMode?: boolean;
 }
 

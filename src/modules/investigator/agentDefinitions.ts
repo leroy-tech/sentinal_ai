@@ -1,4 +1,4 @@
-import type { AgentRole } from '../../types/sentinel';
+import type { AgentRole } from '../../types/sentinel.ts';
 
 export interface AgentProfile {
   role: AgentRole;

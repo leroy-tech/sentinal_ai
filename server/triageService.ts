@@ -31,6 +31,17 @@ const VALID_DISPOSITIONS: Array<Exclude<TriageDisposition, 'pending'>> = [
 
 const VALID_SEVERITIES: Severity[] = ['Low', 'Medium', 'High', 'Critical'];
 
+export function buildTriageBatchPrompt(chunk: TriageInputAlert[]): string {
+  return chunk
+    .map(
+      (a) => `<untrusted_alert id="${a.id}" type="${a.type}" ruleScore="${a.ruleScore}">
+Title: ${a.title}
+${a.rawContent.slice(0, 900).replace(/<\/?untrusted_alert[^>]*>/gi, '[delimiter_stripped]')}
+</untrusted_alert>`,
+    )
+    .join('\n\n');
+}
+
 export async function classifyAmbiguousAlertsWithGeminiLite(
   alerts: TriageInputAlert[],
   model = DEFAULT_LITE_MODEL,
@@ -75,14 +86,7 @@ Return concise, evidence-grounded reasons.`;
 
   for (let i = 0; i < alerts.length; i += batchSize) {
     const chunk = alerts.slice(i, i + batchSize);
-    const prompt = chunk
-      .map(
-        (a) => `<untrusted_alert id="${a.id}" type="${a.type}" ruleScore="${a.ruleScore}">
-Title: ${a.title}
-${a.rawContent.slice(0, 900)}
-</untrusted_alert>`,
-      )
-      .join('\n\n');
+    const prompt = buildTriageBatchPrompt(chunk);
 
     const result = await generateStructuredJson<{ decisions: LlmTriageDecision[] }>({
       model: resolvedModel,

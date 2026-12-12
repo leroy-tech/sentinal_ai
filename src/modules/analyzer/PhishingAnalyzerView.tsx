@@ -16,6 +16,7 @@ import type { DeterministicAnalysisResult, LLMAnalysisResult, Verdict } from '..
 import { riskScoreToSeverity, scoreRisk } from './deterministicAnalyzer';
 import { SAMPLE_EMAIL_PRESETS } from './sampleEmails';
 import { SeverityBadge, getSeverityBarClass } from '../../components/common/SeverityBadge';
+import { parseApiJson } from '../../utils/apiResponse';
 
 const VERDICT_COLORS: Record<Verdict, string> = {
   Phishing: 'text-rose-400',
@@ -138,14 +139,14 @@ export function PhishingAnalyzerView() {
           model: workspace.selectedModel,
         }),
       });
-      const json = (await res.json()) as {
+      const json = await parseApiJson<{
         ok: boolean;
         deterministic?: DeterministicAnalysisResult;
         llm?: LLMAnalysisResult;
         usage?: { inputTokens: number; outputTokens: number };
         durationMs?: number;
         error?: string;
-      };
+      }>(res, '/api/analyzer/analyze');
 
       if (!res.ok || !json.ok || !json.deterministic || !json.llm) {
         throw new Error(json.error || `Analyzer request failed (${res.status})`);

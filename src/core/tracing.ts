@@ -4,7 +4,7 @@ import type {
   SpanKind,
   SpanStatus,
   TraceSpan,
-} from '../types/sentinel';
+} from '../types/sentinel.ts';
 
 export interface TokenPricing {
   inputCostPerMillion: number;

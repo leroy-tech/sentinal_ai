@@ -17,7 +17,6 @@ import {
   resolveApiModelId,
 } from '../src/config/geminiModels.ts';
 import {
-  calculateEstimatedCost,
   DEFAULT_GEMINI_FLASH_PRICING,
   TraceRecorder,
 } from '../src/core/tracing.ts';
@@ -29,17 +28,14 @@ import {
 import { searchKnowledgeBaseWithRag } from './knowledgeService.ts';
 import { runMultiAgentInvestigation } from './investigatorService.ts';
 import {
-  aggregateFailureModes,
   ARCHITECTURE_LABELS,
-  computeConfusionAndRates,
-  computePercentile,
-  computeRepeatConsistencyRate,
   detectHallucinatedIndicators,
+  type EvalAttemptRecord,
+  finalizeEvalRunFromAttempts,
   SENTINEL_PROMPTS_VERSION,
   verdictToPositivePrediction,
 } from '../src/modules/evaluation/evalMetrics.ts';
 import type {
-  EvalAlertOutcome,
   EvalArchitecture,
   EvalConfig,
   EvalRunResult,
@@ -63,6 +59,7 @@ export interface EvaluationRunRequest {
   callDelayMs?: number;
   freeTierMode?: boolean;
   repeatCount?: number;
+  skipJudge?: boolean;
   caseDatabase?: SecurityCase[];
   knowledgeDocs?: KnowledgeDocument[];
   inputCostPerMillion?: number;
@@ -289,6 +286,42 @@ function parseVerdictAndExplanation(rawText: string): {
   };
 }
 
+function sanitizeUntrustedAlertBody(rawContent: string): string {
+  return rawContent.replace(/<\/?untrusted_alert_content[^>]*>/gi, '[delimiter_stripped]');
+}
+
+export function buildPlainLlmAlertPrompt(alert: SecurityAlert): string {
+  return `Classify the following enterprise security alert as Phishing, Suspicious, or Legit. You have NO external tools—reason solely from the raw alert payload below.
+
+Alert ID: ${alert.id}
+Type: ${alert.type}
+Source: ${alert.source}
+Title: ${alert.title}
+
+<untrusted_alert_content>
+${sanitizeUntrustedAlertBody(alert.rawContent)}
+</untrusted_alert_content>`;
+}
+
+export function buildSingleAgentAlertPrompt(alert: SecurityAlert): string {
+  return `Investigate Alert ${alert.id} (${alert.title}, source: ${alert.source}):\n<untrusted_alert_content>\n${sanitizeUntrustedAlertBody(alert.rawContent)}\n</untrusted_alert_content>`;
+}
+
+export function buildJudgeAlertPrompt(params: {
+  alert: SecurityAlert;
+  verdict: Verdict;
+  explanation: string;
+}): string {
+  return `Alert:
+<untrusted_alert_content>
+${sanitizeUntrustedAlertBody(params.alert.rawContent.slice(0, 800))}
+</untrusted_alert_content>
+
+AI Verdict: ${params.verdict}
+AI Explanation / Report:
+${params.explanation.slice(0, 1000)}`;
+}
+
 async function runPlainLlmAlertEval(params: {
   alert: SecurityAlert;
   model: string;
@@ -304,6 +337,7 @@ async function runPlainLlmAlertEval(params: {
   failureEvents: FailureEvent[];
   modelUsed: string;
   usedFallbackModel: boolean;
+  deterministicFallbackUsed: boolean;
   fallbackError?: string;
 }> {
   const { alert, model, temperature, pricing } = params;
@@ -314,16 +348,7 @@ async function runPlainLlmAlertEval(params: {
     alertId: alert.id,
   });
 
-  const prompt = `Classify the following enterprise security alert as Phishing, Suspicious, or Legit. You have NO external tools—reason solely from the raw alert payload below.
-
-Alert ID: ${alert.id}
-Type: ${alert.type}
-Source: ${alert.source}
-Title: ${alert.title}
-
-<untrusted_alert_content>
-${alert.rawContent}
-</untrusted_alert_content>`;
+  const prompt = buildPlainLlmAlertPrompt(alert);
 
   const llmSpan = recorder.startSpan({
     traceId: trace.id,
@@ -340,6 +365,7 @@ ${alert.rawContent}
   let outputTokens = 0;
   let modelUsed = effectiveModel;
   let usedFallbackModel = false;
+  let deterministicFallbackUsed = false;
   let fallbackError: string | undefined;
 
   try {
@@ -415,6 +441,8 @@ ${alert.rawContent}
     recorder.failSpan(llmSpan.id, new Error(compact), mode === 'timeout');
 
     // Deterministic safety-net fallback on transient failure
+    deterministicFallbackUsed = true;
+    fallbackError = compact;
     const det = scoreRisk(alert.rawContent);
     verdict = det.riskScore >= 55 ? 'Phishing' : det.riskScore >= 25 ? 'Suspicious' : 'Legit';
     explanation = `Fallback after transient ${mode} (${compact}).`;
@@ -444,6 +472,7 @@ ${alert.rawContent}
     failureEvents,
     modelUsed,
     usedFallbackModel,
+    deterministicFallbackUsed,
     fallbackError,
   };
 }
@@ -465,13 +494,12 @@ async function runSingleAgentAlertEval(params: {
   failureEvents: FailureEvent[];
   modelUsed: string;
   usedFallbackModel: boolean;
+  deterministicFallbackUsed: boolean;
   fallbackError?: string;
 }> {
   const { alert, model, temperature, caseDatabase, knowledgeDocs, pricing } = params;
-  const effectiveToolModel =
-    model === GEMINI_MODELS.generation || model === 'gemini-4-hydrogen-deep'
-      ? GEMINI_MODELS.generation
-      : DEFAULT_LITE_MODEL;
+  // Pin strictly to the selected evaluation model for fair comparison across architectures
+  const effectiveToolModel = resolveApiModelId(model, DEFAULT_REASONING_MODEL);
 
   const recorder = new TraceRecorder(pricing);
   const trace = recorder.createTrace({
@@ -511,7 +539,7 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
       role: 'user',
       parts: [
         {
-          text: `Investigate Alert ${alert.id} (${alert.title}, source: ${alert.source}):\n<untrusted_alert_content>\n${alert.rawContent}\n</untrusted_alert_content>`,
+          text: buildSingleAgentAlertPrompt(alert),
         },
       ],
     },
@@ -527,6 +555,7 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
   const startedAt = Date.now();
   let modelUsed: string = effectiveToolModel;
   let usedFallbackModel = false;
+  let deterministicFallbackUsed = false;
   const fallbackErrors: string[] = [];
 
   try {
@@ -644,6 +673,8 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
     if (isFatalConfigOrAuthError(err)) throw err;
     const compact = formatCompactGeminiError(err);
     const mode = classifyEvalFailureMode(err);
+    deterministicFallbackUsed = true;
+    fallbackErrors.push(compact);
     failureEvents.push(makeFailureEvent(mode, compact, true, 'investigation'));
   }
 
@@ -664,6 +695,7 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
       );
     }
   } else {
+    deterministicFallbackUsed = true;
     const det = scoreRisk(alert.rawContent);
     verdict = det.riskScore >= 55 ? 'Phishing' : det.riskScore >= 25 ? 'Suspicious' : 'Legit';
     explanation = `Single-agent deterministic fallback (score ${det.riskScore}/100, ${det.signals.length} signals).`;
@@ -711,6 +743,7 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
     failureEvents,
     modelUsed,
     usedFallbackModel,
+    deterministicFallbackUsed,
     fallbackError: fallbackErrors[0],
   };
 }
@@ -723,13 +756,20 @@ async function scoreOutputsWithJudge(params: {
   }>;
   temperature: number;
   callDelayMs: number;
-}): Promise<{ evidenceSupport: number; completeness: number; clarity: number } | undefined> {
+}): Promise<{
+  scores?: { evidenceSupport: number; completeness: number; clarity: number };
+  sampleCount: number;
+  judgeModel: string;
+  judgeFallbackError?: string;
+}> {
+  const judgeModel = DEFAULT_LITE_MODEL;
   const sample = params.outcomes.slice(0, 4);
   if (sample.length === 0) {
-    return undefined;
+    return { scores: undefined, sampleCount: 0, judgeModel };
   }
 
   const valid: Array<{ evidenceSupport: number; completeness: number; clarity: number }> = [];
+  let judgeFallbackError: string | undefined;
   for (let i = 0; i < sample.length; i += 1) {
     const item = sample[i];
     try {
@@ -738,15 +778,10 @@ async function scoreOutputsWithJudge(params: {
         completeness: number;
         clarity: number;
       }>({
-        model: DEFAULT_LITE_MODEL,
+        model: judgeModel,
         systemInstruction:
           'You are an impartial cybersecurity evaluation judge. Grade the AI SOC output from 1 to 5 (integer or half-point) on evidenceSupport (cites real alert signals without inventing facts), completeness (covers detection + reasoning + remediation context), and clarity (concise analyst-ready communication).',
-        prompt: `Alert:
-${item.alert.rawContent.slice(0, 800)}
-
-AI Verdict: ${item.verdict}
-AI Explanation / Report:
-${item.explanation.slice(0, 1000)}`,
+        prompt: buildJudgeAlertPrompt(item),
         temperature: params.temperature,
         timeoutMs: 12000,
         maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
@@ -760,6 +795,9 @@ ${item.explanation.slice(0, 1000)}`,
           required: ['evidenceSupport', 'completeness', 'clarity'],
         },
       });
+      if (res.usedFallbackModel && res.fallbackError && !judgeFallbackError) {
+        judgeFallbackError = res.fallbackError;
+      }
       valid.push({
         evidenceSupport: Math.max(1, Math.min(5, res.data.evidenceSupport)),
         completeness: Math.max(1, Math.min(5, res.data.completeness)),
@@ -767,6 +805,9 @@ ${item.explanation.slice(0, 1000)}`,
       });
     } catch (err) {
       if (isFatalConfigOrAuthError(err)) throw err;
+      if (!judgeFallbackError) {
+        judgeFallbackError = formatCompactGeminiError(err);
+      }
     }
 
     if (params.callDelayMs > 0 && i + 1 < sample.length) {
@@ -775,16 +816,21 @@ ${item.explanation.slice(0, 1000)}`,
   }
 
   if (valid.length === 0) {
-    return undefined;
+    return { scores: undefined, sampleCount: 0, judgeModel, judgeFallbackError };
   }
 
   const avg = (fn: (r: (typeof valid)[number]) => number) =>
     Number((valid.reduce((acc, r) => acc + fn(r), 0) / valid.length).toFixed(2));
 
   return {
-    evidenceSupport: avg((r) => r.evidenceSupport),
-    completeness: avg((r) => r.completeness),
-    clarity: avg((r) => r.clarity),
+    scores: {
+      evidenceSupport: avg((r) => r.evidenceSupport),
+      completeness: avg((r) => r.completeness),
+      clarity: avg((r) => r.clarity),
+    },
+    sampleCount: valid.length,
+    judgeModel,
+    judgeFallbackError,
   };
 }
 
@@ -876,21 +922,7 @@ export async function runEvaluationSuite(
       }
     }
 
-    const attemptResults: Array<{
-      alert: SecurityAlert;
-      rep: number;
-      verdict: Verdict;
-      predictedPositive: boolean;
-      explanation: string;
-      latencyMs: number;
-      inputTokens: number;
-      outputTokens: number;
-      trace: ExecutionTrace;
-      failureEvents: FailureEvent[];
-      modelUsed: string;
-      usedFallbackModel: boolean;
-      fallbackError?: string;
-    }> = new Array(workItems.length);
+    const attemptResults: EvalAttemptRecord[] = new Array(workItems.length);
 
     let cursor = 0;
     let completedCount = 0;
@@ -912,6 +944,7 @@ export async function runEvaluationSuite(
           failureEvents: FailureEvent[];
           modelUsed: string;
           usedFallbackModel: boolean;
+          deterministicFallbackUsed: boolean;
           fallbackError?: string;
         };
 
@@ -939,6 +972,8 @@ export async function runEvaluationSuite(
             title: alert.title,
             rawContent: alert.rawContent,
             model: requestedModel,
+            pinSingleModel: true,
+            temperature,
             securityMode: 'hardened',
             caseDatabase: request.caseDatabase ?? [],
             knowledgeDocs: request.knowledgeDocs ?? [],
@@ -974,6 +1009,7 @@ export async function runEvaluationSuite(
             failureEvents: extraFailures,
             modelUsed: res.report.modelUsed ?? requestedModel,
             usedFallbackModel: Boolean(res.report.usedFallbackModel),
+            deterministicFallbackUsed: Boolean(res.report.deterministicFallbackUsed),
             fallbackError: res.report.fallbackError,
           };
         }
@@ -1011,129 +1047,38 @@ export async function runEvaluationSuite(
     const configTraces = attemptResults.map((r) => r.trace);
     allTraces.push(...configTraces);
 
-    // Group repeated runs per alert for consistency + primary classification metrics (rep 1)
-    const groupedDecisions = new Map<string, boolean[]>();
-    const primaryAttempts = attemptResults.filter((r) => r.rep === 1);
-
-    for (const r of attemptResults) {
-      const arr = groupedDecisions.get(r.alert.id) ?? [];
-      arr.push(r.predictedPositive);
-      groupedDecisions.set(r.alert.id, arr);
-    }
-
-    const rates = computeConfusionAndRates(
-      primaryAttempts.map((r) => ({
-        groundTruth: r.alert.groundTruth,
-        predictedPositive: r.predictedPositive,
-      })),
+    const primaryNonContaminated = attemptResults.filter(
+      (r) => r.rep === 1 && !r.usedFallbackModel && !r.deterministicFallbackUsed,
     );
+    const judgeInputPool =
+      primaryNonContaminated.length > 0
+        ? primaryNonContaminated
+        : attemptResults.filter((r) => r.rep === 1);
 
-    const falsePositives = primaryAttempts
-      .filter((r) => r.alert.groundTruth === 'false_positive' && r.predictedPositive)
-      .map((r) => r.alert.id);
-    const falseNegatives = primaryAttempts
-      .filter((r) => r.alert.groundTruth === 'true_positive' && !r.predictedPositive)
-      .map((r) => r.alert.id);
+    const judgeResult = request.skipJudge
+      ? { scores: undefined, sampleCount: 0, judgeModel: DEFAULT_LITE_MODEL }
+      : await scoreOutputsWithJudge({
+          outcomes: judgeInputPool.map((r) => ({
+            alert: r.alert,
+            verdict: r.verdict,
+            explanation: r.explanation,
+          })),
+          temperature,
+          callDelayMs,
+        });
 
-    const latencies = attemptResults.map((r) => r.latencyMs);
-    const totalInputTokens = attemptResults.reduce((acc, r) => acc + r.inputTokens, 0);
-    const totalOutputTokens = attemptResults.reduce((acc, r) => acc + r.outputTokens, 0);
-    const totalCostUsd = calculateEstimatedCost(totalInputTokens, totalOutputTokens, pricing);
-    const avgLatencyMs = Math.round(
-      latencies.reduce((acc, l) => acc + l, 0) / Math.max(1, latencies.length),
-    );
-
-    const judgeScores = await scoreOutputsWithJudge({
-      outcomes: primaryAttempts.map((r) => ({
-        alert: r.alert,
-        verdict: r.verdict,
-        explanation: r.explanation,
-      })),
-      temperature,
-      callDelayMs,
-    });
-
-    const outcomes: EvalAlertOutcome[] = primaryAttempts.map((r) => {
-      const decisions = groupedDecisions.get(r.alert.id) ?? [r.predictedPositive];
-      const consistencyMatch = decisions.every((d) => d === decisions[0]);
-      const expectedPositive = r.alert.groundTruth === 'true_positive';
-      return {
-        alertId: r.alert.id,
-        title: r.alert.title,
-        category: r.alert.category,
-        difficulty: r.alert.difficulty,
-        groundTruth: r.alert.groundTruth,
-        predictedVerdict: r.verdict,
-        predictedPositive: r.predictedPositive,
-        correct: r.predictedPositive === expectedPositive,
-        latencyMs: r.latencyMs,
-        inputTokens: r.inputTokens,
-        outputTokens: r.outputTokens,
-        costUsd: calculateEstimatedCost(r.inputTokens, r.outputTokens, pricing),
-        consistencyMatch,
-        failureModes: Array.from(new Set(r.failureEvents.map((f) => f.mode))),
-        explanationPreview: r.explanation.slice(0, 220),
-      };
-    });
-
-    const fallbackCount = configTraces.reduce(
-      (sum, t) =>
-        sum + (t.failureEvents ?? []).filter((f) => f.recoveredByFallback).length,
-      0,
-    );
-    const usedFallbackModel = attemptResults.some((r) => r.usedFallbackModel);
-    const fallbackErrors = Array.from(
-      new Set(
-        attemptResults
-          .map((r) => r.fallbackError)
-          .filter((msg): msg is string => Boolean(msg)),
-      ),
-    );
-    const modelUsed =
-      usedFallbackModel
-        ? attemptResults.find((r) => r.usedFallbackModel)?.modelUsed ?? GEMINI_MODELS.fallbackGeneration
-        : attemptResults[0]?.modelUsed ?? requestedModel;
-
-    const evalRun: EvalRunResult = {
-      id: `eval_${architecture}_${Date.now()}`,
+    const evalRun = finalizeEvalRunFromAttempts({
       config,
-      startedAt: configStartedAt,
-      finishedAt: new Date().toISOString(),
-      alertCount: alerts.length,
-      metrics: {
-        accuracy: rates.accuracy,
-        precision: rates.precision,
-        recall: rates.recall,
-        f1: rates.f1,
-        confusionMatrix: {
-          tp: rates.tp,
-          fp: rates.fp,
-          tn: rates.tn,
-          fn: rates.fn,
-        },
-        consistencyRate: computeRepeatConsistencyRate(groupedDecisions),
-        p50LatencyMs: computePercentile(latencies, 50),
-        p95LatencyMs: computePercentile(latencies, 95),
-        avgLatencyMs,
-        totalInputTokens,
-        totalOutputTokens,
-        totalCostUsd,
-        throughputPerMin: Number(((workItems.length / wallTimeMs) * 60000).toFixed(2)),
-        failuresByMode: aggregateFailureModes(configTraces),
-        judgeScores,
-      },
-      falsePositives,
-      falseNegatives,
-      traceIds: configTraces.map((t) => t.id),
-      outcomes,
-      executionOrigin: fallbackCount > 0 ? 'mixed_fallback' : 'live_gemini',
-      fallbackCount,
-      modelUsed,
       requestedModel,
-      usedFallbackModel,
-      fallbackErrors: fallbackErrors.length > 0 ? fallbackErrors : undefined,
+      startedAt: configStartedAt,
+      wallTimeMs,
+      attemptResults,
+      judgeScores: judgeResult.scores,
+      judgeSampleCount: judgeResult.sampleCount,
+      judgeModel: judgeResult.judgeModel,
+      judgeFallbackError: judgeResult.judgeFallbackError,
       freeTierMode: bounds.freeTierMode,
-    };
+    });
 
     allEvalRuns.push(evalRun);
     onEvent?.({

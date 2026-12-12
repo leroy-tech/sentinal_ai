@@ -11,9 +11,11 @@ import {
   embedTexts,
   GeminiClientError,
   generateStructuredJson,
+  getGeminiQuotaTelemetry,
   isGeminiConfigured,
   Type,
 } from './server/geminiClient.ts';
+import { extractGemini429Details } from './src/utils/geminiQuota.ts';
 import { GEMINI_RATE_LIMITS, resolveApiModelId } from './src/config/geminiModels.ts';
 import { analyzeRawAlertWithGemini } from './server/analyzerService.ts';
 import {
@@ -53,8 +55,36 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+function resolveListenPort(): number {
+  const portArgIdx = process.argv.findIndex((arg) => arg === '--port');
+  if (portArgIdx >= 0 && process.argv[portArgIdx + 1]) {
+    const parsed = Number(process.argv[portArgIdx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const eqArg = process.argv.find((arg) => arg.startsWith('--port='));
+  if (eqArg) {
+    const parsed = Number(eqArg.split('=')[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const envPort = Number(process.env.PORT || 3000);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
+}
+
+const PORT = resolveListenPort();
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+/**
+ * AI Studio's reverse proxy (Nginx with proxy_intercept_errors on) intercepts HTTP
+ * 403, 502, 503, and 504 from localhost:3000 and replaces the JSON body with
+ * /forbidden.html or /warmup.html (HTTP 200 text/html). Map those status codes
+ * on /api/* responses so JSON errors always reach the browser intact.
+ */
+function toProxySafeApiStatus(status: number): number {
+  if (status === 403) return 401;
+  if (status === 502 || status === 503) return 422;
+  if (status === 504) return 408;
+  return status;
+}
 
 const MAX_ALERT_CHARS = 100_000;
 const MAX_QUERY_CHARS = 4_000;
@@ -64,6 +94,12 @@ const MAX_KB_BATCH_DOCS = 25;
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
+
+  app.use('/api', (_req, res, next) => {
+    const originalStatus = res.status.bind(res);
+    res.status = ((code: number) => originalStatus(toProxySafeApiStatus(code))) as typeof res.status;
+    next();
+  });
 
   const baselineRegistry = createFullSentinelToolRegistry();
 
@@ -79,6 +115,7 @@ async function startServer() {
         embedding: DEFAULT_EMBEDDING_MODEL,
       },
       rateLimits: GEMINI_RATE_LIMITS,
+      quotaTelemetry: getGeminiQuotaTelemetry(),
       registeredTools: baselineRegistry.listMetadata().map((t) => ({
         name: t.name,
         category: t.category,
@@ -495,6 +532,7 @@ async function startServer() {
         callDelayMs: body.callDelayMs,
         freeTierMode: body.freeTierMode,
         repeatCount: body.repeatCount,
+        skipJudge: body.skipJudge,
         caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
         knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
         inputCostPerMillion: body.inputCostPerMillion,
@@ -544,6 +582,7 @@ async function startServer() {
           callDelayMs: body.callDelayMs,
           freeTierMode: body.freeTierMode,
           repeatCount: body.repeatCount,
+          skipJudge: body.skipJudge,
           caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
           knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
           inputCostPerMillion: body.inputCostPerMillion,
@@ -574,7 +613,7 @@ async function startServer() {
     if (!geminiConfigured) {
       const msg =
         'GEMINI_API_KEY is not configured in server environment secrets. Add a key in Settings > Secrets to enable Live Gemini mode.';
-      res.status(503).json({
+      res.status(422).json({
         ok: false,
         geminiConfigured: false,
         checkedAt,
@@ -623,6 +662,7 @@ async function startServer() {
             usedFallbackModel: false,
             latencyMs: 0,
             error: classifyGeminiErrorMessage(genSettled.reason).userMessage,
+            rateLimitDetails: extractGemini429Details(genSettled.reason, model),
           };
 
     const embedding =
@@ -641,6 +681,10 @@ async function startServer() {
               embSettled.status === 'rejected'
                 ? classifyGeminiErrorMessage(embSettled.reason).userMessage
                 : 'Embedding API returned an empty vector.',
+            rateLimitDetails:
+              embSettled.status === 'rejected'
+                ? extractGemini429Details(embSettled.reason, embeddingModel)
+                : null,
           };
 
     const allOk = generation.ok && embedding.ok;
@@ -653,7 +697,7 @@ async function startServer() {
           .filter(Boolean)
           .join(' | ');
 
-    res.status(allOk ? 200 : 502).json({
+    res.status(allOk ? 200 : 422).json({
       ok: allOk,
       geminiConfigured: true,
       checkedAt,
@@ -663,9 +707,45 @@ async function startServer() {
       data: genSettled.status === 'fulfilled' ? genSettled.value.data : undefined,
       generation,
       embedding,
+      quotaTelemetry: getGeminiQuotaTelemetry(),
       error,
     });
   });
+
+  // Never let unknown /api/* routes or Express middleware errors fall through to Vite/SPA HTML
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      ok: false,
+      error: `Unknown API route: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (!req.path.startsWith('/api')) {
+        next(err);
+        return;
+      }
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const status =
+        typeof (err as { status?: number })?.status === 'number'
+          ? (err as { status: number }).status
+          : typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 500;
+      const message =
+        err instanceof Error ? err.message : 'Unexpected backend API error.';
+      res.status(status).json({ ok: false, error: message });
+    },
+  );
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
@@ -683,7 +763,22 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SentinelAI server listening on http://0.0.0.0:${PORT}`);
+    const stack = ((app as unknown as { _router?: { stack?: Array<{ route?: { path?: string; methods?: Record<string, boolean> } }> } })._router?.stack ?? []);
+    const apiRoutes = stack
+      .filter((layer) => typeof layer.route?.path === 'string' && layer.route.path.startsWith('/api'))
+      .map((layer) => {
+        const methods = Object.keys(layer.route?.methods ?? {})
+          .filter((m) => layer.route?.methods?.[m])
+          .map((m) => m.toUpperCase())
+          .join('|');
+        return `${methods} ${layer.route?.path}`;
+      });
+    console.log(
+      `SentinelAI server listening on http://0.0.0.0:${PORT} (mode=${IS_PROD ? 'production' : 'development'}, geminiConfigured=${isGeminiConfigured()})`,
+    );
+    console.log(
+      `[SentinelAI] Registered /api routes (${apiRoutes.length}): ${apiRoutes.join(', ')}`,
+    );
   });
 }
 

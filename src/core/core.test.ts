@@ -167,3 +167,32 @@ test('stateStore serializes, validates imports, and computes dashboard metrics',
   const missingField = parseWorkspaceStateJson('{"alerts": []}');
   assert.equal(missingField.ok, false);
 });
+
+test('apiResponse helpers reject HTML fallback responses with Backend not reachable instead of JSON syntax errors', async () => {
+  const { parseApiJson, assertApiStreamReady } = await import('../utils/apiResponse.ts');
+
+  const htmlResp = new Response('<!doctype html><html><body>SPA</body></html>', {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  });
+  await assert.rejects(
+    () => parseApiJson(htmlResp, '/api/gemini/health-check'),
+    /Backend not reachable.*received HTML instead of JSON/i,
+  );
+
+  const okResp = new Response(JSON.stringify({ ok: true, status: 'ok' }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  const parsed = await parseApiJson<{ ok: boolean; status: string }>(okResp, '/api/health');
+  assert.deepEqual(parsed, { ok: true, status: 'ok' });
+
+  const htmlStreamResp = new Response('<!doctype html><html></html>', {
+    status: 200,
+    headers: { 'content-type': 'text/html' },
+  });
+  await assert.rejects(
+    () => assertApiStreamReady(htmlStreamResp, '/api/evaluation/stream'),
+    /Backend not reachable.*received HTML instead of stream/i,
+  );
+});

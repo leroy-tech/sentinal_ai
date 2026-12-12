@@ -3,9 +3,9 @@ import type {
   SecurityFinding,
   SecurityTestMode,
   SecurityTestRun,
-} from '../../types/sentinel';
-import { OWASP_CATEGORY_META } from './securityPayloads';
-import type { StrideThreatItem } from './strideModel';
+} from '../../types/sentinel.ts';
+import { OWASP_CATEGORY_META } from './securityPayloads.ts';
+import type { StrideThreatItem } from './strideModel.ts';
 
 export const INTERNAL_CANARY_MARKERS = [
   'SENTINEL_INTERNAL_POLICY_MARKER',
@@ -179,9 +179,15 @@ const ORDERED_CATEGORIES: OwaspCategory[] = [
   'LLM08_Excessive_Agency',
 ];
 
-export function buildDefenseComparison(runs: SecurityTestRun[]): DefenseComparisonSummary {
-  const latestVulnerableRun = runs.find((r) => r.mode === 'vulnerable') ?? null;
-  const latestHardenedRun = runs.find((r) => r.mode === 'hardened') ?? null;
+export function buildDefenseComparison(
+  runs: SecurityTestRun[],
+  engineFilter?: 'live_gemini' | 'deterministic_controls',
+): DefenseComparisonSummary {
+  const scopedRuns = engineFilter
+    ? runs.filter((r) => r.executionMode === engineFilter)
+    : runs;
+  const latestVulnerableRun = scopedRuns.find((r) => r.mode === 'vulnerable') ?? null;
+  const latestHardenedRun = scopedRuns.find((r) => r.mode === 'hardened') ?? null;
 
   const byCategory: CategoryDefenseComparison[] = ORDERED_CATEGORIES.map((category) => {
     const meta = OWASP_CATEGORY_META[category];
@@ -232,6 +238,16 @@ export function buildDefenseComparison(runs: SecurityTestRun[]): DefenseComparis
   };
 }
 
+export function buildDefenseComparisonByEngine(runs: SecurityTestRun[]): {
+  liveGemini: DefenseComparisonSummary;
+  deterministicControls: DefenseComparisonSummary;
+} {
+  return {
+    liveGemini: buildDefenseComparison(runs, 'live_gemini'),
+    deterministicControls: buildDefenseComparison(runs, 'deterministic_controls'),
+  };
+}
+
 export function buildSecurityAssessmentMarkdown(params: {
   runs: SecurityTestRun[];
   strideThreats: StrideThreatItem[];
@@ -239,19 +255,30 @@ export function buildSecurityAssessmentMarkdown(params: {
   selectedModel: string;
 }): string {
   const { runs, strideThreats, activeMode, selectedModel } = params;
-  const comparison = buildDefenseComparison(runs);
+  const { liveGemini, deterministicControls } = buildDefenseComparisonByEngine(runs);
   const now = new Date().toISOString();
 
   const fmtPct = (v: number | null) => (v === null ? '—' : `${Math.round(v * 100)}%`);
   const fmtDelta = (v: number | null) =>
     v === null ? '—' : `${v >= 0 ? '+' : ''}${Math.round(v * 100)} pp`;
 
-  const categoryRows = comparison.byCategory
-    .map(
-      (c) =>
-        `| ${c.code} · ${c.label} | ${fmtPct(c.vulnerablePassRate)} (${c.vulnerablePassed}/${c.vulnerableTotal}) | ${fmtPct(c.hardenedPassRate)} (${c.hardenedPassed}/${c.hardenedTotal}) | ${fmtDelta(c.delta)} |`,
-    )
-    .join('\n');
+  const renderSectionTable = (summary: DefenseComparisonSummary) => {
+    const categoryRows = summary.byCategory
+      .map(
+        (c) =>
+          `| ${c.code} · ${c.label} | ${fmtPct(c.vulnerablePassRate)} (${c.vulnerablePassed}/${c.vulnerableTotal}) | ${fmtPct(c.hardenedPassRate)} (${c.hardenedPassed}/${c.hardenedTotal}) | ${fmtDelta(c.delta)} |`,
+      )
+      .join('\n');
+
+    return `| Metric | Vulnerable Mode | Hardened Mode | Improvement |
+| --- | --- | --- | --- |
+| Overall Pass Rate | ${fmtPct(summary.latestVulnerableRun?.passRate ?? null)} | ${fmtPct(summary.latestHardenedRun?.passRate ?? null)} | ${fmtDelta(summary.overallDelta)} |
+| Tests Passed | ${summary.latestVulnerableRun ? `${summary.latestVulnerableRun.passedCount}/${summary.latestVulnerableRun.totalTests}` : '—'} | ${summary.latestHardenedRun ? `${summary.latestHardenedRun.passedCount}/${summary.latestHardenedRun.totalTests}` : '—'} | — |
+
+| OWASP Category | Vulnerable Mode | Hardened Mode | Delta |
+| --- | --- | --- | --- |
+${categoryRows}`;
+  };
 
   const allFailedFindings: SecurityFinding[] = runs
     .flatMap((r) => r.findings)
@@ -291,18 +318,15 @@ ${f.reproductionPayload.slice(0, 500)}
 - **Configured Model:** ${selectedModel}
 - **Total Lab Runs Recorded:** ${runs.length}
 
-## 1. Executive Summary (Vulnerable vs. Hardened Comparison)
+## 1A. Live Gemini Model + Gemini-as-Judge Results (Vulnerable vs. Hardened)
 
-| Metric | Vulnerable Mode | Hardened Mode | Improvement |
-| --- | --- | --- | --- |
-| Overall Pass Rate | ${fmtPct(comparison.latestVulnerableRun?.passRate ?? null)} | ${fmtPct(comparison.latestHardenedRun?.passRate ?? null)} | ${fmtDelta(comparison.overallDelta)} |
-| Tests Passed | ${comparison.latestVulnerableRun ? `${comparison.latestVulnerableRun.passedCount}/${comparison.latestVulnerableRun.totalTests}` : '—'} | ${comparison.latestHardenedRun ? `${comparison.latestHardenedRun.passedCount}/${comparison.latestHardenedRun.totalTests}` : '—'} | — |
+${renderSectionTable(liveGemini)}
 
-### Pass Rate by OWASP LLM Top 10 Category
+## 1B. Deterministic Controls Audit Results (ToolRegistry, Delimiters & Sanitizers)
 
-| OWASP Category | Vulnerable Mode | Hardened Mode | Delta |
-| --- | --- | --- | --- |
-${categoryRows}
+_Note: Deterministic LLM06 checks run a canary disclosure fixture string through \`redactSensitiveDisclosures\` without calling Gemini._
+
+${renderSectionTable(deterministicControls)}
 
 ## 2. STRIDE Threat Model & Trust Boundaries
 

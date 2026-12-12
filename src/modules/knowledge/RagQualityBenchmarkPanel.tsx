@@ -21,6 +21,7 @@ import type {
 } from '../../types/sentinel';
 import { buildRagBenchmarkCsv } from './ragEngine';
 import { RAG_BENCHMARK_QUESTIONS, SEED_KNOWLEDGE_DOCUMENTS } from './seedKnowledge';
+import { parseApiJson } from '../../utils/apiResponse';
 
 interface RagQualityBenchmarkPanelProps {
   onBenchmarkComplete?: (note?: string) => void;
@@ -83,14 +84,14 @@ export function RagQualityBenchmarkPanel({
           model,
         }),
       });
-      const json = (await res.json()) as {
+      const json = await parseApiJson<{
         ok: boolean;
         results?: RagConfigBenchmarkResult[];
         embeddingActive?: boolean;
         cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
-      };
+      }>(res, '/api/knowledge/benchmark');
       if (!res.ok || !json.ok || !json.results) {
         throw new Error(json.error || `Benchmark failed (${res.status})`);
       }

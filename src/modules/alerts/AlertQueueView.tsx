@@ -18,10 +18,11 @@ import {
 import { useSentinel } from '../../context/SentinelContext';
 import { GEMINI_MODELS } from '../../config/geminiModels';
 import type { AlertType, GroundTruthLabel, SecurityAlert, TriageDisposition } from '../../types/sentinel';
-import { generateSampleAlerts } from './sampleAlertGenerator';
+import { ALERT_TEMPLATE_COUNT, generateSampleAlerts } from './sampleAlertGenerator';
 import { importLabelledAlerts, SAMPLE_CSV_TEMPLATE } from './alertCsvImporter';
 import { applyRuleTriageBatch } from './triageEngine';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
+import { parseApiJson } from '../../utils/apiResponse';
 
 const PAGE_SIZE = 20;
 
@@ -51,7 +52,7 @@ export function AlertQueueView() {
     setActiveRoute,
   } = useSentinel();
 
-  const [sampleCount, setSampleCount] = useState<number>(120);
+  const [sampleCount, setSampleCount] = useState<number>(ALERT_TEMPLATE_COUNT);
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterDisposition, setFilterDisposition] = useState<TriageDisposition | 'all'>('all');
@@ -177,7 +178,7 @@ export function AlertQueueView() {
             })),
           }),
         });
-        const json = (await res.json()) as {
+        const json = await parseApiJson<{
           ok: boolean;
           decisions?: Array<{
             alertId: string;
@@ -190,7 +191,7 @@ export function AlertQueueView() {
           usedFallbackModel?: boolean;
           fallbackError?: string;
           error?: string;
-        };
+        }>(res, '/api/alerts/triage');
 
         if (!res.ok || !json.ok || !json.decisions) {
           throw new Error(json.error || `Triage API failed (${res.status})`);
@@ -310,10 +311,11 @@ export function AlertQueueView() {
               High-volume alert ingestion, two-stage triage, and labelled dataset loader
             </h2>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Generate 100+ realistic labelled alerts (phishing, spear-phishing, BEC, malware,
-              login anomalies, exfiltration, and benign false-positive traps) or import your own
-              CSV/JSON dataset. Deterministic rules handle clear signals first; ambiguous alerts
-              route to <span className="font-mono text-slate-200">{GEMINI_MODELS.lite}</span>.
+              Generate up to {ALERT_TEMPLATE_COUNT} distinct labelled alert scenarios (phishing,
+              spear-phishing, CEO-fraud/BEC, malware, compromised accounts, urgent false-positive
+              traps, and malformed/multi-language alerts; cycling up to 200 volume alerts) or import
+              your own CSV/JSON dataset. Deterministic rules handle clear signals first; ambiguous
+              alerts route to <span className="font-mono text-slate-200">{GEMINI_MODELS.lite}</span>.
             </p>
           </div>
 
@@ -341,10 +343,10 @@ export function AlertQueueView() {
               onChange={(e) => setSampleCount(Number(e.target.value))}
               className="bg-[#0B1120] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
             >
-              <option value={100}>100 alerts</option>
-              <option value={120}>120 alerts</option>
-              <option value={150}>150 alerts</option>
-              <option value={200}>200 alerts</option>
+              <option value={ALERT_TEMPLATE_COUNT}>{ALERT_TEMPLATE_COUNT} unique scenarios</option>
+              <option value={100}>100 alerts (cycled)</option>
+              <option value={120}>120 alerts (cycled)</option>
+              <option value={200}>200 alerts (cycled)</option>
             </select>
 
             <button
@@ -542,8 +544,9 @@ export function AlertQueueView() {
           <Inbox className="w-8 h-8 text-slate-500 mx-auto mb-3" aria-hidden="true" />
           <div className="text-sm font-medium text-slate-200">Alert queue is empty</div>
           <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-            Click <strong className="text-slate-200">Generate Sample Alerts</strong> to load 100+
-            varied security alerts with ground-truth labels, or import your own CSV/JSON dataset.
+            Click <strong className="text-slate-200">Generate Sample Alerts</strong> to load{' '}
+            {ALERT_TEMPLATE_COUNT} distinct security scenarios with difficulty and ground-truth
+            labels, or import your own CSV/JSON dataset.
           </p>
         </section>
       ) : (
