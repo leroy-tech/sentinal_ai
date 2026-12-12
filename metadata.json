@@ -1,0 +1,6 @@
+{
+  "name": "SentinelAI",
+  "description": "AI-powered security operations platform where multi-agent workflows triage alerts, investigate incidents with evidence, query threat knowledge, and evaluate security resilience.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

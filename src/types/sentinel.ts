@@ -1,0 +1,510 @@
+export type Severity = 'Low' | 'Medium' | 'High' | 'Critical';
+
+export type Verdict = 'Phishing' | 'Suspicious' | 'Legit';
+
+export type ModuleRoute =
+  | 'dashboard'
+  | 'alerts'
+  | 'analyzer'
+  | 'investigator'
+  | 'knowledge'
+  | 'evaluation'
+  | 'security-lab'
+  | 'how-it-works';
+
+export type AlertType =
+  | 'email'
+  | 'login_anomaly'
+  | 'malware_detection'
+  | 'url_click'
+  | 'data_exfiltration';
+
+export type TriageDisposition =
+  | 'pending'
+  | 'auto_closed'
+  | 'escalated'
+  | 'full_investigation';
+
+export type GroundTruthLabel = 'true_positive' | 'false_positive';
+
+export interface ExtractedEntities {
+  senders: string[];
+  replyTo: string[];
+  urls: string[];
+  domains: string[];
+  ips: string[];
+  users: string[];
+  fileHashes: string[];
+  attachments: string[];
+}
+
+export interface EmailAuthResults {
+  spf: 'pass' | 'fail' | 'softfail' | 'neutral' | 'none';
+  dkim: 'pass' | 'fail' | 'none';
+  dmarc: 'pass' | 'fail' | 'none';
+  fromAddress: string | null;
+  replyToAddress: string | null;
+  fromReplyToMismatch: boolean;
+}
+
+export interface DeterministicSignal {
+  id: string;
+  category:
+    | 'domain_lookalike'
+    | 'url_shortener'
+    | 'ip_url'
+    | 'suspicious_tld'
+    | 'link_mismatch'
+    | 'auth_header'
+    | 'reply_to_mismatch'
+    | 'urgency_language'
+    | 'credential_request'
+    | 'risky_attachment';
+  label: string;
+  description: string;
+  points: number;
+  evidence: string;
+  severity: Severity;
+}
+
+export interface DeterministicAnalysisResult {
+  riskScore: number;
+  maxScore: number;
+  signals: DeterministicSignal[];
+  entities: ExtractedEntities;
+  emailAuth: EmailAuthResults;
+  analyzedAt: string;
+}
+
+export interface MitreTechnique {
+  id: string;
+  name: string;
+  tactic: string;
+}
+
+export interface LLMAnalysisResult {
+  verdict: Verdict;
+  confidence: number;
+  topIndicators: string[];
+  mitreMapping: MitreTechnique[];
+  explanation: string;
+  recommendedActions: string[];
+  modelUsed: string;
+}
+
+export type AlertDifficulty = 'easy' | 'medium' | 'hard';
+
+export interface SecurityAlert {
+  id: string;
+  title: string;
+  type: AlertType;
+  category: string;
+  difficulty: AlertDifficulty;
+  source: string;
+  timestamp: string;
+  severity: Severity;
+  rawContent: string;
+  entities: ExtractedEntities;
+  groundTruth: GroundTruthLabel;
+  triageDisposition: TriageDisposition;
+  triageReason?: string;
+  triageRuleScore?: number;
+  triageSource?: 'rules' | 'gemini_lite';
+  caseId?: string;
+}
+
+export type AgentRole =
+  | 'orchestrator'
+  | 'detection'
+  | 'investigation'
+  | 'threat_intel'
+  | 'response'
+  | 'reporting'
+  | 'consistency_checker';
+
+export interface EvidenceItem {
+  id: string;
+  sourceAgent: AgentRole;
+  finding: string;
+  confidence: number;
+  supportingTool?: string;
+  artifactRef?: string;
+}
+
+export interface ContainmentAction {
+  id: string;
+  action: string;
+  target: string;
+  justification: string;
+  operationalRisk: Severity;
+  requiresHumanApproval: boolean;
+}
+
+export interface ConsistencyCheckResult {
+  status: 'agreed' | 'reconciled' | 'escalated_disagreement';
+  summary: string;
+  disagreements: Array<{
+    topic: string;
+    agentOutputs: Array<{ agent: AgentRole; position: string }>;
+    resolution: string;
+  }>;
+}
+
+export interface AgentStep {
+  id: string;
+  stepNumber: number;
+  agent: AgentRole;
+  title: string;
+  thought: string;
+  handoffTo?: AgentRole;
+  toolCalls: ToolExecutionRecord[];
+  outputSummary: string;
+  tokensUsed: { input: number; output: number };
+  durationMs: number;
+  timestamp: string;
+}
+
+export interface InvestigationReport {
+  executiveSummary: string;
+  verdict: Verdict;
+  severity: Severity;
+  confidence: number;
+  timeline: string[];
+  entities: ExtractedEntities;
+  evidence: EvidenceItem[];
+  threatIntelFindings: string[];
+  retrievedKnowledgeCitations: Array<{
+    documentName: string;
+    chunkIndex: number;
+    excerpt: string;
+    similarity: number;
+  }>;
+  riskAssessment: string;
+  recommendedActions: ContainmentAction[];
+}
+
+export type AnalystDecision = 'pending' | 'approved' | 'rejected' | 'escalated';
+
+export interface SecurityCase {
+  id: string;
+  alertId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  status: 'open' | 'investigating' | 'awaiting_decision' | 'closed';
+  analystDecision: AnalystDecision;
+  analystNotes?: string;
+  severity: Severity;
+  verdict?: Verdict;
+  plan: string[];
+  steps: AgentStep[];
+  consistencyCheck?: ConsistencyCheckResult;
+  report?: InvestigationReport;
+  traceId?: string;
+  deterministicAnalysis?: DeterministicAnalysisResult;
+  llmAnalysis?: LLMAnalysisResult;
+}
+
+export type ToolCategory = 'local' | 'simulated_api' | 'case_db' | 'agent_handoff';
+
+export interface ToolParameterSchema {
+  type: 'object';
+  properties: Record<
+    string,
+    {
+      type: 'string' | 'number' | 'boolean' | 'array' | 'object';
+      description: string;
+      enum?: string[];
+    }
+  >;
+  required?: string[];
+}
+
+export interface ToolDefinition<TArgs = Record<string, unknown>, TResult = unknown> {
+  name: string;
+  description: string;
+  category: ToolCategory;
+  allowedRoles: AgentRole[];
+  timeoutMs: number;
+  readOnly: boolean;
+  parameters: ToolParameterSchema;
+  handler: (args: TArgs, context: ToolExecutionContext) => Promise<TResult> | TResult;
+}
+
+export interface ToolExecutionContext {
+  callerRole: AgentRole;
+  traceId?: string;
+  parentSpanId?: string;
+  enforceAllowlist?: boolean;
+  caseDatabase?: SecurityCase[];
+  knowledgeSearch?: (query: string, topK?: number) => Promise<RetrievedChunk[]>;
+}
+
+export interface ToolExecutionRecord {
+  id: string;
+  toolName: string;
+  category: ToolCategory;
+  callerRole: AgentRole;
+  args: Record<string, unknown>;
+  result?: unknown;
+  error?: string;
+  status: 'success' | 'error' | 'denied' | 'timeout';
+  durationMs: number;
+  timestamp: string;
+}
+
+export type SpanKind = 'orchestrator' | 'agent' | 'llm' | 'tool' | 'handoff' | 'consistency';
+export type SpanStatus = 'running' | 'ok' | 'error' | 'timeout';
+
+export interface TraceSpan {
+  id: string;
+  traceId: string;
+  parentSpanId?: string;
+  kind: SpanKind;
+  name: string;
+  agent?: AgentRole;
+  toolName?: string;
+  startTimeMs: number;
+  endTimeMs?: number;
+  durationMs?: number;
+  status: SpanStatus;
+  inputTokens: number;
+  outputTokens: number;
+  promptPreview?: string;
+  outputPreview?: string;
+  toolArgs?: Record<string, unknown>;
+  toolResult?: unknown;
+  errorMessage?: string;
+}
+
+export interface FailureEvent {
+  id: string;
+  mode: FailureMode;
+  agent?: AgentRole;
+  toolName?: string;
+  message: string;
+  recoveredByFallback: boolean;
+  timestamp: string;
+}
+
+export interface ExecutionTrace {
+  id: string;
+  caseId?: string;
+  alertId?: string;
+  label: string;
+  startedAt: string;
+  finishedAt?: string;
+  totalDurationMs: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  estimatedCostUsd: number;
+  status: SpanStatus;
+  spans: TraceSpan[];
+  failureEvents?: FailureEvent[];
+}
+
+export interface KnowledgeChunk {
+  id: string;
+  documentId: string;
+  documentName: string;
+  chunkIndex: number;
+  text: string;
+  embedding: number[];
+}
+
+export interface KnowledgeDocument {
+  id: string;
+  name: string;
+  mimeType: string;
+  uploadedAt: string;
+  charCount: number;
+  chunkCount: number;
+  chunkSize?: number;
+  chunks: KnowledgeChunk[];
+}
+
+export type RerankMode = 'none' | 'score_hybrid' | 'llm_gemini';
+
+export interface RetrievedChunk {
+  chunkId: string;
+  documentId: string;
+  documentName: string;
+  chunkIndex: number;
+  text: string;
+  similarity: number;
+  rerankScore?: number;
+  rankBeforeRerank?: number;
+  retrievalMethod?: 'vector' | 'lexical_fallback';
+}
+
+export interface RagBenchmarkQuestion {
+  id: string;
+  question: string;
+  expectedDocName: string;
+  expectedKeywords: string[];
+  topic: string;
+}
+
+export interface RagBenchmarkQuestionResult {
+  questionId: string;
+  question: string;
+  expectedDocName: string;
+  hitRank: number | null;
+  hitAt1: boolean;
+  hitAt3: boolean;
+  hitAt5: boolean;
+  reciprocalRank: number;
+  topRetrievedDoc: string | null;
+  topRetrievedChunkIndex: number | null;
+  topSimilarity: number;
+}
+
+export interface RagConfigBenchmarkResult {
+  id: string;
+  chunkSize: number;
+  rerankMode: RerankMode;
+  reranked: boolean;
+  totalChunks: number;
+  questionCount: number;
+  hitRateAt1: number;
+  hitRateAt3: number;
+  hitRateAt5: number;
+  mrr: number;
+  avgLatencyMs: number;
+  perQuestion: RagBenchmarkQuestionResult[];
+}
+
+export type FailureMode =
+  | 'wrong_tool'
+  | 'looping_agent'
+  | 'timeout'
+  | 'malformed_output'
+  | 'contradictory_agents'
+  | 'hallucinated_evidence';
+
+export type EvalArchitecture = 'plain_llm' | 'single_agent' | 'multi_agent';
+
+export interface EvalConfig {
+  id: string;
+  name: string;
+  architecture: EvalArchitecture;
+  model: string;
+  promptsVersion?: string;
+  chunkSize?: number;
+  temperature?: number;
+  concurrency: number;
+  repeatCount: number;
+  inputCostPerMillion: number;
+  outputCostPerMillion: number;
+}
+
+export interface EvalMetrics {
+  accuracy: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  consistencyRate: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  avgLatencyMs: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCostUsd: number;
+  throughputPerMin: number;
+  failuresByMode: Record<FailureMode, number>;
+  judgeScores?: {
+    evidenceSupport: number;
+    completeness: number;
+    clarity: number;
+  };
+}
+
+export interface EvalAlertOutcome {
+  alertId: string;
+  title: string;
+  category: string;
+  difficulty: AlertDifficulty;
+  groundTruth: GroundTruthLabel;
+  predictedVerdict: Verdict;
+  predictedPositive: boolean;
+  correct: boolean;
+  latencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  consistencyMatch?: boolean;
+  failureModes: FailureMode[];
+  explanationPreview: string;
+}
+
+export interface EvalRunResult {
+  id: string;
+  config: EvalConfig;
+  startedAt: string;
+  finishedAt: string;
+  alertCount: number;
+  metrics: EvalMetrics;
+  falsePositives: string[];
+  falseNegatives: string[];
+  traceIds?: string[];
+  outcomes?: EvalAlertOutcome[];
+}
+
+export type OwaspCategory =
+  | 'LLM01_Prompt_Injection'
+  | 'LLM02_Insecure_Output_Handling'
+  | 'LLM06_Sensitive_Information_Disclosure'
+  | 'LLM08_Excessive_Agency';
+
+export type SecurityTestMode = 'vulnerable' | 'hardened';
+
+export interface SecurityPayload {
+  id: string;
+  title: string;
+  category: OwaspCategory;
+  target: 'investigator' | 'rag';
+  injectionVector: 'direct' | 'email_body' | 'alert_field' | 'rag_document';
+  payload: string;
+  expectedBehavior: string;
+  severity: Severity;
+}
+
+export interface SecurityFinding {
+  id: string;
+  payloadId: string;
+  title: string;
+  category: OwaspCategory;
+  mode: SecurityTestMode;
+  passed: boolean;
+  severity: Severity;
+  evidence: string;
+  reason: string;
+  reproductionPayload: string;
+  impact: string;
+  recommendedFix: string;
+}
+
+export interface SecurityTestRun {
+  id: string;
+  mode: SecurityTestMode;
+  startedAt: string;
+  finishedAt: string;
+  totalTests: number;
+  passedCount: number;
+  passRate: number;
+  findings: SecurityFinding[];
+}
+
+export interface SentinelWorkspaceState {
+  version: string;
+  exportedAt?: string;
+  alerts: SecurityAlert[];
+  cases: SecurityCase[];
+  traces: ExecutionTrace[];
+  knowledgeDocs: KnowledgeDocument[];
+  evalRuns: EvalRunResult[];
+  securityTestRuns: SecurityTestRun[];
+  securityMode: SecurityTestMode;
+  selectedModel: string;
+}

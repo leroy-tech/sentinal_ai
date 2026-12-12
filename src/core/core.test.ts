@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { TraceRecorder, calculateEstimatedCost, getTraceSummary } from './tracing';
+import { ToolRegistry, createBaselineToolRegistry } from './toolRegistry';
+import {
+  computeDashboardMetrics,
+  createInitialWorkspaceState,
+  parseWorkspaceStateJson,
+  serializeWorkspaceState,
+} from './stateStore';
+
+test('TraceRecorder tracks spans, token counts, duration, and cost', async () => {
+  const recorder = new TraceRecorder({
+    inputCostPerMillion: 0.15,
+    outputCostPerMillion: 0.60,
+  });
+
+  const trace = recorder.createTrace({
+    label: 'Investigate alert ALT-001',
+    alertId: 'ALT-001',
+    caseId: 'CASE-001',
+  });
+
+  const agentSpan = recorder.startSpan({
+    traceId: trace.id,
+    kind: 'agent',
+    name: 'Detection Agent',
+    agent: 'detection',
+  });
+
+  const toolSpan = recorder.startSpan({
+    traceId: trace.id,
+    parentSpanId: agentSpan.id,
+    kind: 'tool',
+    name: 'extract_entities',
+    agent: 'detection',
+    toolName: 'extract_entities',
+    toolArgs: { text: 'sample' },
+  });
+
+  await new Promise((r) => setTimeout(r, 10));
+  recorder.finishSpan(toolSpan.id, { status: 'ok', toolResult: { urls: 2 } });
+  recorder.finishSpan(agentSpan.id, {
+    status: 'ok',
+    inputTokens: 1000,
+    outputTokens: 500,
+    outputPreview: 'Detected suspicious domain',
+  });
+
+  const finished = recorder.finishTrace(trace.id);
+  assert.equal(finished.status, 'ok');
+  assert.equal(finished.totalInputTokens, 1000);
+  assert.equal(finished.totalOutputTokens, 500);
+  assert.ok(finished.totalDurationMs >= 5);
+
+  const summary = getTraceSummary(finished);
+  assert.equal(summary.spanCount, 2);
+  assert.equal(summary.toolCallCount, 1);
+  assert.equal(summary.totalTokens, 1500);
+  assert.equal(calculateEstimatedCost(1_000_000, 1_000_000, {
+    inputCostPerMillion: 0.15,
+    outputCostPerMillion: 0.60,
+  }), 0.75);
+});
+
+test('ToolRegistry enforces allowlist, schema validation, and timeouts with trace spans', async () => {
+  const recorder = new TraceRecorder();
+  const trace = recorder.createTrace({ label: 'Tool registry verification' });
+  const registry = new ToolRegistry(recorder);
+
+  registry.register<{ domain: string }, { domain: string; ok: boolean }>({
+    name: 'check_domain_mock',
+    description: 'Mock domain check',
+    category: 'simulated_api',
+    allowedRoles: ['investigation', 'threat_intel'],
+    timeoutMs: 40,
+    readOnly: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        domain: { type: 'string', description: 'Domain name' },
+      },
+      required: ['domain'],
+    },
+    handler: async (args) => {
+      if (args.domain === 'slow.example') {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { domain: args.domain, ok: true };
+    },
+  });
+
+  const denied = await registry.execute(
+    'check_domain_mock',
+    { domain: 'evil.example' },
+    { callerRole: 'reporting', traceId: trace.id },
+  );
+  assert.equal(denied.status, 'denied');
+
+  const invalid = await registry.execute(
+    'check_domain_mock',
+    {},
+    { callerRole: 'investigation', traceId: trace.id },
+  );
+  assert.equal(invalid.status, 'error');
+
+  const timedOut = await registry.execute(
+    'check_domain_mock',
+    { domain: 'slow.example' },
+    { callerRole: 'investigation', traceId: trace.id },
+  );
+  assert.equal(timedOut.status, 'timeout');
+
+  const success = await registry.execute(
+    'check_domain_mock',
+    { domain: 'safe.example' },
+    { callerRole: 'threat_intel', traceId: trace.id },
+  );
+  assert.equal(success.status, 'success');
+  assert.deepEqual(success.result, { domain: 'safe.example', ok: true });
+
+  const finishedTrace = recorder.finishTrace(trace.id);
+  assert.equal(finishedTrace.spans.length, 4);
+  assert.equal(finishedTrace.status, 'timeout');
+});
+
+test('createBaselineToolRegistry executes registry_health_check', async () => {
+  const registry = createBaselineToolRegistry();
+  const res = await registry.execute(
+    'registry_health_check',
+    { echo: 'sentinel' },
+    { callerRole: 'orchestrator' },
+  );
+  assert.equal(res.status, 'success');
+  assert.deepEqual(res.result, { status: 'ok', readOnly: true, echo: 'sentinel' });
+});
+
+test('stateStore serializes, validates imports, and computes dashboard metrics', () => {
+  const state = createInitialWorkspaceState();
+  const metricsEmpty = computeDashboardMetrics(state);
+  assert.equal(metricsEmpty.totalAlerts, 0);
+  assert.equal(metricsEmpty.avgAccuracy, null);
+
+  const json = serializeWorkspaceState(state);
+  const parsed = parseWorkspaceStateJson(json);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.state.selectedModel, 'gemini-4-hydrogen');
+    assert.equal(parsed.state.securityMode, 'hardened');
+  }
+
+  const badJson = parseWorkspaceStateJson('{broken');
+  assert.equal(badJson.ok, false);
+
+  const missingField = parseWorkspaceStateJson('{"alerts": []}');
+  assert.equal(missingField.ok, false);
+});
