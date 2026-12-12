@@ -42,7 +42,7 @@ function StatusBadge({ status }: { status: SystemCheckItem['status'] }) {
 }
 
 export function SystemCheckView() {
-  const { serverHealth, workspace, setSettingsOpen, notify } = useSentinel();
+  const { serverHealth, refreshHealth, workspace, setSettingsOpen, notify } = useSentinel();
   const [running, setRunning] = useState(false);
   const [summary, setSummary] = useState<SystemCheckRunSummary | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -52,6 +52,7 @@ export function SystemCheckView() {
   const handleRunChecks = async () => {
     setRunning(true);
     try {
+      await refreshHealth();
       const result = await runSystemChecklist({
         geminiConfigured,
         selectedModel: workspace.selectedModel,

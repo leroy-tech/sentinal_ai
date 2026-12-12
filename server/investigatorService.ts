@@ -383,6 +383,24 @@ After running any necessary tools, conclude with a concise JSON block:
 
       const candidateContent = turnResult.response.candidates?.[0]?.content;
       if (calls.length === 0) {
+        if (
+          profile.role === 'threat_intel' &&
+          turn < maxTurns - 1 &&
+          !toolCalls.some((t) => t.toolName === 'search_knowledge_base')
+        ) {
+          if (candidateContent) {
+            contents.push(candidateContent);
+          }
+          contents.push({
+            role: 'user',
+            parts: [
+              {
+                text: 'Before finalizing, you MUST call search_knowledge_base with the key domains, campaign terms, or TTPs from this alert to check internal threat advisories.',
+              },
+            ],
+          });
+          continue;
+        }
         finalText = (turnResult.response.text ?? '').trim();
         break;
       }
@@ -831,7 +849,7 @@ IOCs to inspect:
 - URLs: ${deterministicAnalysis.entities.urls.slice(0, 3).join(', ') || 'None'}
 - Hashes: ${deterministicAnalysis.entities.fileHashes.slice(0, 3).join(', ') || 'None'}
 
-Call lookup_threat_intel, check_url_reputation (if URLs exist), and search_knowledge_base to enrich IOCs and identify MITRE ATT&CK TTPs.`,
+You MUST call lookup_threat_intel, check_url_reputation (if URLs exist), AND search_knowledge_base at least once to enrich IOCs, retrieve internal advisories, and identify MITRE ATT&CK TTPs.`,
       registry,
       recorder,
       traceId: trace.id,

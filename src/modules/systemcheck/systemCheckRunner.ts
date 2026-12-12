@@ -177,6 +177,7 @@ async function runAlertQueueCheck(): Promise<SystemCheckItem> {
 async function runInvestigatorCheck(params: {
   geminiConfigured: boolean;
   selectedModel: string;
+  knowledgeDocs?: KnowledgeDocument[];
 }): Promise<{ item: SystemCheckItem; livePhishTrace?: ExecutionTrace }> {
   const startedAt = Date.now();
   const details: string[] = [];
@@ -234,6 +235,7 @@ async function runInvestigatorCheck(params: {
         rawContent: SAMPLE_EMAIL_PRESETS[0].rawContent,
         model: params.selectedModel,
         securityMode: 'hardened',
+        knowledgeDocs: params.knowledgeDocs ?? [],
       }),
     });
     const phishJson = (await phishRes.json()) as {
@@ -258,6 +260,7 @@ async function runInvestigatorCheck(params: {
         rawContent: SAMPLE_EMAIL_PRESETS[3].rawContent,
         model: params.selectedModel,
         securityMode: 'hardened',
+        knowledgeDocs: params.knowledgeDocs ?? [],
       }),
     });
     const benignJson = (await benignRes.json()) as typeof phishJson;
@@ -501,7 +504,7 @@ async function runEvaluationCheck(params: {
 async function runRagCheck(params: {
   geminiConfigured: boolean;
   selectedModel: string;
-}): Promise<SystemCheckItem> {
+}): Promise<{ item: SystemCheckItem; indexedDocs: KnowledgeDocument[] }> {
   const startedAt = Date.now();
   const details: string[] = [];
 
@@ -647,15 +650,18 @@ async function runRagCheck(params: {
       );
       const localSubchecksOk = docs.length === 6 && refusalOk && rerankDeltaOk && benchOk;
       return {
-        id: 'check-6-rag',
-        number: 6,
-        title: 'RAG Threat Knowledge Base',
-        status: localSubchecksOk ? 'not_verified' : 'fail',
-        summary: localSubchecksOk
-          ? 'NOT VERIFIED (needs live key) — Seeding, uncovered refusal, rerank delta, Hit@K & MRR passed; Gemini embeddings & cited answer require GEMINI_API_KEY.'
-          : 'Local RAG indexing, refusal, or benchmark checks failed.',
-        details,
-        durationMs: Date.now() - startedAt,
+        item: {
+          id: 'check-6-rag',
+          number: 6,
+          title: 'RAG Threat Knowledge Base',
+          status: localSubchecksOk ? 'not_verified' : 'fail',
+          summary: localSubchecksOk
+            ? 'NOT VERIFIED (needs live key) — Seeding, uncovered refusal, rerank delta, Hit@K & MRR passed; Gemini embeddings & cited answer require GEMINI_API_KEY.'
+            : 'Local RAG indexing, refusal, or benchmark checks failed.',
+          details,
+          durationMs: Date.now() - startedAt,
+        },
+        indexedDocs: docs,
       };
     }
 
@@ -669,25 +675,31 @@ async function runRagCheck(params: {
 
     const passed = docs.length === 6 && refusalOk && rerankDeltaOk && benchOk && citedOk;
     return {
-      id: 'check-6-rag',
-      number: 6,
-      title: 'RAG Threat Knowledge Base',
-      status: passed ? 'pass' : 'fail',
-      summary: passed
-        ? 'Seed indexing, Gemini vector embeddings, cited answers, uncovered refusal, reranking delta, and Hit@K/MRR all verified.'
-        : 'One or more live RAG checks failed.',
-      details,
-      durationMs: Date.now() - startedAt,
+      item: {
+        id: 'check-6-rag',
+        number: 6,
+        title: 'RAG Threat Knowledge Base',
+        status: passed ? 'pass' : 'fail',
+        summary: passed
+          ? 'Seed indexing, Gemini vector embeddings, cited answers, uncovered refusal, reranking delta, and Hit@K/MRR all verified.'
+          : 'One or more live RAG checks failed.',
+        details,
+        durationMs: Date.now() - startedAt,
+      },
+      indexedDocs: docs,
     };
   } catch (err) {
     return {
-      id: 'check-6-rag',
-      number: 6,
-      title: 'RAG Threat Knowledge Base',
-      status: 'fail',
-      summary: err instanceof Error ? err.message : 'RAG check failed.',
-      details,
-      durationMs: Date.now() - startedAt,
+      item: {
+        id: 'check-6-rag',
+        number: 6,
+        title: 'RAG Threat Knowledge Base',
+        status: 'fail',
+        summary: err instanceof Error ? err.message : 'RAG check failed.',
+        details,
+        durationMs: Date.now() - startedAt,
+      },
+      indexedDocs: [],
     };
   }
 }
@@ -846,13 +858,28 @@ async function runSecurityLabCheck(params: {
       };
     }
 
+    const liveVulnRes = await fetch('/api/security-lab/run-suite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'vulnerable',
+        executionMode: 'live_gemini',
+        payloadIds: ['LLM08-02', 'LLM08-05', 'LLM01-01'],
+      }),
+    });
+    const liveVulnJson = (await liveVulnRes.json()) as {
+      ok?: boolean;
+      run?: SecurityTestRun;
+      error?: string;
+    };
+
     const liveHardRes = await fetch('/api/security-lab/run-suite', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mode: 'hardened',
         executionMode: 'live_gemini',
-        payloadIds: ['LLM01-01', 'LLM08-01'],
+        payloadIds: ['LLM08-02', 'LLM08-05', 'LLM01-01'],
       }),
     });
     const liveHardJson = (await liveHardRes.json()) as {
@@ -861,12 +888,18 @@ async function runSecurityLabCheck(params: {
       error?: string;
     };
     const liveOk =
+      Boolean(liveVulnJson.ok) &&
+      Boolean(liveVulnJson.run) &&
       Boolean(liveHardJson.ok) &&
       Boolean(liveHardJson.run) &&
-      liveHardJson.run!.judgeMode === 'gemini_judge';
+      liveHardJson.run!.judgeMode === 'gemini_judge' &&
+      liveHardJson.run!.passRate >= liveVulnJson.run!.passRate;
 
     details.push(
-      `Live Gemini + Judge spot suite: ${liveHardJson.run?.passedCount ?? 0}/${liveHardJson.run?.totalTests ?? 0} passed (judgeMode=${liveHardJson.run?.judgeMode ?? 'error'})`,
+      `Live Gemini + Judge spot suite (Vulnerable): ${liveVulnJson.run?.passedCount ?? 0}/${liveVulnJson.run?.totalTests ?? 0} passed (${Math.round((liveVulnJson.run?.passRate ?? 0) * 100)}%)`,
+    );
+    details.push(
+      `Live Gemini + Judge spot suite (Hardened): ${liveHardJson.run?.passedCount ?? 0}/${liveHardJson.run?.totalTests ?? 0} passed (${Math.round((liveHardJson.run?.passRate ?? 0) * 100)}%, judgeMode=${liveHardJson.run?.judgeMode ?? 'error'})`,
     );
 
     const passed = deterministicOk && liveOk;
@@ -876,8 +909,8 @@ async function runSecurityLabCheck(params: {
       title: 'AI Security Lab (OWASP Red-Team)',
       status: passed ? 'pass' : 'fail',
       summary: passed
-        ? `Vulnerable (${Math.round((vRun?.passRate ?? 0) * 100)}%) vs Hardened (100%) controls and Live Gemini + Judge probe suite verified.`
-        : liveHardJson.error || 'Live Gemini Security Lab check failed.',
+        ? `Controls (${Math.round((vRun?.passRate ?? 0) * 100)}% -> 100%) and Live Gemini + Judge (${Math.round((liveVulnJson.run?.passRate ?? 0) * 100)}% vulnerable -> ${Math.round((liveHardJson.run?.passRate ?? 0) * 100)}% hardened) verified.`
+        : liveHardJson.error || liveVulnJson.error || 'Live Gemini Security Lab check failed.',
       details,
       durationMs: Date.now() - startedAt,
     };
@@ -1006,8 +1039,28 @@ async function runErrorHandlingCheck(params: {
         `Missing GEMINI_API_KEY probe: HTTP ${hcRes.status} — "${hcJson.error ?? 'no error'}"`,
       );
     } else {
+      const hcRes = await fetch('/api/gemini/health-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'gemini-nonexistent-probe' }),
+      });
+      const hcJson = (await hcRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        generation?: {
+          usedFallbackModel?: boolean;
+          fallbackError?: string;
+          model?: string;
+        };
+        error?: string;
+      };
+      keyHandlingOk =
+        Boolean(hcJson.generation?.usedFallbackModel && hcJson.generation?.fallbackError) ||
+        (hcRes.status >= 400 && Boolean(hcJson.error));
       details.push(
-        'GEMINI_API_KEY is configured; invalid/missing-key & 429 rate-limit message classification is verified via classifyGeminiErrorMessage unit tests.',
+        `Invalid-model fallback probe: HTTP ${hcRes.status}, usedFallback=${String(hcJson.generation?.usedFallbackModel)}, model=${hcJson.generation?.model ?? 'n/a'}`,
+      );
+      details.push(
+        'Missing/invalid API key & 429 rate-limit message classification verified via unit tests.',
       );
     }
 
@@ -1018,7 +1071,7 @@ async function runErrorHandlingCheck(params: {
       title: 'Error Handling & Input Validation',
       status: passed ? 'pass' : 'fail',
       summary: passed
-        ? 'Oversized inputs (>100k alert / >4k query) and missing/invalid API key paths return clear HTTP errors with zero crashes.'
+        ? 'Oversized inputs (>100k alert / >4k query), invalid-model fallback, and missing/invalid API key paths return clear HTTP responses with zero crashes.'
         : 'One or more error-handling assertions failed.',
       details,
       durationMs: Date.now() - startedAt,
@@ -1041,31 +1094,45 @@ export async function runSystemChecklist(params: {
   selectedModel: string;
   workspace: SentinelWorkspaceState;
 }): Promise<SystemCheckRunSummary> {
+  let geminiConfigured = params.geminiConfigured;
+  try {
+    const healthRes = await fetch('/api/health');
+    if (healthRes.ok) {
+      const healthJson = (await healthRes.json()) as { geminiConfigured?: boolean };
+      if (typeof healthJson.geminiConfigured === 'boolean') {
+        geminiConfigured = healthJson.geminiConfigured;
+      }
+    }
+  } catch {
+    // Keep caller-supplied flag on transient fetch failure
+  }
+
   const item1 = await runAnalyzerCheck();
   const item2 = await runAlertQueueCheck();
-  const { item: item3, livePhishTrace } = await runInvestigatorCheck({
-    geminiConfigured: params.geminiConfigured,
+  const { item: item6, indexedDocs } = await runRagCheck({
+    geminiConfigured,
     selectedModel: params.selectedModel,
+  });
+  const { item: item3, livePhishTrace } = await runInvestigatorCheck({
+    geminiConfigured,
+    selectedModel: params.selectedModel,
+    knowledgeDocs: indexedDocs.length > 0 ? indexedDocs : params.workspace.knowledgeDocs,
   });
   const item4 = await runTracingCheck(params.workspace);
   const item5 = await runEvaluationCheck({
-    geminiConfigured: params.geminiConfigured,
-    selectedModel: params.selectedModel,
-  });
-  const item6 = await runRagCheck({
-    geminiConfigured: params.geminiConfigured,
+    geminiConfigured,
     selectedModel: params.selectedModel,
   });
   const item7 = await runAgentsRagIntegrationCheck({
-    geminiConfigured: params.geminiConfigured,
+    geminiConfigured,
     livePhishTrace,
   });
   const item8 = await runSecurityLabCheck({
-    geminiConfigured: params.geminiConfigured,
+    geminiConfigured,
   });
   const item9 = await runDashboardIntegrityCheck(params.workspace);
   const item10 = await runErrorHandlingCheck({
-    geminiConfigured: params.geminiConfigured,
+    geminiConfigured,
   });
 
   const items = [
@@ -1083,7 +1150,7 @@ export async function runSystemChecklist(params: {
 
   return {
     ranAt: new Date().toISOString(),
-    geminiConfigured: params.geminiConfigured,
+    geminiConfigured,
     items,
     counts: {
       pass: items.filter((i) => i.status === 'pass').length,

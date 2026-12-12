@@ -28,8 +28,8 @@ export const GEMINI_RATE_LIMITS = {
   /** Free-tier mode guardrails (keeps evaluation runs within free-tier quotas) */
   freeTierMaxEvalAlerts: 12,
   freeTierMaxRepeats: 1,
-  freeTierConcurrency: 2,
-  freeTierCallDelayMs: 450,
+  freeTierConcurrency: 1,
+  freeTierCallDelayMs: 650,
 } as const;
 
 export interface GeminiModelOption {

@@ -96,7 +96,9 @@ test('classifyGeminiErrorMessage handles missing key, auth error, and 429 rate-l
   assert.equal(invalid.kind, 'auth_invalid');
 
   const rateLimit = classifyGeminiErrorMessage(
-    new Error('429 RESOURCE_EXHAUSTED: Too many requests per minute'),
+    new Error(
+      '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details. retryDelay: "35s"',
+    ),
   );
   assert.equal(rateLimit.kind, 'rate_limit');
   assert.ok(rateLimit.userMessage.toLowerCase().includes('rate limit'));
@@ -137,7 +139,9 @@ test('withRetry applies exponential backoff on 429 rate-limit errors and skips r
     async () => {
       attempts += 1;
       if (attempts < 3) {
-        throw new Error('429 RESOURCE_EXHAUSTED: Rate limit exceeded');
+        throw new Error(
+          '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.',
+        );
       }
       return 'ok';
     },

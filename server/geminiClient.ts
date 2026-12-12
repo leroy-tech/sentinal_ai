@@ -196,6 +196,18 @@ export function classifyGeminiErrorMessage(err: unknown): {
       userMessage: `Gemini API key rejected (${compact}). Verify your key in Settings > Secrets.`,
     };
   }
+  if (isDailyQuotaError(err)) {
+    return {
+      kind: 'daily_quota',
+      userMessage: `Gemini daily free-tier quota reached (${compact}).`,
+    };
+  }
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
+    return {
+      kind: 'rate_limit',
+      userMessage: `Gemini API rate limit exceeded (${compact}). Retrying with backoff or falling back to ${DEFAULT_FALLBACK_MODEL}.`,
+    };
+  }
   if (
     raw.includes('PERMISSION_DENIED') ||
     raw.includes('403') ||
@@ -218,18 +230,6 @@ export function classifyGeminiErrorMessage(err: unknown): {
       userMessage: `Requested Gemini model unavailable (${compact}).`,
     };
   }
-  if (isDailyQuotaError(err)) {
-    return {
-      kind: 'daily_quota',
-      userMessage: `Gemini daily free-tier quota reached (${compact}).`,
-    };
-  }
-  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
-    return {
-      kind: 'rate_limit',
-      userMessage: `Gemini API rate limit exceeded (${compact}). Retrying with backoff or falling back to ${DEFAULT_FALLBACK_MODEL}.`,
-    };
-  }
   if (raw.includes('timed out') || raw.includes('504')) {
     return {
       kind: 'timeout',
@@ -246,6 +246,13 @@ export function isRetryableError(err: unknown): boolean {
   if (isDailyQuotaError(err) || isInvalidKeyOrMissingKeyError(err)) return false;
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit')
+  ) {
+    return true;
+  }
+  if (
     msg.includes('403') ||
     msg.includes('permission_denied') ||
     msg.includes('billing') ||
@@ -255,9 +262,7 @@ export function isRetryableError(err: unknown): boolean {
     return false;
   }
   return (
-    msg.includes('429') ||
     msg.includes('503') ||
-    msg.includes('resource_exhausted') ||
     msg.includes('unavailable') ||
     msg.includes('timed out') ||
     msg.includes('econnreset')
@@ -269,12 +274,12 @@ export function parseRetryDelayMs(err: unknown): number | null {
   const jsonDelay = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
   if (jsonDelay) {
     const ms = Math.round(Number(jsonDelay[1]) * 1000);
-    if (Number.isFinite(ms) && ms > 0) return Math.min(12000, Math.max(250, ms));
+    if (Number.isFinite(ms) && ms > 0) return Math.min(20000, Math.max(250, ms));
   }
   const textDelay = msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
   if (textDelay) {
     const ms = Math.round(Number(textDelay[1]) * 1000);
-    if (Number.isFinite(ms) && ms > 0) return Math.min(12000, Math.max(250, ms));
+    if (Number.isFinite(ms) && ms > 0) return Math.min(20000, Math.max(250, ms));
   }
   return null;
 }
@@ -313,7 +318,7 @@ export async function withRetry<T>(
       const jitter = Math.floor(Math.random() * Math.min(250, Math.max(10, Math.floor(baseDelayMs * 0.25))));
       const expDelay = baseDelayMs * Math.pow(2, attempt) + jitter;
       const hintDelay = parseRetryDelayMs(err);
-      const delay = Math.min(12000, hintDelay ? Math.max(hintDelay, expDelay) : expDelay);
+      const delay = hintDelay ? Math.min(20000, Math.max(hintDelay, expDelay)) : Math.min(12000, expDelay);
       await waitFn(delay);
     }
   }
