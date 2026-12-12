@@ -2,6 +2,7 @@ import {
   Activity,
   BookOpen,
   Bot,
+  CheckSquare,
   FileSearch,
   HelpCircle,
   Inbox,
@@ -29,6 +30,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'knowledge', label: 'Knowledge Base', section: 'core', icon: BookOpen, countKey: 'docs' },
   { id: 'evaluation', label: 'Eval & Traces', section: 'platform', icon: Activity, countKey: 'traces' },
   { id: 'security-lab', label: 'AI Security Lab', section: 'platform', icon: ShieldAlert },
+  { id: 'system-check', label: 'System Check', section: 'platform', icon: CheckSquare },
   { id: 'how-it-works', label: 'How It Works', section: 'platform', icon: HelpCircle },
 ];
 
@@ -138,13 +140,17 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           </span>
         </div>
         <div className="flex items-center justify-between">
-          <span>Gemini Server</span>
+          <span>Runtime Mode</span>
           <span
             className={
               serverHealth?.geminiConfigured ? 'text-emerald-400' : 'text-amber-400'
             }
           >
-            {serverHealth ? (serverHealth.geminiConfigured ? 'Connected' : 'Key Missing') : 'Checking'}
+            {serverHealth
+              ? serverHealth.geminiConfigured
+                ? 'Live Gemini'
+                : 'Fallback Mode'
+              : 'Checking'}
           </span>
         </div>
       </div>

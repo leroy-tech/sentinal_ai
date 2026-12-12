@@ -633,6 +633,19 @@ export function AlertQueueView() {
                         </td>
                         <td className="py-2.5 pr-3 align-top text-slate-300">
                           <div>{DISPOSITION_LABELS[alert.triageDisposition]}</div>
+                          {alert.triageSource && (
+                            <div
+                              className={`text-[10px] font-mono ${
+                                alert.triageSource === 'gemini_lite'
+                                  ? 'text-emerald-400'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              {alert.triageSource === 'gemini_lite'
+                                ? 'Live Gemini Lite'
+                                : 'Deterministic Rules'}
+                            </div>
+                          )}
                           {alert.caseId && (
                             <div className="font-mono text-[11px] text-sky-400">{alert.caseId}</div>
                           )}
@@ -705,9 +718,22 @@ export function AlertQueueView() {
 
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div>
-                    <div className="text-slate-400">Triage Disposition</div>
-                    <div className="mt-0.5 font-medium text-slate-200">
-                      {DISPOSITION_LABELS[selectedAlert.triageDisposition]}
+                    <div className="text-slate-400">Triage Disposition &amp; Engine</div>
+                    <div className="mt-0.5 font-medium text-slate-200 flex flex-wrap items-center gap-2">
+                      <span>{DISPOSITION_LABELS[selectedAlert.triageDisposition]}</span>
+                      {selectedAlert.triageSource && (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                            selectedAlert.triageSource === 'gemini_lite'
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                              : 'border-slate-700 bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {selectedAlert.triageSource === 'gemini_lite'
+                            ? 'Live Gemini Lite'
+                            : 'Deterministic Rules'}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div>

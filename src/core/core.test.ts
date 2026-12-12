@@ -147,6 +147,16 @@ test('stateStore serializes, validates imports, and computes dashboard metrics',
   if (parsed.ok) {
     assert.equal(parsed.state.selectedModel, 'gemini-4-hydrogen');
     assert.equal(parsed.state.securityMode, 'hardened');
+    assert.deepEqual(parsed.state.ragBenchmarkRuns, []);
+  }
+
+  // Backward compatibility: older exported JSON without ragBenchmarkRuns
+  const legacyObj = JSON.parse(json) as Record<string, unknown>;
+  delete legacyObj.ragBenchmarkRuns;
+  const parsedLegacy = parseWorkspaceStateJson(JSON.stringify(legacyObj));
+  assert.equal(parsedLegacy.ok, true);
+  if (parsedLegacy.ok) {
+    assert.deepEqual(parsedLegacy.state.ragBenchmarkRuns, []);
   }
 
   const badJson = parseWorkspaceStateJson('{broken');

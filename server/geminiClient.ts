@@ -112,6 +112,50 @@ export function formatCompactGeminiError(err: unknown): string {
   return raw.slice(0, 160);
 }
 
+export function classifyGeminiErrorMessage(err: unknown): {
+  kind: 'missing_key' | 'auth_invalid' | 'daily_quota' | 'rate_limit' | 'timeout' | 'other';
+  userMessage: string;
+} {
+  const raw = err instanceof Error ? err.message : String(err);
+  const compact = formatCompactGeminiError(err);
+
+  if (raw.includes('GEMINI_API_KEY is not configured')) {
+    return {
+      kind: 'missing_key',
+      userMessage:
+        'GEMINI_API_KEY is not configured. Add a Gemini API key in Settings > Secrets to enable live embeddings and grounded synthesis.',
+    };
+  }
+  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
+    return {
+      kind: 'auth_invalid',
+      userMessage: `Gemini API key rejected (${compact}). Verify your key in Settings > Secrets.`,
+    };
+  }
+  if (isDailyQuotaError(err)) {
+    return {
+      kind: 'daily_quota',
+      userMessage: `Gemini daily API quota reached (${compact}). Switch to a paid key in Settings > Secrets or retry after quota reset.`,
+    };
+  }
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
+    return {
+      kind: 'rate_limit',
+      userMessage: `Gemini API rate limit exceeded (${compact}). Wait a few seconds and retry.`,
+    };
+  }
+  if (raw.includes('timed out') || raw.includes('504')) {
+    return {
+      kind: 'timeout',
+      userMessage: `Gemini API request timed out (${compact}). Try reducing batch size or retrying.`,
+    };
+  }
+  return {
+    kind: 'other',
+    userMessage: `Gemini API request failed (${compact}).`,
+  };
+}
+
 function isRetryableError(err: unknown): boolean {
   if (isDailyQuotaError(err)) return false;
   const msg = err instanceof Error ? err.message : String(err);
@@ -273,6 +317,7 @@ export async function embedTexts(
   texts: string[],
   model = DEFAULT_EMBEDDING_MODEL,
   timeoutMs = 20000,
+  maxRetries = 3,
 ): Promise<{ embeddings: number[][]; model: string; durationMs: number }> {
   if (texts.length === 0) {
     return { embeddings: [], model, durationMs: 0 };
@@ -281,24 +326,28 @@ export async function embedTexts(
   const ai = getGeminiClient();
   const startedAt = Date.now();
 
-  return withRetry(async () => {
-    const formattedContents = texts.map((text) => ({
-      parts: [{ text }],
-    }));
-    const result = await withTimeout(
-      ai.models.embedContent({
-        model,
-        contents: formattedContents,
-      }),
-      timeoutMs,
-      `Gemini embedContent (${model})`,
-    );
+  return withRetry(
+    async () => {
+      const formattedContents = texts.map((text) => ({
+        parts: [{ text }],
+      }));
+      const result = await withTimeout(
+        ai.models.embedContent({
+          model,
+          contents: formattedContents,
+        }),
+        timeoutMs,
+        `Gemini embedContent (${model})`,
+      );
 
-    const vectors = (result.embeddings ?? []).map((item) => item.values ?? []);
-    return {
-      embeddings: vectors,
-      model,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-  }, 2);
+      const vectors = (result.embeddings ?? []).map((item) => item.values ?? []);
+      return {
+        embeddings: vectors,
+        model,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      };
+    },
+    maxRetries,
+    1000,
+  );
 }

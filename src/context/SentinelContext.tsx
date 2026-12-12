@@ -7,7 +7,11 @@ import type {
   KnowledgeDocument,
   LLMAnalysisResult,
   ModuleRoute,
+  RagBenchmarkRun,
+  RagChatMessage,
   SecurityCase,
+  SecurityTestMode,
+  SecurityTestRun,
   SentinelWorkspaceState,
 } from '../types/sentinel';
 import {
@@ -35,6 +39,27 @@ export interface ServerHealthStatus {
   }>;
 }
 
+export interface GeminiConnectionProbeResult {
+  ok: boolean;
+  geminiConfigured: boolean;
+  checkedAt: string;
+  generation: {
+    ok: boolean;
+    model: string;
+    latencyMs: number;
+    summary?: string;
+    error?: string;
+  };
+  embedding: {
+    ok: boolean;
+    model: string;
+    latencyMs: number;
+    dimensions?: number;
+    error?: string;
+  };
+  error?: string;
+}
+
 interface SentinelContextValue {
   activeRoute: ModuleRoute;
   setActiveRoute: (route: ModuleRoute) => void;
@@ -44,6 +69,11 @@ interface SentinelContextValue {
   serverHealth: ServerHealthStatus | null;
   healthError: string | null;
   refreshHealth: () => Promise<void>;
+  geminiProbeResult: GeminiConnectionProbeResult | null;
+  isTestingGemini: boolean;
+  testGeminiConnection: () => Promise<GeminiConnectionProbeResult>;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
   localTools: ToolMetadataSummary[];
   pendingAnalyzerInput: { title: string; rawContent: string; alertId?: string } | null;
   openInAnalyzer: (payload: { title: string; rawContent: string; alertId?: string }) => void;
@@ -74,13 +104,21 @@ interface SentinelContextValue {
   ) => void;
   selectedTraceId: string | null;
   setSelectedTraceId: (traceId: string | null) => void;
-  evaluationInitialTab: 'benchmarks' | 'traces' | 'research_notes';
-  setEvaluationInitialTab: (tab: 'benchmarks' | 'traces' | 'research_notes') => void;
+  evaluationInitialTab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes';
+  setEvaluationInitialTab: (tab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes') => void;
   openTraceInEvaluator: (traceId: string) => void;
+  openRagQualityInEvaluator: () => void;
+  addTrace: (trace: ExecutionTrace) => void;
   addEvaluationResults: (evalRuns: EvalRunResult[], traces: ExecutionTrace[]) => void;
+  saveRagBenchmarkRun: (run: RagBenchmarkRun) => void;
+  ragChatMessages: RagChatMessage[];
+  appendRagChatMessages: (messages: RagChatMessage[]) => void;
+  clearRagChatMessages: () => void;
   upsertKnowledgeDocs: (docs: KnowledgeDocument[], replaceAll?: boolean) => void;
   removeKnowledgeDoc: (docId: string) => void;
   clearKnowledgeDocs: () => void;
+  setSecurityMode: (mode: SecurityTestMode) => void;
+  addSecurityTestRun: (run: SecurityTestRun, trace?: ExecutionTrace) => void;
   notify: (type: 'success' | 'error', message: string) => void;
   exportWorkspaceJson: () => void;
   importWorkspaceJson: (rawJson: string) => { ok: boolean; error?: string };
@@ -98,6 +136,10 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   );
   const [serverHealth, setServerHealth] = useState<ServerHealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [geminiProbeResult, setGeminiProbeResult] =
+    useState<GeminiConnectionProbeResult | null>(null);
+  const [isTestingGemini, setIsTestingGemini] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [pendingAnalyzerInput, setPendingAnalyzerInput] = useState<{
     title: string;
     rawContent: string;
@@ -106,8 +148,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [evaluationInitialTab, setEvaluationInitialTab] = useState<
-    'benchmarks' | 'traces' | 'research_notes'
+    'benchmarks' | 'rag_quality' | 'traces' | 'research_notes'
   >('benchmarks');
+  const [ragChatMessages, setRagChatMessages] = useState<RagChatMessage[]>([]);
   const [notification, setNotification] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -139,6 +182,63 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void refreshHealth();
   }, [refreshHealth]);
+
+  const testGeminiConnection = useCallback(async (): Promise<GeminiConnectionProbeResult> => {
+    setIsTestingGemini(true);
+    try {
+      const res = await fetch('/api/gemini/health-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: workspace.selectedModel }),
+      });
+      const json = (await res.json()) as Partial<GeminiConnectionProbeResult>;
+      const normalized: GeminiConnectionProbeResult = {
+        ok: Boolean(res.ok && json.ok),
+        geminiConfigured: Boolean(json.geminiConfigured),
+        checkedAt: json.checkedAt ?? new Date().toISOString(),
+        generation: json.generation ?? {
+          ok: Boolean(res.ok && json.ok),
+          model: workspace.selectedModel,
+          latencyMs: 0,
+          error: json.error,
+        },
+        embedding: json.embedding ?? {
+          ok: Boolean(res.ok && json.ok),
+          model: 'gemini-embedding-2',
+          latencyMs: 0,
+          error: json.error,
+        },
+        error: json.error,
+      };
+      setGeminiProbeResult(normalized);
+      await refreshHealth();
+      return normalized;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to probe Gemini connection.';
+      const failed: GeminiConnectionProbeResult = {
+        ok: false,
+        geminiConfigured: Boolean(serverHealth?.geminiConfigured),
+        checkedAt: new Date().toISOString(),
+        generation: {
+          ok: false,
+          model: workspace.selectedModel,
+          latencyMs: 0,
+          error: message,
+        },
+        embedding: {
+          ok: false,
+          model: 'gemini-embedding-2',
+          latencyMs: 0,
+          error: message,
+        },
+        error: message,
+      };
+      setGeminiProbeResult(failed);
+      return failed;
+    } finally {
+      setIsTestingGemini(false);
+    }
+  }, [workspace.selectedModel, refreshHealth, serverHealth?.geminiConfigured]);
 
   const openInAnalyzer = useCallback(
     (payload: { title: string; rawContent: string; alertId?: string }) => {
@@ -316,6 +416,8 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
                 report: payload.report,
                 deterministicAnalysis: payload.deterministicAnalysis,
                 traceId: payload.trace.id,
+                executionOrigin: payload.report.executionOrigin,
+                fallbackCount: payload.report.fallbackCount,
               }
             : c,
         ),
@@ -356,6 +458,18 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     setActiveRoute('evaluation');
   }, []);
 
+  const openRagQualityInEvaluator = useCallback(() => {
+    setEvaluationInitialTab('rag_quality');
+    setActiveRoute('evaluation');
+  }, []);
+
+  const addTrace = useCallback((trace: ExecutionTrace) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      traces: [trace, ...prev.traces.filter((t) => t.id !== trace.id)],
+    }));
+  }, []);
+
   const addEvaluationResults = useCallback(
     (evalRuns: EvalRunResult[], traces: ExecutionTrace[]) => {
       setWorkspace((prev) => {
@@ -373,6 +487,21 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     },
     [],
   );
+
+  const saveRagBenchmarkRun = useCallback((run: RagBenchmarkRun) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      ragBenchmarkRuns: [run, ...prev.ragBenchmarkRuns.filter((r) => r.id !== run.id)],
+    }));
+  }, []);
+
+  const appendRagChatMessages = useCallback((messages: RagChatMessage[]) => {
+    setRagChatMessages((prev) => [...prev, ...messages]);
+  }, []);
+
+  const clearRagChatMessages = useCallback(() => {
+    setRagChatMessages([]);
+  }, []);
 
   const upsertKnowledgeDocs = useCallback(
     (docs: KnowledgeDocument[], replaceAll = false) => {
@@ -405,6 +534,23 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     setWorkspace((prev) => ({
       ...prev,
       knowledgeDocs: [],
+    }));
+  }, []);
+
+  const setSecurityMode = useCallback((mode: SecurityTestMode) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      securityMode: mode,
+    }));
+  }, []);
+
+  const addSecurityTestRun = useCallback((run: SecurityTestRun, trace?: ExecutionTrace) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      securityTestRuns: [run, ...prev.securityTestRuns.filter((r) => r.id !== run.id)],
+      traces: trace
+        ? [trace, ...prev.traces.filter((t) => t.id !== trace.id)]
+        : prev.traces,
     }));
   }, []);
 
@@ -445,6 +591,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   const resetWorkspace = useCallback(() => {
     setWorkspace(createInitialWorkspaceState());
+    setRagChatMessages([]);
     setNotification({
       type: 'success',
       message: 'In-memory workspace reset to clean initial state.',
@@ -462,6 +609,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     serverHealth,
     healthError,
     refreshHealth,
+    geminiProbeResult,
+    isTestingGemini,
+    testGeminiConnection,
+    settingsOpen,
+    setSettingsOpen,
     localTools,
     pendingAnalyzerInput,
     openInAnalyzer,
@@ -478,10 +630,18 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     evaluationInitialTab,
     setEvaluationInitialTab,
     openTraceInEvaluator,
+    openRagQualityInEvaluator,
+    addTrace,
     addEvaluationResults,
+    saveRagBenchmarkRun,
+    ragChatMessages,
+    appendRagChatMessages,
+    clearRagChatMessages,
     upsertKnowledgeDocs,
     removeKnowledgeDoc,
     clearKnowledgeDocs,
+    setSecurityMode,
+    addSecurityTestRun,
     notify,
     exportWorkspaceJson,
     importWorkspaceJson,

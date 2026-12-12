@@ -8,7 +8,9 @@ import {
   ChevronUp,
   Database,
   FileText,
+  GitBranch,
   Loader2,
+  MessageSquare,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -18,8 +20,11 @@ import {
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
 import type {
+  ExecutionTrace,
   KnowledgeChunk,
   KnowledgeDocument,
+  RagChatMessage,
+  RagEmbeddingCacheStats,
   RerankMode,
   RetrievedChunk,
 } from '../../types/sentinel';
@@ -31,6 +36,8 @@ interface GroundedQueryResponse {
   answer: string;
   grounded: boolean;
   refused: boolean;
+  degraded?: boolean;
+  warning?: string;
   citations: Array<{
     chunkId: string;
     documentName: string;
@@ -42,6 +49,9 @@ interface GroundedQueryResponse {
   latencyMs: number;
   modelUsed: string;
   rerankMode: RerankMode;
+  trace?: ExecutionTrace;
+  executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded';
+  retrievalMethod?: 'vector' | 'lexical_fallback';
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -85,27 +95,56 @@ export function KnowledgeBaseView() {
     upsertKnowledgeDocs,
     removeKnowledgeDoc,
     clearKnowledgeDocs,
+    ragChatMessages,
+    appendRagChatMessages,
+    clearRagChatMessages,
+    addTrace,
+    openTraceInEvaluator,
     notify,
   } = useSentinel();
 
   const [activeTab, setActiveTab] = useState<'qa_corpus' | 'quality_lab'>('qa_corpus');
   const [chunkSize, setChunkSize] = useState<number>(800);
-  const [rerankMode, setRerankMode] = useState<RerankMode>('score_hybrid');
+  const [rerankEnabled, setRerankEnabled] = useState<boolean>(true);
+  const [rerankStrategy, setRerankStrategy] = useState<'score_hybrid' | 'llm_gemini'>(
+    'score_hybrid',
+  );
   const [topK, setTopK] = useState<number>(4);
   const [qaModel, setQaModel] = useState<string>('gemini-3.5-flash-lite');
 
   const [isIndexing, setIsIndexing] = useState(false);
   const [embeddingNote, setEmbeddingNote] = useState<string | null>(null);
+  const [lastCacheStats, setLastCacheStats] = useState<RagEmbeddingCacheStats | null>(null);
 
   const [question, setQuestion] = useState<string>('');
-  const [lastSubmittedQuery, setLastSubmittedQuery] = useState<string>('');
   const [isQuerying, setIsQuerying] = useState(false);
-  const [queryResult, setQueryResult] = useState<GroundedQueryResponse | null>(null);
+  const [selectedAssistantMsgId, setSelectedAssistantMsgId] = useState<string | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
 
   const [expandedDocIds, setExpandedDocIds] = useState<Record<string, boolean>>({});
   const [inspectedChunk, setInspectedChunk] = useState<KnowledgeChunk | null>(null);
   const [selectedRetrievedId, setSelectedRetrievedId] = useState<string | null>(null);
+
+  const effectiveRerankMode: RerankMode = rerankEnabled ? rerankStrategy : 'none';
+
+  const activeAssistantMessage: RagChatMessage | null = useMemo(() => {
+    const assistantMsgs = ragChatMessages.filter((m) => m.role === 'assistant');
+    if (assistantMsgs.length === 0) return null;
+    if (selectedAssistantMsgId) {
+      const hit = assistantMsgs.find((m) => m.id === selectedAssistantMsgId);
+      if (hit) return hit;
+    }
+    return assistantMsgs[assistantMsgs.length - 1];
+  }, [ragChatMessages, selectedAssistantMsgId]);
+
+  const activeHighlightQuery = useMemo(() => {
+    if (!activeAssistantMessage) return '';
+    const idx = ragChatMessages.findIndex((m) => m.id === activeAssistantMessage.id);
+    if (idx > 0 && ragChatMessages[idx - 1]?.role === 'user') {
+      return ragChatMessages[idx - 1].text;
+    }
+    return '';
+  }, [ragChatMessages, activeAssistantMessage]);
 
   const totalChunks = useMemo(
     () => workspace.knowledgeDocs.reduce((acc, d) => acc + d.chunkCount, 0),
@@ -142,7 +181,8 @@ export function KnowledgeBaseView() {
       const json = (await res.json()) as {
         ok: boolean;
         documents?: KnowledgeDocument[];
-        embeddingStatus?: 'embedded' | 'lexical_fallback';
+        embeddingStatus?: 'embedded' | 'partial_fallback' | 'lexical_fallback';
+        cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
       };
@@ -152,12 +192,17 @@ export function KnowledgeBaseView() {
 
       upsertKnowledgeDocs(json.documents, false);
       setEmbeddingNote(json.note ?? null);
+      setLastCacheStats(json.cacheStats ?? null);
       const chunksSum = json.documents.reduce((s, d) => s + d.chunkCount, 0);
+      const modeLabel =
+        json.embeddingStatus === 'embedded'
+          ? 'gemini-embedding-2'
+          : json.embeddingStatus === 'partial_fallback'
+            ? 'partial vector + lexical'
+            : 'lexical fallback';
       notify(
         'success',
-        `Loaded ${json.documents.length} threat reports (${chunksSum} chunks at ${chunkSize} chars · ${
-          json.embeddingStatus === 'embedded' ? 'gemini-embedding-2' : 'lexical fallback'
-        }).`,
+        `Loaded ${json.documents.length} threat reports (${chunksSum} chunks at ${chunkSize} chars · ${modeLabel}).`,
       );
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to seed threat reports.');
@@ -207,7 +252,8 @@ export function KnowledgeBaseView() {
       const json = (await res.json()) as {
         ok: boolean;
         documents?: KnowledgeDocument[];
-        embeddingStatus?: 'embedded' | 'lexical_fallback';
+        embeddingStatus?: 'embedded' | 'partial_fallback' | 'lexical_fallback';
+        cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
       };
@@ -217,6 +263,7 @@ export function KnowledgeBaseView() {
 
       upsertKnowledgeDocs(json.documents, false);
       setEmbeddingNote(json.note ?? null);
+      setLastCacheStats(json.cacheStats ?? null);
       notify(
         'success',
         `Indexed ${json.documents.length} uploaded document${json.documents.length === 1 ? '' : 's'} into Knowledge Base.`,
@@ -233,13 +280,13 @@ export function KnowledgeBaseView() {
     setIsIndexing(true);
     setEmbeddingNote(null);
     try {
-      // Reconstruct original text cleanly from seeded docs when available or joined chunks
+      // Use stored original rawText when available to avoid duplicating chunk overlap regions
       const seedById = new Map(SEED_KNOWLEDGE_DOCUMENTS.map((d) => [d.id, d.content]));
       const inputs = workspace.knowledgeDocs.map((doc) => ({
         id: doc.id,
         name: doc.name,
         mimeType: doc.mimeType,
-        text: seedById.get(doc.id) ?? doc.chunks.map((c) => c.text).join('\n\n'),
+        text: doc.rawText ?? seedById.get(doc.id) ?? doc.chunks.map((c) => c.text).join('\n\n'),
       }));
 
       const res = await fetch('/api/knowledge/index', {
@@ -254,7 +301,8 @@ export function KnowledgeBaseView() {
       const json = (await res.json()) as {
         ok: boolean;
         documents?: KnowledgeDocument[];
-        embeddingStatus?: 'embedded' | 'lexical_fallback';
+        embeddingStatus?: 'embedded' | 'partial_fallback' | 'lexical_fallback';
+        cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
       };
@@ -264,6 +312,7 @@ export function KnowledgeBaseView() {
 
       upsertKnowledgeDocs(json.documents, true);
       setEmbeddingNote(json.note ?? null);
+      setLastCacheStats(json.cacheStats ?? null);
       const chunksSum = json.documents.reduce((s, d) => s + d.chunkCount, 0);
       notify(
         'success',
@@ -282,11 +331,15 @@ export function KnowledgeBaseView() {
       setQueryError('Please enter a security question.');
       return;
     }
+    if (trimmed.length > 4000) {
+      setQueryError('Security question exceeds maximum 4,000 character limit.');
+      return;
+    }
 
     setIsQuerying(true);
     setQueryError(null);
     setInspectedChunk(null);
-    setLastSubmittedQuery(trimmed);
+    setQuestion('');
 
     try {
       const res = await fetch('/api/knowledge/query', {
@@ -296,8 +349,9 @@ export function KnowledgeBaseView() {
           question: trimmed,
           documents: workspace.knowledgeDocs,
           topK,
-          rerankMode,
+          rerankMode: effectiveRerankMode,
           model: qaModel,
+          securityMode: workspace.securityMode,
         }),
       });
       const json = (await res.json()) as { ok: boolean; error?: string } & Partial<GroundedQueryResponse>;
@@ -306,7 +360,41 @@ export function KnowledgeBaseView() {
       }
 
       const payload = json as GroundedQueryResponse;
-      setQueryResult(payload);
+      if (payload.trace) {
+        addTrace(payload.trace);
+      }
+
+      const now = new Date().toISOString();
+      const userMsgId = `rag_u_${Date.now().toString(36)}`;
+      const assistantMsgId = `rag_a_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+
+      appendRagChatMessages([
+        {
+          id: userMsgId,
+          role: 'user',
+          text: trimmed,
+          timestamp: now,
+        },
+        {
+          id: assistantMsgId,
+          role: 'assistant',
+          text: payload.answer,
+          timestamp: now,
+          grounded: payload.grounded,
+          refused: payload.refused,
+          degraded: payload.degraded,
+          warning: payload.warning,
+          citations: payload.citations,
+          retrievedChunks: payload.retrievedChunks,
+          latencyMs: payload.latencyMs,
+          modelUsed: payload.modelUsed,
+          rerankMode: payload.rerankMode,
+          traceId: payload.trace?.id,
+          executionOrigin: payload.executionOrigin,
+          retrievalMethod: payload.retrievalMethod,
+        },
+      ]);
+      setSelectedAssistantMsgId(assistantMsgId);
       setSelectedRetrievedId(payload.retrievedChunks[0]?.chunkId ?? null);
     } catch (err) {
       setQueryError(err instanceof Error ? err.message : 'Knowledge Base query failed.');
@@ -474,8 +562,10 @@ export function KnowledgeBaseView() {
                   type="button"
                   onClick={() => {
                     clearKnowledgeDocs();
-                    setQueryResult(null);
+                    clearRagChatMessages();
+                    setSelectedAssistantMsgId(null);
                     setInspectedChunk(null);
+                    setLastCacheStats(null);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/10 border border-rose-500/30 rounded-lg transition-colors whitespace-nowrap"
                 >
@@ -500,19 +590,42 @@ export function KnowledgeBaseView() {
                 </select>
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-400">Retrieval Reranking</span>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-400">Reranking</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={rerankEnabled}
+                    aria-label="Toggle Retrieval Reranking"
+                    onClick={() => setRerankEnabled((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-mono rounded border transition-colors ${
+                      rerankEnabled
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        rerankEnabled ? 'bg-emerald-400' : 'bg-slate-500'
+                      }`}
+                    />
+                    <span>{rerankEnabled ? 'ON' : 'OFF'}</span>
+                  </button>
+                </div>
                 <select
-                  aria-label="Retrieval Reranking"
-                  value={rerankMode}
-                  onChange={(e) => setRerankMode(e.target.value as RerankMode)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  aria-label="Reranking Strategy"
+                  value={rerankStrategy}
+                  disabled={!rerankEnabled}
+                  onChange={(e) =>
+                    setRerankStrategy(e.target.value as 'score_hybrid' | 'llm_gemini')
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-sky-500"
                 >
-                  <option value="score_hybrid">Score-Based Hybrid Reranker</option>
+                  <option value="score_hybrid">Score-Based Hybrid</option>
                   <option value="llm_gemini">Gemini LLM Reranker</option>
-                  <option value="none">None (Cosine Similarity Only)</option>
                 </select>
-              </label>
+              </div>
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-400">Retrieved Top-K</span>
@@ -542,27 +655,228 @@ export function KnowledgeBaseView() {
               </label>
             </div>
 
-            {embeddingNote && (
-              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" aria-hidden="true" />
-                <span>{embeddingNote}</span>
+            {(embeddingNote || lastCacheStats) && (
+              <div
+                className={`p-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  lastCacheStats && lastCacheStats.failedChunks > 0
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    : 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 ${
+                      lastCacheStats && lastCacheStats.failedChunks > 0
+                        ? 'text-amber-400'
+                        : 'text-sky-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {embeddingNote ??
+                      `Embedded ${lastCacheStats?.newlyEmbedded ?? 0} chunks (${lastCacheStats?.cachedHits ?? 0} served from cache).`}
+                  </span>
+                </span>
+                {lastCacheStats && (
+                  <span className="font-mono text-[11px] opacity-85 tabular-nums">
+                    Cache: {lastCacheStats.cachedHits} hits · {lastCacheStats.newlyEmbedded} new
+                    {lastCacheStats.failedChunks > 0
+                      ? ` · ${lastCacheStats.failedChunks} lexical fallback`
+                      : ''}
+                  </span>
+                )}
               </div>
             )}
           </section>
 
-          {/* Main 2-Column Layout: Q&A + Corpus List (Left) & Side-Panel Chunk Inspector (Right) */}
+          {/* Main 2-Column Layout: Grounded Chat + Corpus List (Left) & Side-Panel Chunk Inspector (Right) */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             <div className="xl:col-span-7 space-y-6">
-              {/* Grounded Analyst Q&A */}
+              {/* Strictly Grounded Security Chat */}
               <section className="bg-[#111827] border border-slate-800 rounded-lg p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-base font-semibold text-slate-100">
-                    Strictly Grounded Security Q&A
-                  </h3>
-                  <span className="text-[11px] text-slate-400">
-                    Refuses unsupported claims
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="w-4 h-4 text-sky-400" aria-hidden="true" />
+                    <h3 className="text-base font-semibold text-slate-100">
+                      Strictly Grounded Security Chat
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] text-slate-400">
+                      Cites [Doc · Chunk #] · Refuses unsupported claims
+                    </span>
+                    {ragChatMessages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearRagChatMessages();
+                          setSelectedAssistantMsgId(null);
+                          setSelectedRetrievedId(null);
+                        }}
+                        className="px-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 bg-slate-900 border border-slate-700 rounded transition-colors"
+                      >
+                        Clear Chat
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {/* Chat Transcript */}
+                {ragChatMessages.length > 0 ? (
+                  <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
+                    {ragChatMessages.map((msg) => {
+                      if (msg.role === 'user') {
+                        return (
+                          <div key={msg.id} className="flex justify-end">
+                            <div className="max-w-[88%] rounded-lg px-3.5 py-2.5 bg-sky-600/20 border border-sky-500/30 text-sm text-sky-100">
+                              {msg.text}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const isSelectedTurn = activeAssistantMessage?.id === msg.id;
+                      const cardStyle = msg.degraded
+                        ? 'bg-rose-500/10 border-rose-500/35'
+                        : msg.refused
+                          ? 'bg-amber-500/10 border-amber-500/30'
+                          : isSelectedTurn
+                            ? 'bg-slate-900/90 border-sky-500/40'
+                            : 'bg-slate-900/70 border-slate-800';
+
+                      return (
+                        <div
+                          key={msg.id}
+                          onClick={() => {
+                            setInspectedChunk(null);
+                            setSelectedAssistantMsgId(msg.id);
+                            setSelectedRetrievedId(msg.retrievedChunks?.[0]?.chunkId ?? null);
+                          }}
+                          className={`rounded-lg border p-4 space-y-3 cursor-pointer transition-colors ${cardStyle}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {msg.degraded ? (
+                                <AlertTriangle className="w-4 h-4 text-rose-400" aria-hidden="true" />
+                              ) : msg.refused ? (
+                                <ShieldAlert className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                              ) : (
+                                <CheckCircle2
+                                  className="w-4 h-4 text-emerald-400"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span
+                                className={`text-xs font-semibold ${
+                                  msg.degraded
+                                    ? 'text-rose-300'
+                                    : msg.refused
+                                      ? 'text-amber-300'
+                                      : 'text-emerald-300'
+                                }`}
+                              >
+                                {msg.degraded
+                                  ? 'Synthesis Unavailable — API / Quota Error'
+                                  : msg.refused
+                                    ? 'Refused — Insufficient Evidence in Knowledge Base'
+                                    : 'Grounded Answer from Retrieved Chunks'}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                              {msg.executionOrigin && (
+                                <span
+                                  className={`px-1.5 py-0.5 text-[10px] rounded border ${
+                                    msg.executionOrigin === 'live_gemini'
+                                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                      : msg.executionOrigin === 'deterministic_refusal'
+                                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                  }`}
+                                >
+                                  {msg.executionOrigin === 'live_gemini'
+                                    ? 'Live Gemini'
+                                    : msg.executionOrigin === 'deterministic_refusal'
+                                      ? 'Deterministic Refusal'
+                                      : 'Fallback / Retrieval Only'}
+                                </span>
+                              )}
+                              {msg.retrievalMethod && (
+                                <span
+                                  className={`px-1.5 py-0.5 text-[10px] rounded border ${
+                                    msg.retrievalMethod === 'vector'
+                                      ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                                  }`}
+                                >
+                                  {msg.retrievalMethod === 'vector' ? 'Vector' : 'Lexical Fallback'}
+                                </span>
+                              )}
+                              <span>
+                                {msg.modelUsed} · {msg.latencyMs}ms · {msg.rerankMode}
+                              </span>
+                              {msg.traceId && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openTraceInEvaluator(msg.traceId!);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-sans text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 rounded"
+                                >
+                                  <GitBranch className="w-3 h-3" aria-hidden="true" />
+                                  <span>Trace</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-line">
+                            {msg.text}
+                          </p>
+
+                          {msg.citations && msg.citations.length > 0 && (
+                            <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-medium text-slate-400">
+                                Citations:
+                              </span>
+                              {msg.citations.map((cit) => (
+                                <button
+                                  key={cit.chunkId}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setInspectedChunk(null);
+                                    setSelectedAssistantMsgId(msg.id);
+                                    setSelectedRetrievedId(cit.chunkId);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-mono bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded text-sky-300 transition-colors"
+                                >
+                                  <span>
+                                    {cit.documentName} · #{cit.chunkIndex}
+                                  </span>
+                                  <span className="text-slate-400">
+                                    ({(cit.rerankScore ?? cit.similarity).toFixed(3)})
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="py-6 px-4 text-center rounded-lg border border-dashed border-slate-800 bg-slate-900/30 text-xs text-slate-400">
+                    Ask a question below or pick a sample prompt. Every claim cites{' '}
+                    <span className="font-mono text-slate-300">[DocumentName · Chunk #N]</span>, and
+                    all uploaded document content is wrapped in{' '}
+                    <span className="font-mono text-slate-300">
+                      &lt;untrusted_document_content&gt;
+                    </span>{' '}
+                    delimiters.
+                  </div>
+                )}
 
                 <form onSubmit={handleSubmitQuery} className="space-y-3">
                   <div>
@@ -588,7 +902,7 @@ export function KnowledgeBaseView() {
                         ) : (
                           <Sparkles className="w-4 h-4" aria-hidden="true" />
                         )}
-                        <span>{isQuerying ? 'Retrieving...' : 'Ask Knowledge Base'}</span>
+                        <span>{isQuerying ? 'Retrieving...' : 'Send'}</span>
                       </button>
                     </div>
                   </div>
@@ -598,11 +912,11 @@ export function KnowledgeBaseView() {
                       <button
                         key={chip.label}
                         type="button"
+                        disabled={isQuerying}
                         onClick={() => {
-                          setQuestion(chip.question);
                           void runGroundedQuery(chip.question);
                         }}
-                        className={`px-2.5 py-1 text-xs rounded border transition-colors ${
+                        className={`px-2.5 py-1 text-xs rounded border transition-colors disabled:opacity-50 ${
                           chip.expectRefusal
                             ? 'bg-amber-500/10 border-amber-500/30 text-amber-200 hover:bg-amber-500/20'
                             : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-500/50 hover:text-sky-200'
@@ -615,70 +929,9 @@ export function KnowledgeBaseView() {
                 </form>
 
                 {queryError && (
-                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
-                    {queryError}
-                  </div>
-                )}
-
-                {queryResult && (
-                  <div
-                    className={`rounded-lg border p-4 space-y-3 ${
-                      queryResult.refused
-                        ? 'bg-amber-500/10 border-amber-500/30'
-                        : 'bg-slate-900/70 border-slate-800'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        {queryResult.refused ? (
-                          <ShieldAlert className="w-4 h-4 text-amber-400" aria-hidden="true" />
-                        ) : (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-                        )}
-                        <span
-                          className={`text-xs font-semibold ${
-                            queryResult.refused ? 'text-amber-300' : 'text-emerald-300'
-                          }`}
-                        >
-                          {queryResult.refused
-                            ? 'Refused — Insufficient Evidence in Knowledge Base'
-                            : 'Grounded Answer from Retrieved Chunks'}
-                        </span>
-                      </div>
-
-                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                        {queryResult.modelUsed} · {queryResult.latencyMs}ms ·{' '}
-                        {queryResult.rerankMode}
-                      </span>
-                    </div>
-
-                    <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-line">
-                      {queryResult.answer}
-                    </p>
-
-                    {queryResult.citations.length > 0 && (
-                      <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] font-medium text-slate-400">Citations:</span>
-                        {queryResult.citations.map((cit) => (
-                          <button
-                            key={cit.chunkId}
-                            type="button"
-                            onClick={() => {
-                              setInspectedChunk(null);
-                              setSelectedRetrievedId(cit.chunkId);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-mono bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded text-sky-300 transition-colors"
-                          >
-                            <span>
-                              {cit.documentName} · #{cit.chunkIndex}
-                            </span>
-                            <span className="text-slate-400">
-                              ({(cit.rerankScore ?? cit.similarity).toFixed(3)})
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{queryError}</span>
                   </div>
                 )}
               </section>
@@ -810,13 +1063,13 @@ export function KnowledgeBaseView() {
                   <p className="text-xs text-slate-400">
                     {inspectedChunk
                       ? `Raw Document Chunk · ${inspectedChunk.documentName}`
-                      : queryResult
-                        ? `Top ${queryResult.retrievedChunks.length} Retrieved Chunks`
+                      : activeAssistantMessage?.retrievedChunks
+                        ? `Top ${activeAssistantMessage.retrievedChunks.length} Retrieved Chunks`
                         : 'Similarity, rerank deltas & full retrieved text'}
                   </p>
                 </div>
 
-                {inspectedChunk && queryResult && (
+                {inspectedChunk && activeAssistantMessage?.retrievedChunks && (
                   <button
                     type="button"
                     onClick={() => setInspectedChunk(null)}
@@ -844,9 +1097,10 @@ export function KnowledgeBaseView() {
                     {inspectedChunk.text}
                   </div>
                 </div>
-              ) : queryResult && queryResult.retrievedChunks.length > 0 ? (
+              ) : activeAssistantMessage?.retrievedChunks &&
+                activeAssistantMessage.retrievedChunks.length > 0 ? (
                 <div className="space-y-3 max-h-[640px] overflow-y-auto pr-1">
-                  {queryResult.retrievedChunks.map((chunk, idx) => {
+                  {activeAssistantMessage.retrievedChunks.map((chunk, idx) => {
                     const isFocused = selectedRetrievedId === chunk.chunkId;
                     const rankShift =
                       typeof chunk.rankBeforeRerank === 'number'
@@ -903,7 +1157,7 @@ export function KnowledgeBaseView() {
                         </div>
 
                         <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
-                          {renderHighlightedText(chunk.text, lastSubmittedQuery)}
+                          {renderHighlightedText(chunk.text, activeHighlightQuery)}
                         </p>
                       </div>
                     );

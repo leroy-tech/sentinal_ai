@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  BookOpen,
   CheckCircle2,
   Download,
   FileText,
@@ -34,6 +35,7 @@ import {
 } from './evalMetrics';
 import { TraceWaterfallPanel } from './TraceWaterfallPanel';
 import { ResearchNotesPanel } from './ResearchNotesPanel';
+import { RagQualityBenchmarkPanel } from '../knowledge/RagQualityBenchmarkPanel';
 
 const ARCH_COLORS: Record<EvalArchitecture, { bar: string; text: string; short: string }> = {
   plain_llm: { bar: 'bg-amber-500', text: 'text-amber-300', short: 'Plain LLM' },
@@ -52,9 +54,9 @@ export function EvaluationObservabilityView() {
     setActiveRoute,
   } = useSentinel();
 
-  const [activeTab, setActiveTab] = useState<'benchmarks' | 'traces' | 'research_notes'>(
-    evaluationInitialTab,
-  );
+  const [activeTab, setActiveTab] = useState<
+    'benchmarks' | 'rag_quality' | 'traces' | 'research_notes'
+  >(evaluationInitialTab);
 
   // Reproducible experiment settings
   const [sampleSize, setSampleSize] = useState<number>(6);
@@ -84,7 +86,7 @@ export function EvaluationObservabilityView() {
     }
   }, [workspace.evalRuns, selectedRunId]);
 
-  const switchTab = (tab: 'benchmarks' | 'traces' | 'research_notes') => {
+  const switchTab = (tab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes') => {
     setActiveTab(tab);
     setEvaluationInitialTab(tab);
   };
@@ -434,6 +436,18 @@ export function EvaluationObservabilityView() {
             </button>
             <button
               type="button"
+              onClick={() => switchTab('rag_quality')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                activeTab === 'rag_quality'
+                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                  : 'bg-[#0B1120] border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>RAG Retrieval Quality ({workspace.ragBenchmarkRuns.length})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => switchTab('traces')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
                 activeTab === 'traces'
@@ -517,6 +531,8 @@ export function EvaluationObservabilityView() {
       </section>
 
       {/* Active Sub-View */}
+      {activeTab === 'rag_quality' && <RagQualityBenchmarkPanel embeddedInEvaluation />}
+
       {activeTab === 'traces' && (
         <TraceWaterfallPanel
           traces={workspace.traces}
@@ -629,8 +645,23 @@ export function EvaluationObservabilityView() {
                             }`}
                           >
                             <td className="px-3 py-2.5 font-sans">
-                              <div className="font-medium text-slate-100">
-                                {ARCHITECTURE_LABELS[run.config.architecture]}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-slate-100">
+                                  {ARCHITECTURE_LABELS[run.config.architecture]}
+                                </span>
+                                {run.executionOrigin && (
+                                  <span
+                                    className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                                      run.executionOrigin === 'live_gemini'
+                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                        : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                    }`}
+                                  >
+                                    {run.executionOrigin === 'live_gemini'
+                                      ? 'Live Gemini'
+                                      : `Mixed Fallback (${run.fallbackCount ?? 0})`}
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400">
                                 {run.config.model} · {run.alertCount} alerts · {run.config.repeatCount}x
@@ -661,7 +692,7 @@ export function EvaluationObservabilityView() {
                               ${m.totalCostUsd.toFixed(4)}
                             </td>
                             <td className="px-3 py-2.5 text-right text-amber-300">
-                              {judgeAvg}/5
+                              {m.judgeScores ? `${judgeAvg}/5` : 'Unavailable'}
                             </td>
                             <td className="px-3 py-2.5 text-right">
                               <button
@@ -934,7 +965,7 @@ export function EvaluationObservabilityView() {
                             </div>
                           ))}
                           <p className="text-[11px] text-slate-400 pt-1">
-                            Graded via structured Gemini judge against ground-truth indicators.
+                            Graded blindly via structured Gemini judge on alert evidence support, completeness, and clarity.
                           </p>
                         </div>
                       ) : (
@@ -1055,6 +1086,99 @@ export function EvaluationObservabilityView() {
               )}
             </div>
           )}
+
+          {/* RAG Retrieval Quality Comparison Table (Chunk Size x Reranking) */}
+          <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  RAG Retrieval Quality Comparison (400 / 800 / 1200 chars × Reranking)
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Hit Rate@K and Mean Reciprocal Rank (MRR) across chunk sizes with and without
+                  reranking.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => switchTab('rag_quality')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {workspace.ragBenchmarkRuns.length > 0
+                    ? 'Open Full RAG Matrix & Drilldown'
+                    : 'Run RAG Retrieval Benchmark'}
+                </span>
+              </button>
+            </div>
+
+            {workspace.ragBenchmarkRuns.length > 0 ? (
+              <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="px-3 py-2.5 font-medium">Chunk Size</th>
+                      <th className="px-3 py-2.5 font-medium">Reranking</th>
+                      <th className="px-3 py-2.5 font-medium text-right">Chunks</th>
+                      <th className="px-3 py-2.5 font-medium text-right">Hit@1</th>
+                      <th className="px-3 py-2.5 font-medium text-right">Hit@3</th>
+                      <th className="px-3 py-2.5 font-medium text-right">Hit@5</th>
+                      <th className="px-3 py-2.5 font-medium text-right">MRR</th>
+                      <th className="px-3 py-2.5 font-medium text-right">Avg Latency</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
+                    {workspace.ragBenchmarkRuns[0].results.map((row) => (
+                      <tr key={row.id} className="hover:bg-slate-900/60">
+                        <td className="px-3 py-2 text-slate-200 whitespace-nowrap">
+                          {row.chunkSize} chars
+                        </td>
+                        <td className="px-3 py-2 font-sans whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded border text-[11px] font-medium ${
+                              row.reranked
+                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                : 'bg-slate-800 border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            {row.rerankMode === 'none'
+                              ? 'Off (Cosine)'
+                              : row.rerankMode === 'llm_gemini'
+                                ? 'On (Gemini LLM)'
+                                : 'On (Score Hybrid)'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-400">{row.totalChunks}</td>
+                        <td className="px-3 py-2 text-right text-slate-200">
+                          {Math.round(row.hitRateAt1 * 100)}%
+                        </td>
+                        <td className="px-3 py-2 text-right text-emerald-300 font-semibold">
+                          {Math.round(row.hitRateAt3 * 100)}%
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-200">
+                          {Math.round(row.hitRateAt5 * 100)}%
+                        </td>
+                        <td className="px-3 py-2 text-right text-sky-300 font-semibold">
+                          {row.mrr.toFixed(3)}
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-400">
+                          {row.avgLatencyMs.toFixed(1)}ms
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-4 rounded-lg border border-dashed border-slate-800 bg-[#0B1120]/40 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  No RAG retrieval benchmark recorded yet. Run the 400 / 800 / 1200-char chunk size
+                  and reranking comparison to populate Hit@K and MRR metrics here.
+                </span>
+              </div>
+            )}
+          </section>
         </>
       )}
     </div>

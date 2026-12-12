@@ -11,6 +11,7 @@ export function createInitialWorkspaceState(): SentinelWorkspaceState {
     cases: [],
     traces: [],
     knowledgeDocs: [],
+    ragBenchmarkRuns: [],
     evalRuns: [],
     securityTestRuns: [],
     securityMode: 'hardened',
@@ -76,20 +77,27 @@ export function computeDashboardMetrics(state: SentinelWorkspaceState): Dashboar
   const latestEval = state.evalRuns[0];
   const avgAccuracy = latestEval ? latestEval.metrics.accuracy : null;
 
+  const agentTraces = state.traces.filter(
+    (t) =>
+      t.label.startsWith('Multi-Agent') ||
+      t.label.startsWith('Plain LLM') ||
+      t.label.startsWith('Single Agent'),
+  );
+
   const avgLatencyMs =
-    state.traces.length > 0
+    agentTraces.length > 0
       ? Math.round(
-          state.traces.reduce((acc, t) => acc + t.totalDurationMs, 0) / state.traces.length,
+          agentTraces.reduce((acc, t) => acc + t.totalDurationMs, 0) / agentTraces.length,
         )
       : latestEval
         ? Math.round(latestEval.metrics.avgLatencyMs)
         : null;
 
   const avgCostUsd =
-    state.traces.length > 0
+    agentTraces.length > 0
       ? Number(
           (
-            state.traces.reduce((acc, t) => acc + t.estimatedCostUsd, 0) / state.traces.length
+            agentTraces.reduce((acc, t) => acc + t.estimatedCostUsd, 0) / agentTraces.length
           ).toFixed(5),
         )
       : latestEval && latestEval.alertCount > 0
@@ -184,6 +192,9 @@ export function parseWorkspaceStateJson(rawJson: string): {
       cases: obj.cases as SentinelWorkspaceState['cases'],
       traces: obj.traces as SentinelWorkspaceState['traces'],
       knowledgeDocs: obj.knowledgeDocs as SentinelWorkspaceState['knowledgeDocs'],
+      ragBenchmarkRuns: Array.isArray(obj.ragBenchmarkRuns)
+        ? (obj.ragBenchmarkRuns as SentinelWorkspaceState['ragBenchmarkRuns'])
+        : [],
       evalRuns: obj.evalRuns as SentinelWorkspaceState['evalRuns'],
       securityTestRuns: obj.securityTestRuns as SentinelWorkspaceState['securityTestRuns'],
       securityMode,

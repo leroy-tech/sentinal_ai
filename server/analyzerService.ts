@@ -143,6 +143,7 @@ ${params.rawContent.slice(0, 12000)}
     llm: {
       ...structured.data,
       modelUsed: structured.model,
+      executionOrigin: 'live_gemini',
     },
     usage: structured.usage,
     durationMs: structured.durationMs,

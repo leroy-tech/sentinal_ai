@@ -663,10 +663,10 @@ async function scoreOutputsWithJudge(params: {
     explanation: string;
   }>;
   temperature: number;
-}): Promise<{ evidenceSupport: number; completeness: number; clarity: number }> {
+}): Promise<{ evidenceSupport: number; completeness: number; clarity: number } | undefined> {
   const sample = params.outcomes.slice(0, 4);
   if (sample.length === 0) {
-    return { evidenceSupport: 0, completeness: 0, clarity: 0 };
+    return undefined;
   }
 
   const results = await Promise.all(
@@ -680,7 +680,7 @@ async function scoreOutputsWithJudge(params: {
           model: 'gemini-3.5-flash-lite',
           systemInstruction:
             'You are an impartial cybersecurity evaluation judge. Grade the AI SOC output from 1 to 5 (integer or half-point) on evidenceSupport (cites real alert signals without inventing facts), completeness (covers detection + reasoning + remediation context), and clarity (concise analyst-ready communication).',
-          prompt: `Alert (${item.alert.groundTruth} · ${item.alert.category}):
+          prompt: `Alert:
 ${item.alert.rawContent.slice(0, 800)}
 
 AI Verdict: ${item.verdict}
@@ -713,7 +713,7 @@ ${item.explanation.slice(0, 1000)}`,
 
   const valid = results.filter((r): r is NonNullable<typeof r> => r !== null);
   if (valid.length === 0) {
-    return { evidenceSupport: 3.5, completeness: 3.5, clarity: 3.5 };
+    return undefined;
   }
 
   const avg = (fn: (r: (typeof valid)[number]) => number) =>
@@ -989,6 +989,12 @@ export async function runEvaluationSuite(
       };
     });
 
+    const fallbackCount = configTraces.reduce(
+      (sum, t) =>
+        sum + (t.failureEvents ?? []).filter((f) => f.recoveredByFallback).length,
+      0,
+    );
+
     const evalRun: EvalRunResult = {
       id: `eval_${architecture}_${Date.now()}`,
       config,
@@ -1021,6 +1027,8 @@ export async function runEvaluationSuite(
       falseNegatives,
       traceIds: configTraces.map((t) => t.id),
       outcomes,
+      executionOrigin: fallbackCount > 0 ? 'mixed_fallback' : 'live_gemini',
+      fallbackCount,
     };
 
     allEvalRuns.push(evalRun);

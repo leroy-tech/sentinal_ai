@@ -401,17 +401,17 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   for (const run of latestByArch) {
     const m = run.metrics;
     const totalTokens = m.totalInputTokens + m.totalOutputTokens;
-    const judgeAvg = m.judgeScores
-      ? (
+    const judgeAvgText = m.judgeScores
+      ? `${(
           (m.judgeScores.evidenceSupport +
             m.judgeScores.completeness +
             m.judgeScores.clarity) /
           3
-        ).toFixed(2)
-      : '—';
+        ).toFixed(2)} / 5`
+      : 'Unavailable';
 
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${(m.accuracy * 100).toFixed(1)}% | ${(m.precision * 100).toFixed(1)}% | ${(m.recall * 100).toFixed(1)}% | ${(m.f1 * 100).toFixed(1)}% | ${(m.consistencyRate * 100).toFixed(1)}% | ${m.avgLatencyMs}ms / ${m.p95LatencyMs}ms | ${totalTokens.toLocaleString()} | $${m.totalCostUsd.toFixed(4)} | ${judgeAvg} / 5 |`,
+      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${(m.accuracy * 100).toFixed(1)}% | ${(m.precision * 100).toFixed(1)}% | ${(m.recall * 100).toFixed(1)}% | ${(m.f1 * 100).toFixed(1)}% | ${(m.consistencyRate * 100).toFixed(1)}% | ${m.avgLatencyMs}ms / ${m.p95LatencyMs}ms | ${totalTokens.toLocaleString()} | $${m.totalCostUsd.toFixed(4)} | ${judgeAvgText} |`,
     );
   }
   lines.push('');

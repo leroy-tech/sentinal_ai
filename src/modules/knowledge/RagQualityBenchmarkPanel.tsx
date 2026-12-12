@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   BarChart3,
   CheckCircle2,
   ChevronDown,
@@ -10,8 +11,11 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { useSentinel } from '../../context/SentinelContext';
 import type {
+  RagBenchmarkRun,
   RagConfigBenchmarkResult,
+  RagEmbeddingCacheStats,
   RerankMode,
 } from '../../types/sentinel';
 import { buildRagBenchmarkCsv } from './ragEngine';
@@ -19,20 +23,30 @@ import { RAG_BENCHMARK_QUESTIONS, SEED_KNOWLEDGE_DOCUMENTS } from './seedKnowled
 
 interface RagQualityBenchmarkPanelProps {
   onBenchmarkComplete?: (note?: string) => void;
+  embeddedInEvaluation?: boolean;
 }
 
-export function RagQualityBenchmarkPanel({ onBenchmarkComplete }: RagQualityBenchmarkPanelProps) {
+export function RagQualityBenchmarkPanel({
+  onBenchmarkComplete,
+  embeddedInEvaluation = false,
+}: RagQualityBenchmarkPanelProps) {
+  const { workspace, saveRagBenchmarkRun, openRagQualityInEvaluator } = useSentinel();
+
+  const latestRun: RagBenchmarkRun | null = workspace.ragBenchmarkRuns[0] ?? null;
+
   const [rerankerToCompare, setRerankerToCompare] = useState<'score_hybrid' | 'llm_gemini'>(
-    'score_hybrid',
+    latestRun?.rerankerTested ?? 'score_hybrid',
   );
-  const [model, setModel] = useState<string>('gemini-3.5-flash-lite');
+  const [model, setModel] = useState<string>(latestRun?.model ?? 'gemini-3.5-flash-lite');
   const [isRunning, setIsRunning] = useState(false);
-  const [results, setResults] = useState<RagConfigBenchmarkResult[]>([]);
   const [selectedConfigId, setSelectedConfigId] = useState<string>('');
-  const [embeddingActive, setEmbeddingActive] = useState<boolean | null>(null);
-  const [benchmarkNote, setBenchmarkNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showQuestions, setShowQuestions] = useState(false);
+
+  const results = latestRun?.results ?? [];
+  const embeddingActive = latestRun ? latestRun.embeddingActive : null;
+  const benchmarkNote = latestRun?.note ?? null;
+  const cacheStats = latestRun?.cacheStats ?? null;
 
   const bestMrr = useMemo(() => {
     if (results.length === 0) return 0;
@@ -56,7 +70,6 @@ export function RagQualityBenchmarkPanel({ onBenchmarkComplete }: RagQualityBenc
   const handleRunMatrix = async () => {
     setIsRunning(true);
     setErrorMsg(null);
-    setBenchmarkNote(null);
 
     try {
       const res = await fetch('/api/knowledge/benchmark', {
@@ -73,6 +86,7 @@ export function RagQualityBenchmarkPanel({ onBenchmarkComplete }: RagQualityBenc
         ok: boolean;
         results?: RagConfigBenchmarkResult[];
         embeddingActive?: boolean;
+        cacheStats?: RagEmbeddingCacheStats;
         note?: string;
         error?: string;
       };
@@ -80,9 +94,18 @@ export function RagQualityBenchmarkPanel({ onBenchmarkComplete }: RagQualityBenc
         throw new Error(json.error || `Benchmark failed (${res.status})`);
       }
 
-      setResults(json.results);
-      setEmbeddingActive(Boolean(json.embeddingActive));
-      setBenchmarkNote(json.note ?? null);
+      const runRecord: RagBenchmarkRun = {
+        id: `rag_run_${Date.now().toString(36)}`,
+        createdAt: new Date().toISOString(),
+        rerankerTested: rerankerToCompare,
+        model,
+        embeddingActive: Boolean(json.embeddingActive),
+        note: json.note,
+        cacheStats: json.cacheStats,
+        results: json.results,
+      };
+      saveRagBenchmarkRun(runRecord);
+
       if (json.results.length > 0) {
         const top = [...json.results].sort((a, b) => b.mrr - a.mrr)[0];
         setSelectedConfigId(top.id);
@@ -131,7 +154,17 @@ export function RagQualityBenchmarkPanel({ onBenchmarkComplete }: RagQualityBenc
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {!embeddedInEvaluation && results.length > 0 && (
+              <button
+                type="button"
+                onClick={openRagQualityInEvaluator}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <span>View in Evaluation</span>
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportCsv}
@@ -223,6 +256,24 @@ export function RagQualityBenchmarkPanel({ onBenchmarkComplete }: RagQualityBenc
                   {embeddingActive ? 'gemini-embedding-2 Active' : 'Lexical Fallback Active'}
                 </strong>
               </span>
+              {latestRun?.rerankerTested === 'llm_gemini' && (
+                <span
+                  className={`px-1.5 py-0.5 font-mono text-[10px] rounded border ${
+                    benchmarkNote?.includes('fell back')
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  }`}
+                >
+                  {benchmarkNote?.includes('fell back')
+                    ? 'Reranker Fallback (Hybrid)'
+                    : 'Live Gemini Reranker'}
+                </span>
+              )}
+              {cacheStats && (
+                <span className="font-mono text-[11px] text-slate-400">
+                  · Cache: {cacheStats.cachedHits} hits / {cacheStats.newlyEmbedded} new
+                </span>
+              )}
             </span>
             {benchmarkNote && <span className="text-slate-400">{benchmarkNote}</span>}
           </div>

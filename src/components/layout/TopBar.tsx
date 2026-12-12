@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Download, Menu, RotateCcw, Upload } from 'lucide-react';
+import { Download, Menu, RotateCcw, Settings, Upload } from 'lucide-react';
 import type { ModuleRoute } from '../../types/sentinel';
 import { useSentinel } from '../../context/SentinelContext';
 
@@ -11,12 +11,20 @@ const ROUTE_TITLES: Record<ModuleRoute, string> = {
   knowledge: 'Security Knowledge Base',
   evaluation: 'Evaluation & Observability',
   'security-lab': 'AI Security Testing Lab',
+  'system-check': 'System Check & Readiness',
   'how-it-works': 'How SentinelAI Works',
 };
 
 export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
-  const { activeRoute, exportWorkspaceJson, importWorkspaceJson, resetWorkspace } =
-    useSentinel();
+  const {
+    activeRoute,
+    serverHealth,
+    geminiProbeResult,
+    setSettingsOpen,
+    exportWorkspaceJson,
+    importWorkspaceJson,
+    resetWorkspace,
+  } = useSentinel();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleImportClick = () => {
@@ -31,8 +39,33 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
     e.target.value = '';
   };
 
+  const isConfigured = Boolean(serverHealth?.geminiConfigured);
+  const isVerifiedLive = Boolean(isConfigured && geminiProbeResult?.ok);
+  const probeFailed = Boolean(geminiProbeResult && !geminiProbeResult.ok);
+
+  const modeBadge = isVerifiedLive
+    ? {
+        dot: 'bg-emerald-400',
+        cls: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300',
+        shortLabel: 'Live Gemini',
+        fullLabel: 'Live Gemini Mode',
+      }
+    : isConfigured && !probeFailed
+      ? {
+          dot: 'bg-sky-400',
+          cls: 'bg-sky-500/10 border-sky-500/30 text-sky-300',
+          shortLabel: 'Live Gemini',
+          fullLabel: 'Live Gemini (Unprobed)',
+        }
+      : {
+          dot: 'bg-amber-400',
+          cls: 'bg-amber-500/10 border-amber-500/30 text-amber-300',
+          shortLabel: 'Fallback',
+          fullLabel: 'Deterministic / Fallback',
+        };
+
   return (
-    <header className="h-16 bg-[#0F172A] border-b border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+    <header className="h-16 bg-[#0F172A] border-b border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
@@ -54,6 +87,28 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          title="Runtime mode status — open Settings & Gemini connection probe"
+          className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 hover:brightness-110 ${modeBadge.cls}`}
+        >
+          <span className={`w-2 h-2 rounded-full shrink-0 ${modeBadge.dot}`} aria-hidden="true" />
+          <span className="sm:hidden">{modeBadge.shortLabel}</span>
+          <span className="hidden sm:inline">{modeBadge.fullLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label="Open Settings"
+          title="Platform Settings & Test Gemini connection"
+          className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+        >
+          <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="hidden md:inline">Settings</span>
+        </button>
+
         <input
           ref={fileInputRef}
           type="file"
@@ -70,7 +125,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">Import JSON</span>
+          <span className="hidden lg:inline">Import JSON</span>
         </button>
         <button
           type="button"
@@ -80,7 +135,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">Export JSON</span>
+          <span className="hidden lg:inline">Export JSON</span>
         </button>
         <button
           type="button"

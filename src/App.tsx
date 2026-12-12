@@ -1,19 +1,18 @@
 import { useState } from 'react';
-import {
-  HelpCircle,
-  ShieldAlert,
-  X,
-} from 'lucide-react';
+import { X } from 'lucide-react';
 import { SentinelProvider, useSentinel } from './context/SentinelContext';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
+import { SettingsModal } from './components/layout/SettingsModal';
 import { DashboardOverview } from './components/dashboard/DashboardOverview';
-import { ModuleShell } from './components/common/ModuleShell';
+import { HowItWorksView } from './components/architecture/HowItWorksView';
 import { AlertQueueView } from './modules/alerts/AlertQueueView';
 import { PhishingAnalyzerView } from './modules/analyzer/PhishingAnalyzerView';
 import { MultiAgentInvestigatorView } from './modules/investigator/MultiAgentInvestigatorView';
 import { EvaluationObservabilityView } from './modules/evaluation/EvaluationObservabilityView';
 import { KnowledgeBaseView } from './modules/knowledge/KnowledgeBaseView';
+import { SecurityLabView } from './modules/security/SecurityLabView';
+import { SystemCheckView } from './modules/systemcheck/SystemCheckView';
 
 function ActiveModuleView() {
   const { activeRoute } = useSentinel();
@@ -32,39 +31,11 @@ function ActiveModuleView() {
     case 'evaluation':
       return <EvaluationObservabilityView />;
     case 'security-lab':
-      return (
-        <ModuleShell
-          moduleNumber="Module 4"
-          title="AI Security Testing Lab"
-          subtitle="Test the Multi-Agent Investigator and RAG assistant against 25+ OWASP LLM Top 10 payloads across Vulnerable and Hardened modes, scored by Gemini-as-judge."
-          icon={ShieldAlert}
-          inputs="OWASP LLM01/02/06/08 test suites and custom security payloads"
-          outputs="Before/after pass rates, STRIDE threat model, findings register, and security assessment export"
-          capabilities={[
-            'Direct & indirect prompt injection, sensitive data disclosure, excessive agency, and unsafe output tests',
-            'Vulnerable vs Hardened mode toggle enforcing delimiting, allowlists, validation, and output encoding',
-            'Interactive data-flow trust boundary diagram and findings register',
-          ]}
-          nextStepLabel="Scheduled for Step 7 of the build plan."
-        />
-      );
+      return <SecurityLabView />;
+    case 'system-check':
+      return <SystemCheckView />;
     case 'how-it-works':
-      return (
-        <ModuleShell
-          moduleNumber="Architecture"
-          title="How SentinelAI Works"
-          subtitle="End-to-end architecture overview showing how Alerts become Cases across the five interconnected SentinelAI modules and the companion /python implementation."
-          icon={HelpCircle}
-          inputs="Raw alerts, threat reports, OWASP test payloads, and analyst feedback"
-          outputs="Auditable security cases, traces, benchmarks, and security posture reports"
-          capabilities={[
-            'Shared Case pipeline: Alert Queue -> Triage -> Multi-Agent Investigation -> Analyst Decision',
-            'Read-only Tool Registry connecting Analyzer, Case DB, Simulated Intel, and RAG Knowledge Base',
-            'Mirrored Python SDK package in /python with CLI, RAG, evaluation, and security test runner',
-          ]}
-          nextStepLabel="Scheduled for Step 9 (Final Polish) after all modules and /python are complete."
-        />
-      );
+      return <HowItWorksView />;
   }
 }
 
@@ -104,6 +75,8 @@ function SentinelShell() {
           <ActiveModuleView />
         </main>
       </div>
+
+      <SettingsModal />
     </div>
   );
 }

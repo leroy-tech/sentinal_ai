@@ -26,6 +26,7 @@ export function PhishingAnalyzerView() {
   const {
     workspace,
     setWorkspace,
+    serverHealth,
     localTools,
     pendingAnalyzerInput,
     clearPendingAnalyzerInput,
@@ -102,6 +103,10 @@ export function PhishingAnalyzerView() {
       setDeterministic(null);
       return;
     }
+    if (rawContent.trim().length > 100_000) {
+      setErrorMsg('Input exceeds maximum 100,000 character limit for alert analysis.');
+      return;
+    }
     setErrorMsg(null);
     setSavedCaseId(null);
     setDeterministic(scoreRisk(rawContent));
@@ -111,6 +116,10 @@ export function PhishingAnalyzerView() {
     if (!rawContent.trim()) {
       setErrorMsg('Please paste raw email headers/body or upload a .eml/.txt file first.');
       setDeterministic(null);
+      return;
+    }
+    if (rawContent.trim().length > 100_000) {
+      setErrorMsg('Input exceeds maximum 100,000 character limit for alert analysis.');
       return;
     }
 
@@ -335,8 +344,13 @@ export function PhishingAnalyzerView() {
               <div className="bg-[#111827] border border-slate-800 rounded-lg p-6 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                   <div>
-                    <div className="text-xs font-medium text-emerald-400">
-                      Real Deterministic Static Check · Zero Network Fetches
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-emerald-400">
+                        Deterministic Static Engine · Zero Network Fetches
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                        Deterministic
+                      </span>
                     </div>
                     <div className="flex items-center gap-3 mt-1.5">
                       <span
@@ -493,8 +507,25 @@ export function PhishingAnalyzerView() {
               <div className="bg-[#111827] border border-slate-800 rounded-lg p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-800">
                   <div>
-                    <div className="text-xs font-medium text-sky-400">
-                      Gemini Structured Assessment
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-sky-400">
+                        Gemini Structured Assessment
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                          llmResult
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                            : serverHealth?.geminiConfigured
+                              ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                        }`}
+                      >
+                        {llmResult
+                          ? 'Live Gemini'
+                          : serverHealth?.geminiConfigured
+                            ? 'Live Gemini Ready'
+                            : 'Requires Live Key'}
+                      </span>
                     </div>
                     <h3 className="text-sm font-semibold text-slate-100 mt-0.5">
                       Verdict, MITRE ATT&CK Mapping & Analyst Explanation

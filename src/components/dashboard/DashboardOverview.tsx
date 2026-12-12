@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -25,42 +24,11 @@ export function DashboardOverview() {
     setSelectedCaseId,
     serverHealth,
     healthError,
+    geminiProbeResult,
+    isTestingGemini,
+    testGeminiConnection,
     localTools,
   } = useSentinel();
-
-  const [geminiProbe, setGeminiProbe] = useState<{
-    loading: boolean;
-    result?: string;
-    error?: string;
-  }>({ loading: false });
-
-  const runGeminiProbe = async () => {
-    setGeminiProbe({ loading: true });
-    try {
-      const res = await fetch('/api/gemini/health-check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: workspace.selectedModel }),
-      });
-      const json = (await res.json()) as {
-        ok: boolean;
-        data?: { status: string; summary: string };
-        error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        throw new Error(json.error || `Request failed (${res.status})`);
-      }
-      setGeminiProbe({
-        loading: false,
-        result: json.data?.summary || 'Structured Gemini inference verified.',
-      });
-    } catch (err) {
-      setGeminiProbe({
-        loading: false,
-        error: err instanceof Error ? err.message : 'Verification failed.',
-      });
-    }
-  };
 
   const maxSeverityCount = Math.max(
     1,
@@ -298,29 +266,33 @@ export function DashboardOverview() {
           </div>
           <button
             type="button"
-            onClick={runGeminiProbe}
-            disabled={geminiProbe.loading}
+            onClick={() => void testGeminiConnection()}
+            disabled={isTestingGemini}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start"
           >
             <Activity className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-            <span>{geminiProbe.loading ? 'Verifying Gemini...' : 'Verify Gemini Connection'}</span>
+            <span>{isTestingGemini ? 'Verifying Gemini...' : 'Verify Gemini Connection'}</span>
           </button>
         </div>
 
-        {(geminiProbe.result || geminiProbe.error || healthError) && (
+        {(geminiProbeResult || healthError) && (
           <div
             className={`mt-4 p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
-              geminiProbe.error || healthError
+              geminiProbeResult?.error || healthError
                 ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                 : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
             }`}
           >
-            {geminiProbe.error || healthError ? (
+            {geminiProbeResult?.error || healthError ? (
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             ) : (
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             )}
-            <span>{geminiProbe.error || healthError || geminiProbe.result}</span>
+            <span>
+              {healthError ||
+                geminiProbeResult?.error ||
+                `Verified ${geminiProbeResult?.generation.model} (${geminiProbeResult?.generation.latencyMs}ms) & ${geminiProbeResult?.embedding.model} (${geminiProbeResult?.embedding.dimensions}d, ${geminiProbeResult?.embedding.latencyMs}ms).`}
+            </span>
           </div>
         )}
 

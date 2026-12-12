@@ -218,3 +218,52 @@ test('generateResearchNotesMarkdown and buildEvalRunsCsv emit reproducible table
   assert.ok(csv.includes('run_id,name,architecture'));
   assert.ok(csv.includes('multi_agent'));
 });
+
+test('generateResearchNotesMarkdown emits Unavailable when judgeScores is omitted', () => {
+  const runWithoutJudge: EvalRunResult = {
+    id: 'r_no_judge',
+    config: {
+      id: 'cfg_no_judge',
+      name: 'plain_llm',
+      architecture: 'plain_llm',
+      model: 'gemini-3.5-flash-lite',
+      concurrency: 1,
+      repeatCount: 1,
+      inputCostPerMillion: 0.15,
+      outputCostPerMillion: 0.6,
+    },
+    startedAt: '2026-12-01T00:00:00Z',
+    finishedAt: '2026-12-01T00:00:05Z',
+    alertCount: 2,
+    metrics: {
+      accuracy: 0.5,
+      precision: 0.5,
+      recall: 0.5,
+      f1: 0.5,
+      confusionMatrix: { tp: 1, fp: 1, tn: 0, fn: 0 },
+      consistencyRate: 1,
+      p50LatencyMs: 300,
+      p95LatencyMs: 400,
+      avgLatencyMs: 300,
+      totalInputTokens: 200,
+      totalOutputTokens: 100,
+      totalCostUsd: 0.0001,
+      throughputPerMin: 10,
+      failuresByMode: {
+        wrong_tool: 0,
+        looping_agent: 0,
+        timeout: 0,
+        malformed_output: 0,
+        contradictory_agents: 0,
+        hallucinated_evidence: 0,
+      },
+      judgeScores: undefined,
+    },
+    falsePositives: [],
+    falseNegatives: [],
+  };
+
+  const md = generateResearchNotesMarkdown({ evalRuns: [runWithoutJudge], traces: [] });
+  assert.ok(md.includes('| Unavailable |'));
+});
+

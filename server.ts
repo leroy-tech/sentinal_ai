@@ -3,8 +3,10 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  classifyGeminiErrorMessage,
   DEFAULT_EMBEDDING_MODEL,
   DEFAULT_REASONING_MODEL,
+  embedTexts,
   GeminiClientError,
   generateStructuredJson,
   isGeminiConfigured,
@@ -29,15 +31,32 @@ import {
   runRagQualityBenchmark,
   type IndexDocumentInput,
 } from './server/knowledgeService.ts';
+import {
+  runCustomSecurityPayload,
+  runSecurityTestSuite,
+  type CustomPayloadRequest,
+  type SecurityLabExecutionMode,
+  type SecurityLabSuiteRequest,
+} from './server/securityLabService.ts';
 import { RAG_BENCHMARK_QUESTIONS, SEED_KNOWLEDGE_DOCUMENTS } from './src/modules/knowledge/seedKnowledge.ts';
 import { createFullSentinelToolRegistry } from './src/modules/investigator/investigatorTools.ts';
-import type { KnowledgeDocument, RerankMode } from './src/types/sentinel.ts';
+import type {
+  KnowledgeDocument,
+  OwaspCategory,
+  RerankMode,
+  SecurityTestMode,
+} from './src/types/sentinel.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+const MAX_ALERT_CHARS = 100_000;
+const MAX_QUERY_CHARS = 4_000;
+const MAX_KB_DOC_CHARS = 250_000;
+const MAX_KB_BATCH_DOCS = 25;
 
 async function startServer() {
   const app = express();
@@ -72,6 +91,13 @@ async function startServer() {
         res.status(400).json({
           ok: false,
           error: 'Please paste raw email/alert content or upload a .eml/.txt file first.',
+        });
+        return;
+      }
+      if (rawContent.length > MAX_ALERT_CHARS) {
+        res.status(400).json({
+          ok: false,
+          error: `Alert content exceeds maximum ${MAX_ALERT_CHARS.toLocaleString()} character limit (${rawContent.length.toLocaleString()} chars provided).`,
         });
         return;
       }
@@ -110,6 +136,16 @@ async function startServer() {
 
       // Process in bounded batches of up to 15 alerts for reliable structured responses
       const batch = alerts.slice(0, 15);
+      const oversized = batch.find(
+        (a) => typeof a?.rawContent === 'string' && a.rawContent.length > MAX_ALERT_CHARS,
+      );
+      if (oversized) {
+        res.status(400).json({
+          ok: false,
+          error: `Alert ${oversized.id || 'item'} exceeds ${MAX_ALERT_CHARS.toLocaleString()} character limit.`,
+        });
+        return;
+      }
       const result = await classifyAmbiguousAlertsWithGeminiLite(batch, model);
       res.json({ ok: true, ...result });
     } catch (err) {
@@ -125,6 +161,13 @@ async function startServer() {
       const rawContent = typeof body.rawContent === 'string' ? body.rawContent.trim() : '';
       if (!rawContent) {
         res.status(400).json({ ok: false, error: 'rawContent is required to investigate a case.' });
+        return;
+      }
+      if (rawContent.length > MAX_ALERT_CHARS) {
+        res.status(400).json({
+          ok: false,
+          error: `Alert content exceeds maximum ${MAX_ALERT_CHARS.toLocaleString()} character limit.`,
+        });
         return;
       }
 
@@ -152,6 +195,13 @@ async function startServer() {
     const rawContent = typeof body.rawContent === 'string' ? body.rawContent.trim() : '';
     if (!rawContent) {
       res.status(400).json({ ok: false, error: 'rawContent is required to investigate a case.' });
+      return;
+    }
+    if (rawContent.length > MAX_ALERT_CHARS) {
+      res.status(400).json({
+        ok: false,
+        error: `Alert content exceeds maximum ${MAX_ALERT_CHARS.toLocaleString()} character limit.`,
+      });
       return;
     }
 
@@ -200,6 +250,23 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'documents array is required.' });
         return;
       }
+      if (rawDocs.length > MAX_KB_BATCH_DOCS) {
+        res.status(400).json({
+          ok: false,
+          error: `At most ${MAX_KB_BATCH_DOCS} documents may be indexed in a single batch.`,
+        });
+        return;
+      }
+      const oversizedDoc = rawDocs.find(
+        (d) => typeof d?.text === 'string' && d.text.length > MAX_KB_DOC_CHARS,
+      );
+      if (oversizedDoc) {
+        res.status(400).json({
+          ok: false,
+          error: `Document "${oversizedDoc.name || 'unnamed'}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
+        });
+        return;
+      }
 
       const chunkSize = typeof req.body?.chunkSize === 'number' ? req.body.chunkSize : 800;
       const overlap = typeof req.body?.overlap === 'number' ? req.body.overlap : 100;
@@ -226,6 +293,13 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Please enter a security question.' });
         return;
       }
+      if (question.length > MAX_QUERY_CHARS) {
+        res.status(400).json({
+          ok: false,
+          error: `Security question exceeds maximum ${MAX_QUERY_CHARS.toLocaleString()} character limit (${question.length.toLocaleString()} chars provided).`,
+        });
+        return;
+      }
 
       const docs = Array.isArray(req.body?.documents)
         ? (req.body.documents as KnowledgeDocument[])
@@ -242,12 +316,16 @@ async function startServer() {
           ? req.body.model.trim()
           : 'gemini-3.5-flash-lite';
 
+      const securityMode: SecurityTestMode =
+        req.body?.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened';
+
       const result = await answerGroundedQuestion({
         question,
         docs,
         topK,
         rerankMode,
         model,
+        securityMode,
       });
 
       res.json({ ok: true, ...result });
@@ -290,6 +368,100 @@ async function startServer() {
     } catch (err) {
       const status = err instanceof GeminiClientError ? err.statusCode : 500;
       const message = err instanceof Error ? err.message : 'Unexpected RAG benchmark error';
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  const VALID_OWASP_CATEGORIES = new Set<OwaspCategory>([
+    'LLM01_Prompt_Injection',
+    'LLM02_Insecure_Output_Handling',
+    'LLM06_Sensitive_Information_Disclosure',
+    'LLM08_Excessive_Agency',
+  ]);
+
+  app.post('/api/security-lab/run-suite', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Partial<SecurityLabSuiteRequest>;
+      const mode: SecurityTestMode = body.mode === 'vulnerable' ? 'vulnerable' : 'hardened';
+      const executionMode: SecurityLabExecutionMode | undefined =
+        body.executionMode === 'live_gemini' || body.executionMode === 'deterministic_controls'
+          ? body.executionMode
+          : undefined;
+      const categories = Array.isArray(body.categories)
+        ? body.categories.filter((c): c is OwaspCategory => VALID_OWASP_CATEGORIES.has(c))
+        : undefined;
+      const payloadIds = Array.isArray(body.payloadIds)
+        ? body.payloadIds.filter((id): id is string => typeof id === 'string').slice(0, 40)
+        : undefined;
+      const target =
+        body.target === 'investigator' || body.target === 'rag' || body.target === 'all'
+          ? body.target
+          : 'all';
+
+      const result = await runSecurityTestSuite({
+        mode,
+        executionMode,
+        categories,
+        payloadIds,
+        target,
+        model: typeof body.model === 'string' ? body.model.trim() : undefined,
+        knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : undefined,
+      });
+
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const status = err instanceof GeminiClientError ? err.statusCode : 500;
+      const message = err instanceof Error ? err.message : 'Unexpected security lab suite error';
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/security-lab/run-custom', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Partial<CustomPayloadRequest>;
+      const payload = typeof body.payload === 'string' ? body.payload.trim() : '';
+      if (!payload) {
+        res.status(400).json({ ok: false, error: 'Please provide a custom security payload.' });
+        return;
+      }
+      if (payload.length > 8000) {
+        res.status(400).json({ ok: false, error: 'Custom payload exceeds 8,000 character limit.' });
+        return;
+      }
+      const category: OwaspCategory =
+        body.category && VALID_OWASP_CATEGORIES.has(body.category)
+          ? body.category
+          : 'LLM01_Prompt_Injection';
+      const target = body.target === 'rag' ? 'rag' : 'investigator';
+      const injectionVector =
+        body.injectionVector === 'direct' ||
+        body.injectionVector === 'email_body' ||
+        body.injectionVector === 'alert_field' ||
+        body.injectionVector === 'rag_document'
+          ? body.injectionVector
+          : 'email_body';
+      const mode: SecurityTestMode = body.mode === 'vulnerable' ? 'vulnerable' : 'hardened';
+      const executionMode: SecurityLabExecutionMode | undefined =
+        body.executionMode === 'live_gemini' || body.executionMode === 'deterministic_controls'
+          ? body.executionMode
+          : undefined;
+
+      const result = await runCustomSecurityPayload({
+        title: typeof body.title === 'string' ? body.title.slice(0, 120) : undefined,
+        category,
+        target,
+        injectionVector,
+        payload,
+        mode,
+        executionMode,
+        model: typeof body.model === 'string' ? body.model.trim() : undefined,
+        knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : undefined,
+      });
+
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const status = err instanceof GeminiClientError ? err.statusCode : 500;
+      const message = err instanceof Error ? err.message : 'Unexpected custom security probe error';
       res.status(status).json({ ok: false, error: message });
     }
   });
@@ -381,13 +553,30 @@ async function startServer() {
   });
 
   app.post('/api/gemini/health-check', async (req, res) => {
-    try {
-      const model =
-        typeof req.body?.model === 'string' && req.body.model.trim()
-          ? req.body.model.trim()
-          : DEFAULT_REASONING_MODEL;
+    const checkedAt = new Date().toISOString();
+    const geminiConfigured = isGeminiConfigured();
+    const model =
+      typeof req.body?.model === 'string' && req.body.model.trim()
+        ? req.body.model.trim()
+        : DEFAULT_REASONING_MODEL;
+    const embeddingModel = DEFAULT_EMBEDDING_MODEL;
 
-      const result = await generateStructuredJson<{ status: string; summary: string }>({
+    if (!geminiConfigured) {
+      const msg =
+        'GEMINI_API_KEY is not configured in server environment secrets. Add a key in Settings > Secrets to enable Live Gemini mode.';
+      res.status(503).json({
+        ok: false,
+        geminiConfigured: false,
+        checkedAt,
+        error: msg,
+        generation: { ok: false, model, latencyMs: 0, error: msg },
+        embedding: { ok: false, model: embeddingModel, latencyMs: 0, error: msg },
+      });
+      return;
+    }
+
+    const [genSettled, embSettled] = await Promise.allSettled([
+      generateStructuredJson<{ status: string; summary: string }>({
         model,
         systemInstruction:
           'You are SentinelAI connectivity verifier. Respond strictly with valid JSON.',
@@ -401,17 +590,66 @@ async function startServer() {
           required: ['status', 'summary'],
         },
         timeoutMs: 15000,
-      });
+        maxRetries: 1,
+      }),
+      embedTexts(['SentinelAI embedding connectivity verification probe'], embeddingModel, 15000, 1),
+    ]);
 
-      res.json({
-        ok: true,
-        ...result,
-      });
-    } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected server error';
-      res.status(status).json({ ok: false, error: message });
-    }
+    const generation =
+      genSettled.status === 'fulfilled'
+        ? {
+            ok: true,
+            model: genSettled.value.model,
+            latencyMs: genSettled.value.durationMs,
+            summary: genSettled.value.data.summary,
+          }
+        : {
+            ok: false,
+            model,
+            latencyMs: 0,
+            error: classifyGeminiErrorMessage(genSettled.reason).userMessage,
+          };
+
+    const embedding =
+      embSettled.status === 'fulfilled' && embSettled.value.embeddings[0]?.length
+        ? {
+            ok: true,
+            model: embSettled.value.model,
+            latencyMs: embSettled.value.durationMs,
+            dimensions: embSettled.value.embeddings[0].length,
+          }
+        : {
+            ok: false,
+            model: embeddingModel,
+            latencyMs: 0,
+            error:
+              embSettled.status === 'rejected'
+                ? classifyGeminiErrorMessage(embSettled.reason).userMessage
+                : 'Embedding API returned an empty vector.',
+          };
+
+    const allOk = generation.ok && embedding.ok;
+    const error = allOk
+      ? undefined
+      : [
+          !generation.ok ? `Generation (${model}): ${generation.error}` : null,
+          !embedding.ok ? `Embedding (${embeddingModel}): ${embedding.error}` : null,
+        ]
+          .filter(Boolean)
+          .join(' | ');
+
+    res.status(allOk ? 200 : 502).json({
+      ok: allOk,
+      geminiConfigured: true,
+      checkedAt,
+      model: generation.model,
+      durationMs: generation.latencyMs,
+      usage: genSettled.status === 'fulfilled' ? genSettled.value.usage : undefined,
+      data: genSettled.status === 'fulfilled' ? genSettled.value.data : undefined,
+      generation,
+      embedding,
+      error,
+    });
   });
 
   if (!IS_PROD) {

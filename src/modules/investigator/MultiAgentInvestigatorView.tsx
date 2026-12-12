@@ -569,7 +569,22 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {(activeCase.executionOrigin ?? displayedReport?.executionOrigin) && (
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
+                            (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
+                            'mixed_fallback'
+                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                          }`}
+                        >
+                          {(activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
+                          'mixed_fallback'
+                            ? `Mixed Fallback (${activeCase.fallbackCount ?? displayedReport?.fallbackCount ?? 1})`
+                            : 'Live Gemini'}
+                        </span>
+                      )}
                       <SeverityBadge severity={activeCase.severity} />
                       {activeCase.verdict && (
                         <span className="px-2.5 py-1 rounded border border-slate-700 bg-slate-800 text-xs font-medium text-slate-100">
@@ -823,11 +838,24 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                 {displayedReport && (
                   <section className="bg-[#111827] border border-slate-800 rounded-lg p-6 space-y-6">
                     <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-800">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <FileText className="w-4 h-4 text-sky-400" aria-hidden="true" />
                         <h3 className="text-sm font-semibold text-slate-100">
                           Consolidated Incident Report
                         </h3>
+                        {displayedReport.executionOrigin && (
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                              displayedReport.executionOrigin === 'mixed_fallback'
+                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            }`}
+                          >
+                            {displayedReport.executionOrigin === 'mixed_fallback'
+                              ? `Mixed Fallback (${displayedReport.fallbackCount ?? 1})`
+                              : 'Live Gemini'}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-3 text-xs">
                         <span className="font-mono tabular-nums text-slate-300">

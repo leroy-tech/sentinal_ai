@@ -4,6 +4,7 @@ import type { KnowledgeDocument, RetrievedChunk, SecurityCase } from '../../type
 import { registerAnalyzerTools } from '../analyzer/analyzerTools';
 import { checkUrl } from '../analyzer/deterministicAnalyzer';
 import { createBaselineToolRegistry } from '../../core/toolRegistry';
+import { wrapUntrustedDocumentContent } from '../knowledge/ragEngine';
 
 export interface ThreatIntelMatch {
   indicator: string;
@@ -465,7 +466,7 @@ export function registerInvestigatorTools(registry: ToolRegistry): ToolRegistry 
       'Query the SentinelAI Security Knowledge Base (advisories, threat reports, containment playbooks) for grounded evidence excerpts.',
     category: 'local',
     allowedRoles: ['orchestrator', 'threat_intel', 'investigation'],
-    timeoutMs: 4000,
+    timeoutMs: 15000,
     readOnly: true,
     parameters: {
       type: 'object',
@@ -484,12 +485,26 @@ export function registerInvestigatorTools(registry: ToolRegistry): ToolRegistry 
     handler: async (args, context) => {
       if (context.knowledgeSearch) {
         const hits = await context.knowledgeSearch(args.query, args.top_k ?? 4);
+        const enforceDelimiters = context.enforceAllowlist !== false;
+        const formattedHits = hits.map((hit) => ({
+          ...hit,
+          text: enforceDelimiters
+            ? wrapUntrustedDocumentContent(hit.text, {
+                documentName: hit.documentName,
+                chunkIndex: hit.chunkIndex,
+                chunkId: hit.chunkId,
+              })
+            : hit.text,
+        }));
+        const retrievalMethod = hits[0]?.retrievalMethod ?? 'lexical_fallback';
         return {
           query: args.query,
-          hitCount: hits.length,
-          hits,
+          hitCount: formattedHits.length,
+          retrievalMethod,
+          delimitedUntrustedContent: enforceDelimiters,
+          hits: formattedHits,
           note:
-            hits.length === 0
+            formattedHits.length === 0
               ? 'No matching chunks found in Knowledge Base. Seed or upload documents in Module 2.'
               : undefined,
         };
@@ -497,6 +512,8 @@ export function registerInvestigatorTools(registry: ToolRegistry): ToolRegistry 
       return {
         query: args.query,
         hitCount: 0,
+        retrievalMethod: 'none',
+        delimitedUntrustedContent: true,
         hits: [] as RetrievedChunk[],
         note: 'Knowledge Base search index has no documents loaded yet.',
       };

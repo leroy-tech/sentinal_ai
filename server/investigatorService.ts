@@ -1053,7 +1053,10 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
         retrievedKnowledgeCitations: allKbCitations.map((c) => ({
           documentName: c.documentName,
           chunkIndex: c.chunkIndex,
-          excerpt: c.text.slice(0, 260),
+          excerpt: c.text
+            .replace(/<\/?untrusted_document_content[^>]*>/gi, '')
+            .trim()
+            .slice(0, 260),
           similarity: c.similarity,
         })),
         riskAssessment: d.riskAssessment,
@@ -1099,7 +1102,15 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
           supportingTool: 'score_risk',
         })),
         threatIntelFindings: allThreatIntel,
-        retrievedKnowledgeCitations: [],
+        retrievedKnowledgeCitations: allKbCitations.map((c) => ({
+          documentName: c.documentName,
+          chunkIndex: c.chunkIndex,
+          excerpt: c.text
+            .replace(/<\/?untrusted_document_content[^>]*>/gi, '')
+            .trim()
+            .slice(0, 260),
+          similarity: c.similarity,
+        })),
         riskAssessment: consistencyEval.consistency.summary,
         recommendedActions: [
           {
@@ -1140,6 +1151,10 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
       status: 'ok',
       outputPreview: `${report.verdict} (${report.severity})`,
     });
+
+    const recoveredFallbackCount = failureEvents.filter((f) => f.recoveredByFallback).length;
+    report.executionOrigin = recoveredFallbackCount > 0 ? 'mixed_fallback' : 'live_gemini';
+    report.fallbackCount = recoveredFallbackCount;
 
     const finishedTrace = recorder.finishTrace(trace.id);
     if (failureEvents.length > 0) {

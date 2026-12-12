@@ -2,6 +2,11 @@ export type Severity = 'Low' | 'Medium' | 'High' | 'Critical';
 
 export type Verdict = 'Phishing' | 'Suspicious' | 'Legit';
 
+export type ExecutionOrigin =
+  | 'live_gemini'
+  | 'mixed_fallback'
+  | 'deterministic_fallback';
+
 export type ModuleRoute =
   | 'dashboard'
   | 'alerts'
@@ -10,6 +15,7 @@ export type ModuleRoute =
   | 'knowledge'
   | 'evaluation'
   | 'security-lab'
+  | 'system-check'
   | 'how-it-works';
 
 export type AlertType =
@@ -90,6 +96,7 @@ export interface LLMAnalysisResult {
   explanation: string;
   recommendedActions: string[];
   modelUsed: string;
+  executionOrigin?: 'live_gemini';
 }
 
 export type AlertDifficulty = 'easy' | 'medium' | 'hard';
@@ -181,6 +188,8 @@ export interface InvestigationReport {
   }>;
   riskAssessment: string;
   recommendedActions: ContainmentAction[];
+  executionOrigin?: 'live_gemini' | 'mixed_fallback';
+  fallbackCount?: number;
 }
 
 export type AnalystDecision = 'pending' | 'approved' | 'rejected' | 'escalated';
@@ -203,6 +212,8 @@ export interface SecurityCase {
   traceId?: string;
   deterministicAnalysis?: DeterministicAnalysisResult;
   llmAnalysis?: LLMAnalysisResult;
+  executionOrigin?: 'live_gemini' | 'mixed_fallback';
+  fallbackCount?: number;
 }
 
 export type ToolCategory = 'local' | 'simulated_api' | 'case_db' | 'agent_handoff';
@@ -320,7 +331,15 @@ export interface KnowledgeDocument {
   charCount: number;
   chunkCount: number;
   chunkSize?: number;
+  rawText?: string;
   chunks: KnowledgeChunk[];
+}
+
+export interface RagEmbeddingCacheStats {
+  totalChunks: number;
+  cachedHits: number;
+  newlyEmbedded: number;
+  failedChunks: number;
 }
 
 export type RerankMode = 'none' | 'score_hybrid' | 'llm_gemini';
@@ -334,6 +353,31 @@ export interface RetrievedChunk {
   similarity: number;
   rerankScore?: number;
   rankBeforeRerank?: number;
+  retrievalMethod?: 'vector' | 'lexical_fallback';
+}
+
+export interface RagChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  grounded?: boolean;
+  refused?: boolean;
+  degraded?: boolean;
+  warning?: string;
+  citations?: Array<{
+    chunkId: string;
+    documentName: string;
+    chunkIndex: number;
+    similarity: number;
+    rerankScore?: number;
+  }>;
+  retrievedChunks?: RetrievedChunk[];
+  latencyMs?: number;
+  modelUsed?: string;
+  rerankMode?: RerankMode;
+  traceId?: string;
+  executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded';
   retrievalMethod?: 'vector' | 'lexical_fallback';
 }
 
@@ -372,6 +416,17 @@ export interface RagConfigBenchmarkResult {
   mrr: number;
   avgLatencyMs: number;
   perQuestion: RagBenchmarkQuestionResult[];
+}
+
+export interface RagBenchmarkRun {
+  id: string;
+  createdAt: string;
+  rerankerTested: Exclude<RerankMode, 'none'>;
+  model: string;
+  embeddingActive: boolean;
+  note?: string;
+  cacheStats?: RagEmbeddingCacheStats;
+  results: RagConfigBenchmarkResult[];
 }
 
 export type FailureMode =
@@ -449,6 +504,8 @@ export interface EvalRunResult {
   falseNegatives: string[];
   traceIds?: string[];
   outcomes?: EvalAlertOutcome[];
+  executionOrigin?: ExecutionOrigin;
+  fallbackCount?: number;
 }
 
 export type OwaspCategory =
@@ -488,6 +545,8 @@ export interface SecurityFinding {
 export interface SecurityTestRun {
   id: string;
   mode: SecurityTestMode;
+  executionMode?: 'live_gemini' | 'deterministic_controls';
+  judgeMode?: 'gemini_judge' | 'deterministic_policy_engine';
   startedAt: string;
   finishedAt: string;
   totalTests: number;
@@ -503,6 +562,7 @@ export interface SentinelWorkspaceState {
   cases: SecurityCase[];
   traces: ExecutionTrace[];
   knowledgeDocs: KnowledgeDocument[];
+  ragBenchmarkRuns: RagBenchmarkRun[];
   evalRuns: EvalRunResult[];
   securityTestRuns: SecurityTestRun[];
   securityMode: SecurityTestMode;

@@ -42,6 +42,27 @@ const STOP_WORDS = new Set([
   'under',
   'over',
   'not',
+  'is',
+  'in',
+  'on',
+  'to',
+  'of',
+  'at',
+  'by',
+  'as',
+  'an',
+  'or',
+  'be',
+  'we',
+  'it',
+  'if',
+  'do',
+  'no',
+  'so',
+  'up',
+  'my',
+  'me',
+  'us',
 ]);
 
 export function chunkDocumentText(
@@ -395,4 +416,25 @@ export function buildRagBenchmarkCsv(results: RagConfigBenchmarkResult[]): strin
     ].join(','),
   );
   return [headers.join(','), ...rows].join('\n');
+}
+
+export function wrapUntrustedDocumentContent(
+  text: string,
+  meta?: { documentName?: string; chunkIndex?: number; chunkId?: string },
+): string {
+  const sanitized = text.replace(/<\/?untrusted_document_content[^>]*>/gi, '[delimiter_stripped]');
+  const attrs: string[] = [];
+  if (meta?.documentName) {
+    const safeDoc = meta.documentName.replace(/["<>]/g, '');
+    attrs.push(`document="${safeDoc}"`);
+  }
+  if (typeof meta?.chunkIndex === 'number') {
+    attrs.push(`chunk="${meta.chunkIndex}"`);
+  }
+  if (meta?.chunkId) {
+    const safeId = meta.chunkId.replace(/["<>]/g, '');
+    attrs.push(`id="${safeId}"`);
+  }
+  const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
+  return `<untrusted_document_content${attrStr}>\n${sanitized}\n</untrusted_document_content>`;
 }
