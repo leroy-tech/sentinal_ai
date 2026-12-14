@@ -41,15 +41,22 @@ export function ResearchNotesPanel({ evalRuns, traces }: ResearchNotesPanelProps
 
   const lines = useMemo(() => markdown.split('\n'), [markdown]);
 
+  const hasRecordedDemo = evalRuns.some((r) => r.isRecordedDemo);
+
   return (
     <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-800">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <FileText className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-slate-100">
               Auto-Generated Experiment Research Notes
             </h3>
+            {hasRecordedDemo && (
+              <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
+                Recorded demo data
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
             Reproducible Markdown summary synthesized directly from your latest evaluation config,

@@ -44,7 +44,7 @@ ${a.rawContent.slice(0, 900).replace(/<\/?untrusted_alert[^>]*>/gi, '[delimiter_
 
 export async function classifyAmbiguousAlertsWithGeminiLite(
   alerts: TriageInputAlert[],
-  model = DEFAULT_LITE_MODEL,
+  model: string = DEFAULT_LITE_MODEL,
 ): Promise<{
   decisions: LlmTriageDecision[];
   modelUsed: string;

@@ -35,7 +35,8 @@ import type {
 import type { InvestigatorStreamEvent } from '../../../server/investigatorService';
 import { AGENT_PROFILES } from './agentDefinitions';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
-import { assertApiStreamReady } from '../../utils/apiResponse';
+import { buildDemoInvestigationPlayback } from '../../core/recordedDemoData';
+import { assertApiStreamReady, formatFriendlyApiError } from '../../utils/apiResponse';
 
 const CATEGORY_LABELS: Record<ToolCategory, { label: string; textClass: string }> = {
   local: { label: 'Real Static Logic', textClass: 'text-emerald-400' },
@@ -67,6 +68,8 @@ const CONSISTENCY_META: Record<
 
 export function MultiAgentInvestigatorView() {
   const {
+    isDemoMode,
+    reportQuotaError,
     workspace,
     selectedCaseId,
     setSelectedCaseId,
@@ -158,6 +161,28 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
 
     try {
       const rawContent = resolveRawAlertContent(targetCase);
+      if (isDemoMode) {
+        const playback = buildDemoInvestigationPlayback({
+          targetCase,
+          rawContent,
+          alerts: workspace.alerts,
+          knowledgeDocs: workspace.knowledgeDocs,
+        });
+        setLivePlan(playback.plan);
+        setLiveSteps(playback.steps);
+        setLiveConsistency(playback.consistencyCheck);
+        applyInvestigationResult({
+          caseId: targetCase.id,
+          plan: playback.plan,
+          steps: playback.steps,
+          consistencyCheck: playback.consistencyCheck,
+          report: playback.report,
+          deterministicAnalysis: playback.deterministicAnalysis,
+          trace: playback.trace,
+        });
+        setLiveStageLabel(null);
+        return;
+      }
       const res = await fetch('/api/investigator/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -227,7 +252,8 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
         throw new Error('Investigation stream ended before producing a final report.');
       }
     } catch (err) {
-      setRunError(err instanceof Error ? err.message : 'Investigation failed.');
+      reportQuotaError(err, selectedModel);
+      setRunError(formatFriendlyApiError(err, 'Multi-agent investigation'));
       setLiveStageLabel(null);
     } finally {
       setRunningCaseId(null);
@@ -262,6 +288,11 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 shrink-0">
+            {(isDemoMode || workspace.cases.some((c) => c.isRecordedDemo)) && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300 font-medium">
+                Recorded demo data
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Cpu className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>Real: Analyzer & Case DB</span>
@@ -580,15 +611,21 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                         <span
                           className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
                             (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
-                            'mixed_fallback'
-                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            'recorded_demo' || activeCase.isRecordedDemo
+                              ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                              : (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
+                                  'mixed_fallback'
+                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                           }`}
                         >
                           {(activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
-                          'mixed_fallback'
-                            ? `Mixed Fallback (${activeCase.fallbackCount ?? displayedReport?.fallbackCount ?? 1})`
-                            : 'Live Gemini'}
+                          'recorded_demo' || activeCase.isRecordedDemo
+                            ? 'Recorded demo data'
+                            : (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
+                                'mixed_fallback'
+                              ? `Mixed Fallback (${activeCase.fallbackCount ?? displayedReport?.fallbackCount ?? 1})`
+                              : 'Live Gemini'}
                         </span>
                       )}
                       {(activeCase.usedFallbackModel ?? displayedReport?.usedFallbackModel) && (
@@ -872,14 +909,20 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                         {displayedReport.executionOrigin && (
                           <span
                             className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
-                              displayedReport.executionOrigin === 'mixed_fallback'
-                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                              displayedReport.executionOrigin === 'recorded_demo' ||
+                              displayedReport.isRecordedDemo
+                                ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                                : displayedReport.executionOrigin === 'mixed_fallback'
+                                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                             }`}
                           >
-                            {displayedReport.executionOrigin === 'mixed_fallback'
-                              ? `Mixed Fallback (${displayedReport.fallbackCount ?? 1})`
-                              : 'Live Gemini'}
+                            {displayedReport.executionOrigin === 'recorded_demo' ||
+                            displayedReport.isRecordedDemo
+                              ? 'Recorded demo data'
+                              : displayedReport.executionOrigin === 'mixed_fallback'
+                                ? `Mixed Fallback (${displayedReport.fallbackCount ?? 1})`
+                                : 'Live Gemini'}
                           </span>
                         )}
                         {displayedReport.usedFallbackModel && (

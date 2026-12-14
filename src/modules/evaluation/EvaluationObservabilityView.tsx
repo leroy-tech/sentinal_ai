@@ -48,7 +48,18 @@ import {
 import { TraceWaterfallPanel } from './TraceWaterfallPanel';
 import { ResearchNotesPanel } from './ResearchNotesPanel';
 import { RagQualityBenchmarkPanel } from '../knowledge/RagQualityBenchmarkPanel';
-import { assertApiStreamReady } from '../../utils/apiResponse';
+import { assertApiStreamReady, formatFriendlyApiError } from '../../utils/apiResponse';
+import { buildDemoEvalRunForArch } from '../../core/recordedDemoData';
+import {
+  computePercentOfRemainingBudget,
+  estimateEvaluationLiveCalls,
+  findBlockingModelExhaustion,
+  formatDailyExhaustedMessage,
+  formatExhaustedLocalTime,
+  getModelsUsedBySelection,
+  readPersistedExhaustedModels,
+  shouldWarnOver80Percent,
+} from '../../utils/geminiQuota';
 
 const EVAL_CHECKPOINT_STORAGE_KEY = 'sentinelai_eval_checkpoint_v1';
 
@@ -165,6 +176,13 @@ export function EvaluationObservabilityView() {
     setSelectedTraceId,
     evaluationInitialTab,
     setEvaluationInitialTab,
+    exhaustedModels,
+    getModelQuotaStatus,
+    reportQuotaError,
+    refreshHealth,
+    notify,
+    isDemoMode,
+    exportPortfolioResults,
   } = useSentinel();
 
   const [activeTab, setActiveTab] = useState<
@@ -197,7 +215,75 @@ export function EvaluationObservabilityView() {
   const [checkpoint, setCheckpoint] = useState<EvalCheckpointState | null>(() =>
     loadCheckpointFromStorage(),
   );
+  const [pendingEvalConfirm, setPendingEvalConfirm] = useState<{
+    kind: 'benchmark' | 'resume';
+    architectures: EvalArchitecture[];
+    overrideConfig?: Partial<EvalConfig> & { alertCount?: number };
+    title: string;
+    estimatedCalls: number;
+    pctOfRemaining: number;
+  } | null>(null);
   const pauseRequestedRef = useRef<boolean>(false);
+
+  const effectiveSamplePreview = workspace.freeTierMode
+    ? Math.min(sampleSize, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
+    : sampleSize;
+  const effectiveRepeatPreview = workspace.freeTierMode ? 1 : repeatCount;
+
+  const ablationEstimatedCalls = useMemo(
+    () =>
+      estimateEvaluationLiveCalls({
+        alertCount: effectiveSamplePreview,
+        architectures: ['plain_llm', 'single_agent', 'multi_agent'],
+        repeatCount: effectiveRepeatPreview,
+      }),
+    [effectiveSamplePreview, effectiveRepeatPreview],
+  );
+
+  const singleEstimatedCalls = useMemo(
+    () =>
+      estimateEvaluationLiveCalls({
+        alertCount: effectiveSamplePreview,
+        architectures: [singleArch],
+        repeatCount: effectiveRepeatPreview,
+      }),
+    [effectiveSamplePreview, effectiveRepeatPreview, singleArch],
+  );
+
+  const resumeEstimatedCalls = useMemo(() => {
+    if (!checkpoint) return 0;
+    let total = 0;
+    for (const task of checkpoint.tasks.slice(checkpoint.nextTaskIndex)) {
+      total += estimateEvaluationLiveCalls({
+        alertCount: task.alertIds.length,
+        architectures: [task.arch],
+        repeatCount: 1,
+        skipJudge: !(task.rep === 1 && task.chunkIndex === 0),
+      });
+    }
+    return total;
+  }, [checkpoint]);
+
+  const evalQuotaStatus = useMemo(
+    () => getModelQuotaStatus(model, { includeLiteJudge: true }),
+    [getModelQuotaStatus, model],
+  );
+  const evalRemainingBudget = evalQuotaStatus.remaining;
+  const evalDailyBudget = evalQuotaStatus.limit;
+
+  const evalBlockingExhaustion = useMemo(
+    () =>
+      findBlockingModelExhaustion(
+        getModelsUsedBySelection(model, { includeLiteJudge: true }),
+        exhaustedModels,
+      ),
+    [model, exhaustedModels],
+  );
+
+  const ablationOver80Percent = useMemo(
+    () => shouldWarnOver80Percent(ablationEstimatedCalls, evalRemainingBudget),
+    [ablationEstimatedCalls, evalRemainingBudget],
+  );
 
   useEffect(() => {
     if (workspace.freeTierMode) {
@@ -281,6 +367,14 @@ export function EvaluationObservabilityView() {
           setIsRunning(false);
           setIsPausing(false);
           return;
+        }
+
+        const chunkBlocking = findBlockingModelExhaustion(
+          getModelsUsedBySelection(state.model, { includeLiteJudge: true }),
+          readPersistedExhaustedModels(),
+        );
+        if (chunkBlocking) {
+          throw new Error(formatDailyExhaustedMessage(chunkBlocking.exhaustedUntilMs));
         }
 
         const task = state.tasks[taskIdx];
@@ -431,6 +525,15 @@ export function EvaluationObservabilityView() {
         addEvaluationResults([aggregatedRun], chunkTraces);
         setSelectedRunId(aggregatedRun.id);
 
+        if (chunkEvalRun.fallbackErrors) {
+          for (const fbErr of chunkEvalRun.fallbackErrors) {
+            reportQuotaError(fbErr, state.model);
+          }
+        }
+        if (chunkEvalRun.judgeFallbackError) {
+          reportQuotaError(chunkEvalRun.judgeFallbackError, GEMINI_MODELS.lite);
+        }
+
         const nextCompleted = state.completedAlertAttempts + newAttempts.length;
         const nextElapsed = state.totalElapsedMs + taskWallMs;
         const avgPerAttempt = nextElapsed / Math.max(1, nextCompleted);
@@ -467,7 +570,8 @@ export function EvaluationObservabilityView() {
         `Completed ${state.architectures.length} configuration(s) across ${state.sampleAlerts.length} alerts × ${state.repeatCount}x (${state.totalAlertAttempts} attempts).`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Evaluation chunk failed.';
+      const msg = formatFriendlyApiError(err, 'Evaluation benchmark');
+      reportQuotaError(msg, state.model);
       const pausedState: EvalCheckpointState = {
         ...state,
         status: 'paused',
@@ -480,6 +584,7 @@ export function EvaluationObservabilityView() {
       );
       setEtaText(null);
     } finally {
+      void refreshHealth();
       setIsRunning(false);
       setIsPausing(false);
     }
@@ -574,7 +679,128 @@ export function EvaluationObservabilityView() {
 
   const handleResumeBenchmark = () => {
     if (!checkpoint || isRunning) return;
+    setPendingEvalConfirm(null);
     void executeChunkedJob(checkpoint);
+  };
+
+  const requestBenchmark = (
+    architectures: EvalArchitecture[],
+    overrideConfig?: Partial<EvalConfig> & { alertCount?: number },
+  ) => {
+    if (isRunning) return;
+    const rawAlertCount = overrideConfig?.alertCount ?? sampleSize;
+    const effectiveAlerts = workspace.freeTierMode
+      ? Math.min(rawAlertCount, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
+      : rawAlertCount;
+    const effectiveReps = workspace.freeTierMode
+      ? 1
+      : (overrideConfig?.repeatCount ?? repeatCount);
+    const effectiveModel = overrideConfig?.model ?? model;
+
+    if (isDemoMode) {
+      setPendingEvalConfirm(null);
+      setRunError(null);
+      const generatedRuns: EvalRunResult[] = [];
+      const generatedTraces: ExecutionTrace[] = [];
+      for (const arch of architectures) {
+        const res = buildDemoEvalRunForArch({
+          alerts: workspace.alerts,
+          arch,
+          model: effectiveModel,
+          chunkSize: overrideConfig?.chunkSize ?? chunkSize,
+          temperature: overrideConfig?.temperature ?? temperature,
+          repeatCount: effectiveReps,
+        });
+        generatedRuns.push(res.evalRun);
+        generatedTraces.push(...res.traces);
+      }
+      addEvaluationResults(generatedRuns, generatedTraces);
+      if (generatedRuns[0]) {
+        setSelectedRunId(generatedRuns[0].id);
+      }
+      setProgressPercent(100);
+      setEtaText(null);
+      setProgressText(
+        `Demo mode: evaluated ${architectures.length} configuration(s) with Recorded demo data (0 API quota used).`,
+      );
+      notify(
+        'success',
+        `Demo mode updated ${architectures.length} recorded benchmark run(s) (0 API calls).`,
+      );
+      return;
+    }
+
+    const blocking = findBlockingModelExhaustion(
+      getModelsUsedBySelection(effectiveModel, { includeLiteJudge: true }),
+      exhaustedModels,
+    );
+    if (blocking) {
+      const msg = formatDailyExhaustedMessage(blocking.exhaustedUntilMs);
+      setRunError(msg);
+      notify('error', msg);
+      return;
+    }
+
+    const estimatedCalls = estimateEvaluationLiveCalls({
+      alertCount: effectiveAlerts,
+      architectures,
+      repeatCount: effectiveReps,
+    });
+
+    const modelBudgetRem = getModelQuotaStatus(effectiveModel, { includeLiteJudge: true }).remaining;
+    if (shouldWarnOver80Percent(estimatedCalls, modelBudgetRem)) {
+      const label =
+        architectures.length === 3
+          ? `3-Way Ablation (${effectiveAlerts} alerts × ${effectiveReps}x)`
+          : `${ARCHITECTURE_LABELS[architectures[0]]} (${effectiveAlerts} alerts × ${effectiveReps}x)`;
+      setPendingEvalConfirm({
+        kind: 'benchmark',
+        architectures,
+        overrideConfig,
+        title: label,
+        estimatedCalls,
+        pctOfRemaining: computePercentOfRemainingBudget(estimatedCalls, modelBudgetRem),
+      });
+      return;
+    }
+
+    setPendingEvalConfirm(null);
+    void runBenchmark(architectures, overrideConfig);
+  };
+
+  const requestResumeBenchmark = () => {
+    if (!checkpoint || isRunning) return;
+    if (isDemoMode) {
+      const msg =
+        'Saved live evaluation checkpoints require Live mode. Switch to Live mode in the top bar to resume.';
+      setRunError(msg);
+      notify('success', msg);
+      return;
+    }
+    const blocking = findBlockingModelExhaustion(
+      getModelsUsedBySelection(checkpoint.model, { includeLiteJudge: true }),
+      exhaustedModels,
+    );
+    if (blocking) {
+      const msg = formatDailyExhaustedMessage(blocking.exhaustedUntilMs);
+      setRunError(msg);
+      notify('error', msg);
+      return;
+    }
+
+    const checkpointRem = getModelQuotaStatus(checkpoint.model, { includeLiteJudge: true }).remaining;
+    if (shouldWarnOver80Percent(resumeEstimatedCalls, checkpointRem)) {
+      setPendingEvalConfirm({
+        kind: 'resume',
+        architectures: checkpoint.architectures,
+        title: `Resume Evaluation (${checkpoint.completedAlertAttempts}/${checkpoint.totalAlertAttempts})`,
+        estimatedCalls: resumeEstimatedCalls,
+        pctOfRemaining: computePercentOfRemainingBudget(resumeEstimatedCalls, checkpointRem),
+      });
+      return;
+    }
+
+    handleResumeBenchmark();
   };
 
   const handleDiscardCheckpoint = () => {
@@ -635,8 +861,15 @@ export function EvaluationObservabilityView() {
       <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <div className="text-[11px] font-mono uppercase tracking-wider text-sky-400">
-              Module 5 · Evaluation & Observability
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-sky-400">
+                Module 5 · Evaluation & Observability
+              </span>
+              {(isDemoMode || workspace.evalRuns.some((r) => r.isRecordedDemo)) && (
+                <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
+                  Recorded demo data
+                </span>
+              )}
             </div>
             <h2 className="text-lg font-semibold text-slate-100 mt-0.5">
               Baselines, ablations, failure observability, and reproducible research notes
@@ -685,12 +918,13 @@ export function EvaluationObservabilityView() {
               checkpoint && (
                 <button
                   type="button"
-                  onClick={handleResumeBenchmark}
+                  onClick={requestResumeBenchmark}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Play className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
-                    Resume ({checkpoint.completedAlertAttempts}/{checkpoint.totalAlertAttempts})
+                    Resume ({checkpoint.completedAlertAttempts}/{checkpoint.totalAlertAttempts}, ~
+                    {resumeEstimatedCalls} calls)
                   </span>
                 </button>
               )
@@ -699,7 +933,7 @@ export function EvaluationObservabilityView() {
             <button
               type="button"
               disabled={isRunning}
-              onClick={() => void runBenchmark(['plain_llm', 'single_agent', 'multi_agent'])}
+              onClick={() => requestBenchmark(['plain_llm', 'single_agent', 'multi_agent'])}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
             >
               {isRunning ? (
@@ -707,7 +941,11 @@ export function EvaluationObservabilityView() {
               ) : (
                 <Play className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>{isRunning ? 'Running Ablation...' : 'Run 3-Way Ablation'}</span>
+              <span>
+                {isRunning
+                  ? 'Running Ablation...'
+                  : `Run 3-Way Ablation (~${ablationEstimatedCalls} calls)`}
+              </span>
             </button>
           </div>
         </div>
@@ -879,13 +1117,47 @@ export function EvaluationObservabilityView() {
               <button
                 type="button"
                 disabled={isRunning}
-                onClick={() => void runBenchmark([singleArch])}
+                onClick={() => requestBenchmark([singleArch])}
                 className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                Run One
+                Run One (~{singleEstimatedCalls})
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Live Quota Estimate & Exhaustion Status */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800/80 text-xs">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <span className="text-slate-300">
+              Est. 3-Way Ablation: <strong className="text-sky-300">~{ablationEstimatedCalls}</strong> calls
+            </span>
+            <span className="text-slate-500">·</span>
+            <span className="text-slate-300">
+              Single Config: <strong className="text-sky-300">~{singleEstimatedCalls}</strong> calls
+            </span>
+            <span className="text-slate-500">·</span>
+            {evalBlockingExhaustion ? (
+              <span className="text-rose-300 font-semibold">
+                EXHAUSTED ({evalBlockingExhaustion.model} until ~
+                {formatExhaustedLocalTime(evalBlockingExhaustion.exhaustedUntilMs)})
+              </span>
+            ) : (
+              <span
+                className={
+                  ablationOver80Percent ? 'text-amber-300 font-semibold' : 'text-emerald-300'
+                }
+              >
+                Remaining ({model}): {evalRemainingBudget}/{evalDailyBudget} (est. this app only)
+                {ablationOver80Percent ? ' (>80% of remaining)' : ''}
+              </span>
+            )}
+          </div>
+          {evalBlockingExhaustion && (
+            <span className="text-[11px] text-rose-300">
+              {formatDailyExhaustedMessage(evalBlockingExhaustion.exhaustedUntilMs)}
+            </span>
+          )}
         </div>
 
         {/* Navigation Tabs + Export Actions */}
@@ -950,6 +1222,14 @@ export function EvaluationObservabilityView() {
             </span>
             <button
               type="button"
+              onClick={() => exportPortfolioResults('markdown')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-sky-200 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 rounded-lg whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Export results</span>
+            </button>
+            <button
+              type="button"
               disabled={workspace.evalRuns.length === 0}
               onClick={handleExportCsv}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg disabled:opacity-40 whitespace-nowrap"
@@ -989,11 +1269,11 @@ export function EvaluationObservabilityView() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={handleResumeBenchmark}
+                onClick={requestResumeBenchmark}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Resume Benchmark</span>
+                <span>Resume Benchmark (~{resumeEstimatedCalls} calls)</span>
               </button>
               <button
                 type="button"
@@ -1002,6 +1282,57 @@ export function EvaluationObservabilityView() {
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Discard</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* >80% Remaining Budget Confirmation Banner */}
+        {pendingEvalConfirm && (
+          <div
+            role="alert"
+            className="p-3.5 bg-orange-950/40 border border-orange-500/50 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-start gap-2 text-orange-100">
+              <AlertTriangle className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <strong className="font-semibold text-orange-200">
+                  Daily Quota Warning (&gt;80% of Remaining Budget):
+                </strong>{' '}
+                Running <span className="font-semibold">{pendingEvalConfirm.title}</span> is
+                estimated to use{' '}
+                <span className="font-mono font-semibold text-orange-300">
+                  ~{pendingEvalConfirm.estimatedCalls}
+                </span>{' '}
+                live Gemini calls out of{' '}
+                <span className="font-mono">
+                  {evalRemainingBudget}/{evalDailyBudget}
+                </span>{' '}
+                remaining (~{pendingEvalConfirm.pctOfRemaining}%).
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPendingEvalConfirm(null)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const pending = pendingEvalConfirm;
+                  setPendingEvalConfirm(null);
+                  if (pending.kind === 'resume') {
+                    handleResumeBenchmark();
+                  } else {
+                    void runBenchmark(pending.architectures, pending.overrideConfig);
+                  }
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 rounded-md transition-colors"
+              >
+                Confirm &amp; Run Anyway
               </button>
             </div>
           </div>
@@ -1036,7 +1367,10 @@ export function EvaluationObservabilityView() {
               </div>
             )}
             {runError && (
-              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs text-rose-300 flex items-center gap-2">
+              <div
+                role="alert"
+                className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs text-rose-300 flex items-center gap-2"
+              >
                 <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{runError}</span>
               </div>
@@ -1081,11 +1415,14 @@ export function EvaluationObservabilityView() {
                 <button
                   type="button"
                   disabled={isRunning}
-                  onClick={() => void runBenchmark(['plain_llm', 'single_agent', 'multi_agent'])}
+                  onClick={() => requestBenchmark(['plain_llm', 'single_agent', 'multi_agent'])}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors"
                 >
                   <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Run 3-Way Ablation ({sampleSize} alerts)</span>
+                  <span>
+                    Run 3-Way Ablation ({effectiveSamplePreview} alerts, ~{ablationEstimatedCalls}{' '}
+                    calls)
+                  </span>
                 </button>
                 {workspace.traces.length > 0 && (
                   <button
@@ -1105,9 +1442,16 @@ export function EvaluationObservabilityView() {
               <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-100">
-                      Architecture Ablation Comparison
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-semibold text-slate-100">
+                        Architecture Ablation Comparison
+                      </h3>
+                      {latestByArch.some((r) => r.isRecordedDemo) && (
+                        <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
+                          Recorded demo data
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-400">
                       Latest benchmark run per architecture showing detection quality, latency
                       distribution, cost, throughput, and judge scores.
@@ -1169,18 +1513,24 @@ export function EvaluationObservabilityView() {
                                 <span className="font-medium text-slate-100">
                                   {ARCHITECTURE_LABELS[run.config.architecture]}
                                 </span>
-                                {run.executionOrigin && (
-                                  <span
-                                    className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
-                                      run.executionOrigin === 'live_gemini'
-                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                                        : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                                    }`}
-                                  >
-                                    {run.executionOrigin === 'live_gemini'
-                                      ? 'Live Gemini'
-                                      : `Contaminated (${contamCount} excl.)`}
+                                {run.isRecordedDemo ? (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-sky-500/15 border-sky-500/35 text-sky-300">
+                                    Recorded demo data
                                   </span>
+                                ) : (
+                                  run.executionOrigin && (
+                                    <span
+                                      className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                                        run.executionOrigin === 'live_gemini'
+                                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                          : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                      }`}
+                                    >
+                                      {run.executionOrigin === 'live_gemini'
+                                        ? 'Live Gemini'
+                                        : `Contaminated (${contamCount} excl.)`}
+                                    </span>
+                                  )
                                 )}
                                 {run.usedFallbackModel && (
                                   <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
@@ -1239,7 +1589,7 @@ export function EvaluationObservabilityView() {
                                 type="button"
                                 disabled={isRunning}
                                 onClick={() =>
-                                  void runBenchmark([run.config.architecture], {
+                                  requestBenchmark([run.config.architecture], {
                                     ...run.config,
                                     alertCount: run.alertCount,
                                   })

@@ -170,9 +170,16 @@ export function TraceWaterfallPanel({
       <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="flex-1 min-w-0">
-            <label htmlFor="trace-select" className="block text-[11px] font-medium text-slate-400 mb-1">
-              Inspect Execution Trace ({traces.length} available)
-            </label>
+            <div className="flex flex-wrap items-center gap-2 mb-1">
+              <label htmlFor="trace-select" className="block text-[11px] font-medium text-slate-400">
+                Inspect Execution Trace ({traces.length} available)
+              </label>
+              {activeTrace.isRecordedDemo && (
+                <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
+                  Recorded demo data
+                </span>
+              )}
+            </div>
             <select
               id="trace-select"
               value={activeTrace.id}

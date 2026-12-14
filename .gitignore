@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+.sentinel-quota-state.json
+

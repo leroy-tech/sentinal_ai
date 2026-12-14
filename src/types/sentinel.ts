@@ -7,6 +7,8 @@ export type ExecutionOrigin =
   | 'mixed_fallback'
   | 'deterministic_fallback';
 
+export type AppMode = 'demo' | 'live';
+
 export type ModuleRoute =
   | 'dashboard'
   | 'alerts'
@@ -99,7 +101,8 @@ export interface LLMAnalysisResult {
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
-  executionOrigin?: 'live_gemini';
+  executionOrigin?: 'live_gemini' | 'recorded_demo';
+  isRecordedDemo?: boolean;
 }
 
 export type AlertDifficulty = 'easy' | 'medium' | 'hard';
@@ -124,6 +127,7 @@ export interface SecurityAlert {
   usedFallbackModel?: boolean;
   triageFallbackError?: string;
   caseId?: string;
+  isRecordedDemo?: boolean;
 }
 
 export type AgentRole =
@@ -201,6 +205,7 @@ export interface InvestigationReport {
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
+  isRecordedDemo?: boolean;
 }
 
 export type AnalystDecision = 'pending' | 'approved' | 'rejected' | 'escalated';
@@ -327,6 +332,7 @@ export interface ExecutionTrace {
   status: SpanStatus;
   spans: TraceSpan[];
   failureEvents?: FailureEvent[];
+  isRecordedDemo?: boolean;
 }
 
 export interface KnowledgeChunk {
@@ -348,6 +354,7 @@ export interface KnowledgeDocument {
   chunkSize?: number;
   rawText?: string;
   chunks: KnowledgeChunk[];
+  isRecordedDemo?: boolean;
 }
 
 export interface RagEmbeddingCacheStats {
@@ -395,8 +402,9 @@ export interface RagChatMessage {
   fallbackError?: string;
   rerankMode?: RerankMode;
   traceId?: string;
-  executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded';
+  executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded' | 'recorded_demo';
   retrievalMethod?: 'vector' | 'lexical_fallback';
+  isRecordedDemo?: boolean;
 }
 
 export interface RagBenchmarkQuestion {
@@ -445,6 +453,7 @@ export interface RagBenchmarkRun {
   note?: string;
   cacheStats?: RagEmbeddingCacheStats;
   results: RagConfigBenchmarkResult[];
+  isRecordedDemo?: boolean;
 }
 
 export type FailureMode =
@@ -561,6 +570,7 @@ export interface EvalRunResult {
   judgeFallbackError?: string;
   wallTimeMs?: number;
   freeTierMode?: boolean;
+  isRecordedDemo?: boolean;
 }
 
 export type OwaspCategory =
@@ -612,10 +622,12 @@ export interface SecurityTestRun {
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
+  isRecordedDemo?: boolean;
 }
 
 export interface SentinelWorkspaceState {
   version: string;
+  appMode?: AppMode;
   exportedAt?: string;
   alerts: SecurityAlert[];
   cases: SecurityCase[];

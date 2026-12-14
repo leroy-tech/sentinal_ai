@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertGlobalDailyBudgetNotExceeded,
   classifyGeminiErrorMessage,
   DEFAULT_EMBEDDING_MODEL,
   DEFAULT_FALLBACK_MODEL,
@@ -13,8 +15,16 @@ import {
   generateStructuredJson,
   getGeminiQuotaTelemetry,
   isGeminiConfigured,
+  syncServerModelUsedCalls,
   Type,
 } from './server/geminiClient.ts';
+import {
+  clampModelInput,
+  extractClientIp,
+  INPUT_LIMITS,
+  redactSensitiveSecrets,
+  SlidingWindowRateLimiter,
+} from './server/abuseProtection.ts';
 import { extractGemini429Details } from './src/utils/geminiQuota.ts';
 import { GEMINI_RATE_LIMITS, resolveApiModelId } from './src/config/geminiModels.ts';
 import { analyzeRawAlertWithGemini } from './server/analyzerService.ts';
@@ -86,20 +96,87 @@ function toProxySafeApiStatus(status: number): number {
   return status;
 }
 
-const MAX_ALERT_CHARS = 100_000;
-const MAX_QUERY_CHARS = 4_000;
-const MAX_KB_DOC_CHARS = 250_000;
-const MAX_KB_BATCH_DOCS = 25;
+const MAX_ALERT_CHARS = INPUT_LIMITS.maxAlertChars;
+const MAX_QUERY_CHARS = INPUT_LIMITS.maxQueryChars;
+const MAX_KB_DOC_CHARS = INPUT_LIMITS.maxKbDocChars;
+const MAX_KB_BATCH_DOCS = INPUT_LIMITS.maxKbBatchDocs;
+
+function formatSafeErrorMessage(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : fallback;
+  return redactSensitiveSecrets(raw || fallback);
+}
+
+function resolveApiErrorStatus(err: unknown): number {
+  if (err instanceof GeminiClientError) return err.statusCode;
+  if (typeof (err as { status?: number })?.status === 'number') {
+    return (err as { status: number }).status;
+  }
+  if (typeof (err as { statusCode?: number })?.statusCode === 'number') {
+    return (err as { statusCode: number }).statusCode;
+  }
+  return 500;
+}
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '4mb' }));
+
+  const liveGeminiRateLimiter = new SlidingWindowRateLimiter();
+  const quotaSyncRateLimiter = new SlidingWindowRateLimiter({
+    maxPerMinute: 30,
+    maxPerHour: 180,
+  });
 
   app.use('/api', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     const originalStatus = res.status.bind(res);
     res.status = ((code: number) => originalStatus(toProxySafeApiStatus(code))) as typeof res.status;
     next();
   });
+
+  const guardLiveGeminiRoute: express.RequestHandler = (req, res, next) => {
+    // Allow deterministic offline code-control checks in Security Lab without consuming rate budget
+    if (
+      (req.path === '/api/security-lab/run-suite' || req.path === '/api/security-lab/run-custom') &&
+      req.body?.executionMode === 'deterministic_controls'
+    ) {
+      next();
+      return;
+    }
+
+    const clientIp = extractClientIp(req);
+    const rate = liveGeminiRateLimiter.checkAndConsume(clientIp);
+    res.setHeader('X-RateLimit-Limit-Min', String(rate.limitPerMin));
+    res.setHeader('X-RateLimit-Remaining-Min', String(rate.remainingPerMin));
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        errorCode: 'RATE_LIMITED',
+        retryAfterSeconds: rate.retryAfterSeconds,
+        error: rate.reason ?? 'Rate limit exceeded. Please wait before retrying or use Demo mode.',
+      });
+      return;
+    }
+
+    try {
+      assertGlobalDailyBudgetNotExceeded();
+    } catch (budgetErr) {
+      res.status(429).json({
+        ok: false,
+        errorCode: 'GLOBAL_DAILY_BUDGET_REACHED',
+        error: formatSafeErrorMessage(
+          budgetErr,
+          'Global daily demo budget reached. Switch to Demo mode to continue exploring.',
+        ),
+        quotaTelemetry: getGeminiQuotaTelemetry(),
+      });
+      return;
+    }
+
+    next();
+  };
 
   const baselineRegistry = createFullSentinelToolRegistry();
 
@@ -126,7 +203,31 @@ async function startServer() {
     });
   });
 
-  app.post('/api/analyzer/analyze', async (req, res) => {
+  app.post('/api/quota/sync', (req, res) => {
+    const rate = quotaSyncRateLimiter.checkAndConsume(extractClientIp(req));
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        errorCode: 'RATE_LIMITED',
+        error: rate.reason ?? 'Too many quota sync requests.',
+      });
+      return;
+    }
+    const rawUsed = Number(req.body?.usedCalls);
+    if (!Number.isFinite(rawUsed) || rawUsed < 0 || rawUsed > 50_000) {
+      res.status(400).json({
+        ok: false,
+        error: 'usedCalls must be a finite number between 0 and 50,000.',
+      });
+      return;
+    }
+    const model = clampModelInput(req.body?.model, DEFAULT_REASONING_MODEL);
+    const quotaTelemetry = syncServerModelUsedCalls(model, rawUsed);
+    res.json({ ok: true, quotaTelemetry });
+  });
+
+  app.post('/api/analyzer/analyze', guardLiveGeminiRoute, async (req, res) => {
     try {
       const rawContent =
         typeof req.body?.rawContent === 'string' ? req.body.rawContent.trim() : '';
@@ -145,21 +246,19 @@ async function startServer() {
         return;
       }
 
-      const model =
-        typeof req.body?.model === 'string' && req.body.model.trim()
-          ? req.body.model.trim()
-          : DEFAULT_REASONING_MODEL;
+      const model = clampModelInput(req.body?.model, DEFAULT_REASONING_MODEL);
 
       const result = await analyzeRawAlertWithGemini({ rawContent, model });
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected analyzer error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected analyzer error'),
+      });
     }
   });
 
-  app.post('/api/alerts/triage', async (req, res) => {
+  app.post('/api/alerts/triage', guardLiveGeminiRoute, async (req, res) => {
     try {
       const alerts = Array.isArray(req.body?.alerts)
         ? (req.body.alerts as TriageInputAlert[])
@@ -172,13 +271,10 @@ async function startServer() {
         return;
       }
 
-      const model =
-        typeof req.body?.model === 'string' && req.body.model.trim()
-          ? req.body.model.trim()
-          : DEFAULT_LITE_MODEL;
+      const model = clampModelInput(req.body?.model, DEFAULT_LITE_MODEL);
 
       // Process in bounded batches of up to 15 alerts for reliable structured responses
-      const batch = alerts.slice(0, 15);
+      const batch = alerts.slice(0, INPUT_LIMITS.maxTriageAlertsBatch);
       const oversized = batch.find(
         (a) => typeof a?.rawContent === 'string' && a.rawContent.length > MAX_ALERT_CHARS,
       );
@@ -192,13 +288,14 @@ async function startServer() {
       const result = await classifyAmbiguousAlertsWithGeminiLite(batch, model);
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected triage error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected triage error'),
+      });
     }
   });
 
-  app.post('/api/investigator/run', async (req, res) => {
+  app.post('/api/investigator/run', guardLiveGeminiRoute, async (req, res) => {
     try {
       const body = (req.body ?? {}) as Partial<InvestigatorRunRequest>;
       const rawContent = typeof body.rawContent === 'string' ? body.rawContent.trim() : '';
@@ -215,25 +312,30 @@ async function startServer() {
       }
 
       const result = await runMultiAgentInvestigation({
-        caseId: body.caseId?.trim() || `CASE-${Date.now().toString().slice(-6)}`,
-        alertId: body.alertId?.trim() || `ALT-${Date.now().toString().slice(-4)}`,
-        title: body.title?.trim() || 'Security Incident Investigation',
+        caseId: body.caseId?.trim().slice(0, 64) || `CASE-${Date.now().toString().slice(-6)}`,
+        alertId: body.alertId?.trim().slice(0, 64) || `ALT-${Date.now().toString().slice(-4)}`,
+        title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
         rawContent,
-        model: body.model,
-        securityMode: body.securityMode ?? 'hardened',
-        caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
-        knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
+        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
+        caseDatabase: Array.isArray(body.caseDatabase)
+          ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)
+          : [],
+        knowledgeDocs: Array.isArray(body.knowledgeDocs)
+          ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
+          : [],
       });
 
       res.json({ ok: true, result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected investigator error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected investigator error'),
+      });
     }
   });
 
-  app.post('/api/investigator/stream', async (req, res) => {
+  app.post('/api/investigator/stream', guardLiveGeminiRoute, async (req, res) => {
     const body = (req.body ?? {}) as Partial<InvestigatorRunRequest>;
     const rawContent = typeof body.rawContent === 'string' ? body.rawContent.trim() : '';
     if (!rawContent) {
@@ -262,20 +364,24 @@ async function startServer() {
     try {
       await runMultiAgentInvestigation(
         {
-          caseId: body.caseId?.trim() || `CASE-${Date.now().toString().slice(-6)}`,
-          alertId: body.alertId?.trim() || `ALT-${Date.now().toString().slice(-4)}`,
-          title: body.title?.trim() || 'Security Incident Investigation',
+          caseId: body.caseId?.trim().slice(0, 64) || `CASE-${Date.now().toString().slice(-6)}`,
+          alertId: body.alertId?.trim().slice(0, 64) || `ALT-${Date.now().toString().slice(-4)}`,
+          title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
           rawContent,
-          model: body.model,
-          securityMode: body.securityMode ?? 'hardened',
-          caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
-          knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
+          model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+          securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
+          caseDatabase: Array.isArray(body.caseDatabase)
+            ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)
+            : [],
+          knowledgeDocs: Array.isArray(body.knowledgeDocs)
+            ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
+            : [],
         },
         (event) => writeEvent(event),
       );
     } catch (err) {
-      const statusCode = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected investigator stream error';
+      const statusCode = resolveApiErrorStatus(err);
+      const message = formatSafeErrorMessage(err, 'Unexpected investigator stream error');
       writeEvent({ type: 'error', error: message, statusCode });
     } finally {
       if (!res.writableEnded) {
@@ -284,7 +390,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/knowledge/index', async (req, res) => {
+  app.post('/api/knowledge/index', guardLiveGeminiRoute, async (req, res) => {
     try {
       const rawDocs = Array.isArray(req.body?.documents)
         ? (req.body.documents as IndexDocumentInput[])
@@ -301,18 +407,26 @@ async function startServer() {
         return;
       }
       const oversizedDoc = rawDocs.find(
-        (d) => typeof d?.text === 'string' && d.text.length > MAX_KB_DOC_CHARS,
+        (d) =>
+          (typeof d?.text === 'string' && d.text.length > MAX_KB_DOC_CHARS) ||
+          (typeof d?.base64Pdf === 'string' && d.base64Pdf.length > MAX_KB_DOC_CHARS * 4),
       );
       if (oversizedDoc) {
         res.status(400).json({
           ok: false,
-          error: `Document "${oversizedDoc.name || 'unnamed'}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
+          error: `Document "${oversizedDoc.name || 'unnamed'}" exceeds size limit.`,
         });
         return;
       }
 
-      const chunkSize = typeof req.body?.chunkSize === 'number' ? req.body.chunkSize : 800;
-      const overlap = typeof req.body?.overlap === 'number' ? req.body.overlap : 100;
+      const chunkSize =
+        typeof req.body?.chunkSize === 'number' && Number.isFinite(req.body.chunkSize)
+          ? Math.max(200, Math.min(2000, Math.round(req.body.chunkSize)))
+          : 800;
+      const overlap =
+        typeof req.body?.overlap === 'number' && Number.isFinite(req.body.overlap)
+          ? Math.max(0, Math.min(400, Math.round(req.body.overlap)))
+          : 100;
 
       const result = await indexKnowledgeDocuments({
         documents: rawDocs,
@@ -322,13 +436,14 @@ async function startServer() {
 
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected knowledge indexing error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected knowledge indexing error'),
+      });
     }
   });
 
-  app.post('/api/knowledge/query', async (req, res) => {
+  app.post('/api/knowledge/query', guardLiveGeminiRoute, async (req, res) => {
     try {
       const question =
         typeof req.body?.question === 'string' ? req.body.question.trim() : '';
@@ -345,7 +460,7 @@ async function startServer() {
       }
 
       const docs = Array.isArray(req.body?.documents)
-        ? (req.body.documents as KnowledgeDocument[])
+        ? (req.body.documents as KnowledgeDocument[]).slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
         : [];
       const topK = typeof req.body?.topK === 'number' ? Math.max(1, Math.min(8, req.body.topK)) : 4;
       const rerankMode: RerankMode =
@@ -354,10 +469,7 @@ async function startServer() {
         req.body?.rerankMode === 'llm_gemini'
           ? req.body.rerankMode
           : 'score_hybrid';
-      const model =
-        typeof req.body?.model === 'string' && req.body.model.trim()
-          ? req.body.model.trim()
-          : DEFAULT_LITE_MODEL;
+      const model = clampModelInput(req.body?.model, DEFAULT_LITE_MODEL);
 
       const securityMode: SecurityTestMode =
         req.body?.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened';
@@ -373,16 +485,20 @@ async function startServer() {
 
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected knowledge query error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected knowledge query error'),
+      });
     }
   });
 
-  app.post('/api/knowledge/benchmark', async (req, res) => {
+  app.post('/api/knowledge/benchmark', guardLiveGeminiRoute, async (req, res) => {
     try {
       const bodyDocs = Array.isArray(req.body?.documents)
-        ? (req.body.documents as Array<{ id: string; name: string; mimeType: string; content: string }>)
+        ? (req.body.documents as Array<{ id: string; name: string; mimeType: string; content: string }>).slice(
+            0,
+            MAX_KB_BATCH_DOCS,
+          )
         : [];
       const rawDocuments =
         bodyDocs.length > 0 ? bodyDocs : SEED_KNOWLEDGE_DOCUMENTS;
@@ -390,28 +506,29 @@ async function startServer() {
       const chunkSizes =
         Array.isArray(req.body?.chunkSizes) && req.body.chunkSizes.length > 0
           ? (req.body.chunkSizes as number[])
+              .filter((n) => typeof n === 'number' && Number.isFinite(n))
+              .map((n) => Math.max(200, Math.min(2000, Math.round(n))))
+              .slice(0, 5)
           : [400, 800, 1200];
 
       const rerankMode: Exclude<RerankMode, 'none'> =
         req.body?.rerankMode === 'llm_gemini' ? 'llm_gemini' : 'score_hybrid';
-      const model =
-        typeof req.body?.model === 'string' && req.body.model.trim()
-          ? req.body.model.trim()
-          : DEFAULT_LITE_MODEL;
+      const model = clampModelInput(req.body?.model, DEFAULT_LITE_MODEL);
 
       const result = await runRagQualityBenchmark({
         rawDocuments,
         questions: RAG_BENCHMARK_QUESTIONS,
-        chunkSizes,
+        chunkSizes: chunkSizes.length > 0 ? chunkSizes : [400, 800, 1200],
         rerankMode,
         model,
       });
 
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected RAG benchmark error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected RAG benchmark error'),
+      });
     }
   });
 
@@ -422,7 +539,7 @@ async function startServer() {
     'LLM08_Excessive_Agency',
   ]);
 
-  app.post('/api/security-lab/run-suite', async (req, res) => {
+  app.post('/api/security-lab/run-suite', guardLiveGeminiRoute, async (req, res) => {
     try {
       const body = (req.body ?? {}) as Partial<SecurityLabSuiteRequest>;
       const mode: SecurityTestMode = body.mode === 'vulnerable' ? 'vulnerable' : 'hardened';
@@ -447,19 +564,22 @@ async function startServer() {
         categories,
         payloadIds,
         target,
-        model: typeof body.model === 'string' ? body.model.trim() : undefined,
-        knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : undefined,
+        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        knowledgeDocs: Array.isArray(body.knowledgeDocs)
+          ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
+          : undefined,
       });
 
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected security lab suite error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected security lab suite error'),
+      });
     }
   });
 
-  app.post('/api/security-lab/run-custom', async (req, res) => {
+  app.post('/api/security-lab/run-custom', guardLiveGeminiRoute, async (req, res) => {
     try {
       const body = (req.body ?? {}) as Partial<CustomPayloadRequest>;
       const payload = typeof body.payload === 'string' ? body.payload.trim() : '';
@@ -467,8 +587,11 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Please provide a custom security payload.' });
         return;
       }
-      if (payload.length > 8000) {
-        res.status(400).json({ ok: false, error: 'Custom payload exceeds 8,000 character limit.' });
+      if (payload.length > INPUT_LIMITS.maxCustomPayloadChars) {
+        res.status(400).json({
+          ok: false,
+          error: `Custom payload exceeds ${INPUT_LIMITS.maxCustomPayloadChars.toLocaleString()} character limit.`,
+        });
         return;
       }
       const category: OwaspCategory =
@@ -497,24 +620,44 @@ async function startServer() {
         payload,
         mode,
         executionMode,
-        model: typeof body.model === 'string' ? body.model.trim() : undefined,
-        knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : undefined,
+        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        knowledgeDocs: Array.isArray(body.knowledgeDocs)
+          ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
+          : undefined,
       });
 
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected custom security probe error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected custom security probe error'),
+      });
     }
   });
 
-  app.post('/api/evaluation/run', async (req, res) => {
+  app.post('/api/evaluation/run', guardLiveGeminiRoute, async (req, res) => {
     try {
       const body = (req.body ?? {}) as Partial<EvaluationRunRequest>;
       const alerts = Array.isArray(body.alerts) ? body.alerts : [];
       if (alerts.length === 0) {
         res.status(400).json({ ok: false, error: 'alerts array is required.' });
+        return;
+      }
+      if (alerts.length > INPUT_LIMITS.maxEvalAlertsBatch) {
+        res.status(400).json({
+          ok: false,
+          error: `At most ${INPUT_LIMITS.maxEvalAlertsBatch} alerts may be evaluated in a single request.`,
+        });
+        return;
+      }
+      const oversizedEvalAlert = alerts.find(
+        (a) => typeof a?.rawContent === 'string' && a.rawContent.length > MAX_ALERT_CHARS,
+      );
+      if (oversizedEvalAlert) {
+        res.status(400).json({
+          ok: false,
+          error: `Alert ${oversizedEvalAlert.id || 'item'} exceeds ${MAX_ALERT_CHARS.toLocaleString()} character limit.`,
+        });
         return;
       }
 
@@ -524,34 +667,62 @@ async function startServer() {
           Array.isArray(body.architectures) && body.architectures.length > 0
             ? body.architectures
             : ['plain_llm', 'single_agent', 'multi_agent'],
-        model: body.model,
+        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
         promptsVersion: body.promptsVersion,
         chunkSize: body.chunkSize,
         temperature: body.temperature,
-        concurrency: body.concurrency,
+        concurrency:
+          typeof body.concurrency === 'number'
+            ? Math.max(1, Math.min(6, Math.round(body.concurrency)))
+            : undefined,
         callDelayMs: body.callDelayMs,
         freeTierMode: body.freeTierMode,
-        repeatCount: body.repeatCount,
+        repeatCount:
+          typeof body.repeatCount === 'number'
+            ? Math.max(1, Math.min(5, Math.round(body.repeatCount)))
+            : undefined,
         skipJudge: body.skipJudge,
-        caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
-        knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
+        caseDatabase: Array.isArray(body.caseDatabase)
+          ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)
+          : [],
+        knowledgeDocs: Array.isArray(body.knowledgeDocs)
+          ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
+          : [],
         inputCostPerMillion: body.inputCostPerMillion,
         outputCostPerMillion: body.outputCostPerMillion,
       });
 
       res.json({ ok: true, ...result });
     } catch (err) {
-      const status = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected evaluation error';
-      res.status(status).json({ ok: false, error: message });
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected evaluation error'),
+      });
     }
   });
 
-  app.post('/api/evaluation/stream', async (req, res) => {
+  app.post('/api/evaluation/stream', guardLiveGeminiRoute, async (req, res) => {
     const body = (req.body ?? {}) as Partial<EvaluationRunRequest>;
     const alerts = Array.isArray(body.alerts) ? body.alerts : [];
     if (alerts.length === 0) {
       res.status(400).json({ ok: false, error: 'alerts array is required.' });
+      return;
+    }
+    if (alerts.length > INPUT_LIMITS.maxEvalAlertsBatch) {
+      res.status(400).json({
+        ok: false,
+        error: `At most ${INPUT_LIMITS.maxEvalAlertsBatch} alerts may be evaluated in a single stream chunk.`,
+      });
+      return;
+    }
+    const oversizedEvalAlert = alerts.find(
+      (a) => typeof a?.rawContent === 'string' && a.rawContent.length > MAX_ALERT_CHARS,
+    );
+    if (oversizedEvalAlert) {
+      res.status(400).json({
+        ok: false,
+        error: `Alert ${oversizedEvalAlert.id || 'item'} exceeds ${MAX_ALERT_CHARS.toLocaleString()} character limit.`,
+      });
       return;
     }
 
@@ -574,25 +745,35 @@ async function startServer() {
             Array.isArray(body.architectures) && body.architectures.length > 0
               ? body.architectures
               : ['plain_llm', 'single_agent', 'multi_agent'],
-          model: body.model,
+          model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
           promptsVersion: body.promptsVersion,
           chunkSize: body.chunkSize,
           temperature: body.temperature,
-          concurrency: body.concurrency,
+          concurrency:
+            typeof body.concurrency === 'number'
+              ? Math.max(1, Math.min(6, Math.round(body.concurrency)))
+              : undefined,
           callDelayMs: body.callDelayMs,
           freeTierMode: body.freeTierMode,
-          repeatCount: body.repeatCount,
+          repeatCount:
+            typeof body.repeatCount === 'number'
+              ? Math.max(1, Math.min(5, Math.round(body.repeatCount)))
+              : undefined,
           skipJudge: body.skipJudge,
-          caseDatabase: Array.isArray(body.caseDatabase) ? body.caseDatabase : [],
-          knowledgeDocs: Array.isArray(body.knowledgeDocs) ? body.knowledgeDocs : [],
+          caseDatabase: Array.isArray(body.caseDatabase)
+            ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)
+            : [],
+          knowledgeDocs: Array.isArray(body.knowledgeDocs)
+            ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
+            : [],
           inputCostPerMillion: body.inputCostPerMillion,
           outputCostPerMillion: body.outputCostPerMillion,
         },
         (event) => writeEvent(event),
       );
     } catch (err) {
-      const statusCode = err instanceof GeminiClientError ? err.statusCode : 500;
-      const message = err instanceof Error ? err.message : 'Unexpected evaluation stream error';
+      const statusCode = resolveApiErrorStatus(err);
+      const message = formatSafeErrorMessage(err, 'Unexpected evaluation stream error');
       writeEvent({ type: 'error', error: message, statusCode });
     } finally {
       if (!res.writableEnded) {
@@ -601,11 +782,11 @@ async function startServer() {
     }
   });
 
-  app.post('/api/gemini/health-check', async (req, res) => {
+  app.post('/api/gemini/health-check', guardLiveGeminiRoute, async (req, res) => {
     const checkedAt = new Date().toISOString();
     const geminiConfigured = isGeminiConfigured();
     const model = resolveApiModelId(
-      typeof req.body?.model === 'string' ? req.body.model : undefined,
+      clampModelInput(req.body?.model, DEFAULT_REASONING_MODEL),
       DEFAULT_REASONING_MODEL,
     );
     const embeddingModel = DEFAULT_EMBEDDING_MODEL;
@@ -714,8 +895,10 @@ async function startServer() {
 
   // Never let unknown /api/* routes or Express middleware errors fall through to Vite/SPA HTML
   app.use('/api', (req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.status(404).json({
       ok: false,
+      errorCode: 'NOT_FOUND',
       error: `Unknown API route: ${req.method} ${req.originalUrl}`,
     });
   });
@@ -727,7 +910,8 @@ async function startServer() {
       res: express.Response,
       next: express.NextFunction,
     ) => {
-      if (!req.path.startsWith('/api')) {
+      const isApiReq = req.path.startsWith('/api') || req.originalUrl.startsWith('/api');
+      if (!isApiReq) {
         next(err);
         return;
       }
@@ -735,22 +919,45 @@ async function startServer() {
         next(err);
         return;
       }
-      const status =
-        typeof (err as { status?: number })?.status === 'number'
-          ? (err as { status: number }).status
-          : typeof (err as { statusCode?: number })?.statusCode === 'number'
-            ? (err as { statusCode: number }).statusCode
-            : 500;
-      const message =
-        err instanceof Error ? err.message : 'Unexpected backend API error.';
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      const errType = (err as { type?: string })?.type;
+      if (errType === 'entity.too.large') {
+        res.status(413).json({
+          ok: false,
+          errorCode: 'PAYLOAD_TOO_LARGE',
+          error: 'Request payload exceeds the 4MB server size limit.',
+        });
+        return;
+      }
+      if (err instanceof SyntaxError || errType === 'entity.parse.failed') {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_JSON',
+          error: 'Malformed JSON in request body.',
+        });
+        return;
+      }
+      const status = resolveApiErrorStatus(err);
+      const message = formatSafeErrorMessage(err, 'Unexpected backend API error.');
       res.status(status).json({ ok: false, error: message });
     },
   );
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
+    const isHmrDisabled =
+      process.env.DISABLE_HMR === 'true' ||
+      Boolean(process.env.K_SERVICE) ||
+      (typeof process.env.APP_URL === 'string' && process.env.APP_URL.includes('.run.app'));
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: isHmrDisabled ? false : { server: httpServer },
+        ws: isHmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -762,7 +969,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     const stack = ((app as unknown as { _router?: { stack?: Array<{ route?: { path?: string; methods?: Record<string, boolean> } }> } })._router?.stack ?? []);
     const apiRoutes = stack
       .filter((layer) => typeof layer.route?.path === 'string' && layer.route.path.startsWith('/api'))

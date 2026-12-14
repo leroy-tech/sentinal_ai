@@ -29,10 +29,11 @@ import type {
   RerankMode,
   RetrievedChunk,
 } from '../../types/sentinel';
-import { tokenizeSearchTerms } from './ragEngine';
+import { buildLocalKnowledgeChunks, tokenizeSearchTerms } from './ragEngine';
 import { SAMPLE_QA_CHIPS, SEED_KNOWLEDGE_DOCUMENTS } from './seedKnowledge';
 import { RagQualityBenchmarkPanel } from './RagQualityBenchmarkPanel';
-import { parseApiJson } from '../../utils/apiResponse';
+import { buildDemoRagAnswer } from '../../core/recordedDemoData';
+import { formatFriendlyApiError, parseApiJson } from '../../utils/apiResponse';
 
 interface GroundedQueryResponse {
   answer: string;
@@ -55,7 +56,11 @@ interface GroundedQueryResponse {
   fallbackError?: string;
   rerankMode: RerankMode;
   trace?: ExecutionTrace;
-  executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded';
+  executionOrigin?:
+    | 'live_gemini'
+    | 'deterministic_refusal'
+    | 'retrieval_only_degraded'
+    | 'recorded_demo';
   retrievalMethod?: 'vector' | 'lexical_fallback';
 }
 
@@ -96,6 +101,7 @@ function renderHighlightedText(text: string, query: string) {
 
 export function KnowledgeBaseView() {
   const {
+    isDemoMode,
     workspace,
     upsertKnowledgeDocs,
     removeKnowledgeDoc,
@@ -168,6 +174,37 @@ export function KnowledgeBaseView() {
   const handleSeedCorpus = async () => {
     setIsIndexing(true);
     setEmbeddingNote(null);
+    if (isDemoMode) {
+      const now = new Date().toISOString();
+      const overlap = Math.min(100, Math.floor(chunkSize * 0.25));
+      const docs: KnowledgeDocument[] = SEED_KNOWLEDGE_DOCUMENTS.map((d) => {
+        const chunks = buildLocalKnowledgeChunks(d.id, d.name, d.content, chunkSize, overlap);
+        return {
+          id: d.id,
+          name: d.name,
+          mimeType: d.mimeType,
+          uploadedAt: now,
+          charCount: d.content.length,
+          chunkCount: chunks.length,
+          chunkSize,
+          rawText: d.content,
+          chunks,
+          isRecordedDemo: true,
+        };
+      });
+      upsertKnowledgeDocs(docs, false);
+      setLastCacheStats(null);
+      setEmbeddingNote(
+        'Demo mode: loaded 6 advisories locally using lexical indexing (0 Gemini embedding calls spent).',
+      );
+      notify(
+        'success',
+        `Demo mode: loaded ${docs.length} threat reports (${docs.reduce((s, d) => s + d.chunkCount, 0)} chunks at ${chunkSize} chars, 0 API calls).`,
+      );
+      setIsIndexing(false);
+      return;
+    }
+
     try {
       const res = await fetch('/api/knowledge/index', {
         method: 'POST',
@@ -210,7 +247,7 @@ export function KnowledgeBaseView() {
         `Loaded ${json.documents.length} threat reports (${chunksSum} chunks at ${chunkSize} chars · ${modeLabel}).`,
       );
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to seed threat reports.');
+      notify('error', formatFriendlyApiError(err, 'Knowledge Base seeding'));
     } finally {
       setIsIndexing(false);
     }
@@ -223,6 +260,55 @@ export function KnowledgeBaseView() {
 
     setIsIndexing(true);
     setEmbeddingNote(null);
+    if (isDemoMode) {
+      try {
+        const now = new Date().toISOString();
+        const overlap = Math.min(100, Math.floor(chunkSize * 0.25));
+        const localDocs: KnowledgeDocument[] = [];
+        for (const file of files) {
+          const isPdf =
+            file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+          if (isPdf) {
+            notify(
+              'error',
+              `Demo mode cannot parse binary PDF "${file.name}" client-side without calling the backend. Upload .txt/.md in Demo mode or switch to Live mode.`,
+            );
+            continue;
+          }
+          const text = await file.text();
+          const docId = `doc_demo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+          const chunks = buildLocalKnowledgeChunks(docId, file.name, text, chunkSize, overlap);
+          localDocs.push({
+            id: docId,
+            name: file.name,
+            mimeType: file.name.toLowerCase().endsWith('.md') ? 'text/markdown' : 'text/plain',
+            uploadedAt: now,
+            charCount: text.length,
+            chunkCount: chunks.length,
+            chunkSize,
+            rawText: text,
+            chunks,
+            isRecordedDemo: true,
+          });
+        }
+        if (localDocs.length > 0) {
+          upsertKnowledgeDocs(localDocs, false);
+          setEmbeddingNote(
+            'Demo mode: indexed uploaded text/markdown files locally (0 API calls).',
+          );
+          notify(
+            'success',
+            `Demo mode: indexed ${localDocs.length} file${localDocs.length === 1 ? '' : 's'} locally.`,
+          );
+        }
+      } catch (err) {
+        notify('error', formatFriendlyApiError(err, 'File upload'));
+      } finally {
+        setIsIndexing(false);
+      }
+      return;
+    }
+
     try {
       const inputs = await Promise.all(
         files.map(async (file) => {
@@ -274,7 +360,7 @@ export function KnowledgeBaseView() {
         `Indexed ${json.documents.length} uploaded document${json.documents.length === 1 ? '' : 's'} into Knowledge Base.`,
       );
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Unable to parse uploaded file.');
+      notify('error', formatFriendlyApiError(err, 'Knowledge Base upload'));
     } finally {
       setIsIndexing(false);
     }
@@ -284,6 +370,33 @@ export function KnowledgeBaseView() {
     if (workspace.knowledgeDocs.length === 0) return;
     setIsIndexing(true);
     setEmbeddingNote(null);
+    if (isDemoMode) {
+      const seedById = new Map(SEED_KNOWLEDGE_DOCUMENTS.map((d) => [d.id, d.content]));
+      const overlap = Math.min(100, Math.floor(newChunkSize * 0.25));
+      const docs: KnowledgeDocument[] = workspace.knowledgeDocs.map((doc) => {
+        const raw =
+          doc.rawText ?? seedById.get(doc.id) ?? doc.chunks.map((c) => c.text).join('\n\n');
+        const chunks = buildLocalKnowledgeChunks(doc.id, doc.name, raw, newChunkSize, overlap);
+        return {
+          ...doc,
+          charCount: raw.length,
+          chunkCount: chunks.length,
+          chunkSize: newChunkSize,
+          rawText: raw,
+          chunks,
+          isRecordedDemo: true,
+        };
+      });
+      upsertKnowledgeDocs(docs, true);
+      setEmbeddingNote('Demo mode: re-indexed corpus locally (0 Gemini embedding calls).');
+      notify(
+        'success',
+        `Demo mode: re-indexed ${docs.length} docs into ${docs.reduce((s, d) => s + d.chunkCount, 0)} chunks (${newChunkSize} chars).`,
+      );
+      setIsIndexing(false);
+      return;
+    }
+
     try {
       // Use stored original rawText when available to avoid duplicating chunk overlap regions
       const seedById = new Map(SEED_KNOWLEDGE_DOCUMENTS.map((d) => [d.id, d.content]));
@@ -324,7 +437,7 @@ export function KnowledgeBaseView() {
         `Re-indexed ${json.documents.length} documents into ${chunksSum} chunks (${newChunkSize} chars).`,
       );
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Re-index failed.');
+      notify('error', formatFriendlyApiError(err, 'Knowledge Base re-index'));
     } finally {
       setIsIndexing(false);
     }
@@ -345,6 +458,47 @@ export function KnowledgeBaseView() {
     setQueryError(null);
     setInspectedChunk(null);
     setQuestion('');
+
+    if (isDemoMode) {
+      const demo = buildDemoRagAnswer({
+        question: trimmed,
+        docs: workspace.knowledgeDocs,
+        topK,
+        rerankMode: effectiveRerankMode,
+      });
+      const now = new Date().toISOString();
+      const userMsgId = `rag_u_${Date.now().toString(36)}`;
+      const assistantMsgId = `rag_a_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      appendRagChatMessages([
+        {
+          id: userMsgId,
+          role: 'user',
+          text: trimmed,
+          timestamp: now,
+          isRecordedDemo: true,
+        },
+        {
+          id: assistantMsgId,
+          role: 'assistant',
+          text: demo.answer,
+          timestamp: now,
+          grounded: demo.grounded,
+          refused: demo.refused,
+          citations: demo.citations,
+          retrievedChunks: demo.retrievedChunks,
+          latencyMs: demo.latencyMs,
+          modelUsed: demo.modelUsed,
+          rerankMode: demo.rerankMode,
+          executionOrigin: demo.executionOrigin,
+          retrievalMethod: demo.retrievalMethod,
+          isRecordedDemo: true,
+        },
+      ]);
+      setSelectedAssistantMsgId(assistantMsgId);
+      setSelectedRetrievedId(demo.retrievedChunks?.[0]?.chunkId ?? null);
+      setIsQuerying(false);
+      return;
+    }
 
     try {
       const res = await fetch('/api/knowledge/query', {
@@ -408,7 +562,7 @@ export function KnowledgeBaseView() {
       setSelectedAssistantMsgId(assistantMsgId);
       setSelectedRetrievedId(payload.retrievedChunks[0]?.chunkId ?? null);
     } catch (err) {
-      setQueryError(err instanceof Error ? err.message : 'Knowledge Base query failed.');
+      setQueryError(formatFriendlyApiError(err, 'Knowledge Base query'));
     } finally {
       setIsQuerying(false);
     }
@@ -429,9 +583,14 @@ export function KnowledgeBaseView() {
       <section className="bg-[#111827] border border-slate-800 rounded-lg p-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs font-medium text-sky-400">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-400">
               <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Module 2 · Retrieval-Augmented Threat Intelligence</span>
+              {(isDemoMode || workspace.knowledgeDocs.some((d) => d.isRecordedDemo)) && (
+                <span className="px-2 py-0.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
+                  Recorded demo data
+                </span>
+              )}
             </div>
             <h2 className="text-xl font-semibold text-slate-100">
               Security Knowledge Base (RAG)
@@ -798,21 +957,25 @@ export function KnowledgeBaseView() {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
-                              {msg.executionOrigin && (
+                              {(msg.executionOrigin || msg.isRecordedDemo) && (
                                 <span
                                   className={`px-1.5 py-0.5 text-[10px] rounded border ${
-                                    msg.executionOrigin === 'live_gemini'
-                                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                                      : msg.executionOrigin === 'deterministic_refusal'
-                                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                    msg.executionOrigin === 'recorded_demo' || msg.isRecordedDemo
+                                      ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                                      : msg.executionOrigin === 'live_gemini'
+                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                        : msg.executionOrigin === 'deterministic_refusal'
+                                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                          : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                                   }`}
                                 >
-                                  {msg.executionOrigin === 'live_gemini'
-                                    ? 'Live Gemini'
-                                    : msg.executionOrigin === 'deterministic_refusal'
-                                      ? 'Deterministic Refusal'
-                                      : 'Fallback / Retrieval Only'}
+                                  {msg.executionOrigin === 'recorded_demo' || msg.isRecordedDemo
+                                    ? 'Recorded demo data'
+                                    : msg.executionOrigin === 'live_gemini'
+                                      ? 'Live Gemini'
+                                      : msg.executionOrigin === 'deterministic_refusal'
+                                        ? 'Deterministic Refusal'
+                                        : 'Fallback / Retrieval Only'}
                                 </span>
                               )}
                               {msg.retrievalMethod && (

@@ -1,8 +1,10 @@
 import {
   Activity,
   CheckCircle2,
+  Database,
   KeyRound,
   Loader2,
+  Radio,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -19,11 +21,15 @@ export function SettingsModal() {
   const {
     settingsOpen,
     setSettingsOpen,
+    appMode,
+    isDemoMode,
+    switchAppMode,
     workspace,
     setWorkspace,
     setSecurityMode,
     setFreeTierMode,
     serverHealth,
+    healthError,
     geminiProbeResult,
     isTestingGemini,
     testGeminiConnection,
@@ -33,6 +39,8 @@ export function SettingsModal() {
 
   const isKeyConfigured = Boolean(serverHealth?.geminiConfigured);
   const liveVerified = Boolean(isKeyConfigured && geminiProbeResult?.ok);
+  const globalBudget = serverHealth?.quotaTelemetry?.globalDailyBudget;
+  const globalRemaining = serverHealth?.quotaTelemetry?.globalDailyRemaining;
 
   return (
     <div
@@ -46,10 +54,10 @@ export function SettingsModal() {
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-[#0F172A]">
           <div>
             <h2 id="settings-modal-title" className="text-base font-semibold text-slate-100">
-              Platform Settings & Gemini Connectivity
+              Platform Settings &amp; Demo / Live Mode
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Inspect runtime mode, switch active reasoning models, and probe live API endpoints.
+              Switch between zero-quota Recorded demo data and Live server-side Gemini mode.
             </p>
           </div>
           <button
@@ -63,19 +71,64 @@ export function SettingsModal() {
         </div>
 
         <div className="p-5 space-y-5 max-h-[82vh] overflow-y-auto text-xs">
+          {/* Demo Mode vs Live Mode Selector */}
+          <div className="p-3.5 rounded-lg bg-[#0B1120] border border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">Workspace Execution Mode</span>
+              <span className="font-mono text-[11px] text-slate-400">
+                {isDemoMode ? 'Zero API quota spend' : 'Server-side Gemini API'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => switchAppMode('demo')}
+                className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg border text-xs font-medium transition-colors ${
+                  appMode === 'demo'
+                    ? 'bg-sky-500/20 border-sky-500/40 text-sky-300'
+                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Demo mode (Default)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchAppMode('live')}
+                className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg border text-xs font-medium transition-colors ${
+                  appMode === 'live'
+                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Live mode (Requires Key)</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Demo mode serves pre-saved investigation traces, evaluation baselines, RAG benchmarks,
+              and security lab runs labeled as <strong className="text-slate-200">Recorded demo data</strong>.
+              Live mode preserves a separate workspace and sends requests through the Express proxy.
+            </p>
+          </div>
+
           {/* Runtime Mode Banner */}
           <div
             className={`p-3.5 rounded-lg border flex items-start justify-between gap-3 ${
-              liveVerified
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                : isKeyConfigured
-                  ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
-                  : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+              healthError
+                ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                : liveVerified
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                  : isKeyConfigured
+                    ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
             }`}
           >
             <div className="space-y-1">
               <div className="font-semibold flex items-center gap-2">
-                {liveVerified ? (
+                {healthError ? (
+                  <XCircle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+                ) : liveVerified ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 ) : isKeyConfigured ? (
                   <Activity className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
@@ -83,20 +136,29 @@ export function SettingsModal() {
                   <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
                 )}
                 <span>
-                  {liveVerified
-                    ? 'Live Gemini Mode Verified (Generation + Embeddings)'
-                    : isKeyConfigured
-                      ? 'Gemini API Key Detected — Run Connection Test to Verify'
-                      : 'Deterministic / Fallback Mode (GEMINI_API_KEY Not Configured)'}
+                  {healthError
+                    ? 'Backend Server Unreachable'
+                    : liveVerified
+                      ? 'Live Gemini Mode Verified (Generation + Embeddings)'
+                      : isKeyConfigured
+                        ? 'Server GEMINI_API_KEY Detected — Ready for Live Mode'
+                        : 'GEMINI_API_KEY Not Configured on Server'}
                 </span>
               </div>
               <p className="text-[11px] opacity-90 leading-relaxed">
-                {liveVerified
-                  ? 'Both structured reasoning and vector embeddings responded cleanly from Gemini.'
-                  : isKeyConfigured
-                    ? 'Server has GEMINI_API_KEY configured. Click "Test Gemini connection" below to probe both models.'
-                    : 'Deterministic analyzers, rule triage, BM25/lexical retrieval, and security control audits run locally. Live LLM workflows require a key in Settings > Secrets.'}
+                {healthError
+                  ? healthError
+                  : liveVerified
+                    ? 'Both structured reasoning and vector embeddings responded cleanly from Gemini.'
+                    : isKeyConfigured
+                      ? 'Server has GEMINI_API_KEY configured. Switch to Live mode or click "Test Gemini connection" below to probe both models.'
+                      : 'Demo mode and deterministic local checks work without a key. To enable Live mode, configure GEMINI_API_KEY in AI Studio Secrets.'}
               </p>
+              {typeof globalBudget === 'number' && typeof globalRemaining === 'number' && (
+                <p className="text-[11px] font-mono text-slate-300 pt-1">
+                  Server global daily live-call budget remaining: {globalRemaining} / {globalBudget}
+                </p>
+              )}
             </div>
           </div>
 
@@ -107,10 +169,10 @@ export function SettingsModal() {
               <span>Server-Managed Credentials</span>
             </div>
             <p className="text-slate-400 leading-relaxed">
-              SentinelAI never accepts or stores API keys in browser code. To add or rotate{' '}
+              SentinelAI never reads, stores, or accepts API keys in browser code. To add or rotate{' '}
               <span className="font-mono text-slate-200">GEMINI_API_KEY</span>, open{' '}
               <strong className="text-slate-200">Settings &gt; Secrets</strong> in AI Studio, add the
-              secret, and click <strong className="text-slate-200">Test Gemini connection</strong>.
+              secret server-side, and click <strong className="text-slate-200">Test Gemini connection</strong>.
             </p>
           </div>
 

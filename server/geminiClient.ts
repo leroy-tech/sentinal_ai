@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   GoogleGenAI,
   ThinkingLevel,
@@ -14,13 +16,25 @@ import {
   resolveApiModelId,
 } from '../src/config/geminiModels.ts';
 import {
+  createModelExhaustionRecord,
+  DEFAULT_DAILY_QUOTA_BUDGET,
   extractGemini429Details,
+  formatDailyExhaustedMessage,
+  getPacificDateKey,
+  mergeAndPruneExhaustedModels,
+  parseQuotaLimitNumber,
   type Gemini429Details,
   type GeminiQuotaTelemetry,
+  type ModelQuotaExhaustionRecord,
 } from '../src/utils/geminiQuota.ts';
+import {
+  formatGlobalDailyBudgetMessage,
+  getGlobalDailyCallBudget,
+  redactSensitiveSecrets,
+} from './abuseProtection.ts';
 
 export { ThinkingLevel, Type };
-export type { Gemini429Details, GeminiQuotaTelemetry };
+export type { Gemini429Details, GeminiQuotaTelemetry, ModelQuotaExhaustionRecord };
 
 export const DEFAULT_REASONING_MODEL = GEMINI_MODELS.generation;
 export const DEFAULT_LITE_MODEL = GEMINI_MODELS.lite;
@@ -70,47 +84,294 @@ export interface FunctionCallingTurnOptions {
 export class GeminiClientError extends Error {
   statusCode: number;
   retryable: boolean;
+  quotaExhaustedBlock: boolean;
 
-  constructor(message: string, statusCode = 500, retryable = false) {
+  constructor(
+    message: string,
+    statusCode = 500,
+    retryable = false,
+    options?: { quotaExhaustedBlock?: boolean },
+  ) {
     super(message);
     this.name = 'GeminiClientError';
     this.statusCode = statusCode;
     this.retryable = retryable;
+    this.quotaExhaustedBlock = Boolean(options?.quotaExhaustedBlock);
   }
 }
 
 let cachedClient: GoogleGenAI | null = null;
+let testClientOverride: GoogleGenAI | null = null;
 
-const quotaTelemetryState: GeminiQuotaTelemetry = {
-  liveCallsAttempted: 0,
-  liveCallsSucceeded: 0,
-  liveCalls429: 0,
-  last429: null,
-};
+interface PersistedQuotaState {
+  datePt: string;
+  liveCallsAttempted: number;
+  liveCallsSucceeded: number;
+  liveCalls429: number;
+  countsByModel: Record<string, number>;
+  limitsByModel: Record<string, number>;
+  manualSyncRevision: number;
+  last429: Gemini429Details | null;
+  exhaustedModels: Record<string, ModelQuotaExhaustionRecord>;
+}
 
-export function getGeminiQuotaTelemetry(): GeminiQuotaTelemetry {
+export function getServerQuotaStateFilePath(): string {
+  const custom = process.env.SENTINEL_QUOTA_STATE_FILE?.trim();
+  return custom || path.resolve(process.cwd(), '.sentinel-quota-state.json');
+}
+
+function createFreshQuotaState(nowMs = Date.now()): PersistedQuotaState {
   return {
-    liveCallsAttempted: quotaTelemetryState.liveCallsAttempted,
-    liveCallsSucceeded: quotaTelemetryState.liveCallsSucceeded,
-    liveCalls429: quotaTelemetryState.liveCalls429,
-    last429: quotaTelemetryState.last429 ? { ...quotaTelemetryState.last429 } : null,
+    datePt: getPacificDateKey(nowMs),
+    liveCallsAttempted: 0,
+    liveCallsSucceeded: 0,
+    liveCalls429: 0,
+    countsByModel: {},
+    limitsByModel: {},
+    manualSyncRevision: 0,
+    last429: null,
+    exhaustedModels: {},
   };
 }
 
-function recordGeminiSdkAttempt(activeModel: string): void {
-  quotaTelemetryState.liveCallsAttempted += 1;
-  void activeModel;
+let loadedQuotaFilePath: string | null = null;
+let quotaTelemetryState: PersistedQuotaState = createFreshQuotaState();
+
+function saveQuotaStateToDisk(): void {
+  const filePath = getServerQuotaStateFilePath();
+  try {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(filePath, JSON.stringify(quotaTelemetryState, null, 2), 'utf-8');
+    loadedQuotaFilePath = filePath;
+  } catch {
+    // Do not crash inference if filesystem is temporarily read-only
+  }
+}
+
+function ensureQuotaStateLoaded(nowMs = Date.now()): PersistedQuotaState {
+  const targetPath = getServerQuotaStateFilePath();
+  if (loadedQuotaFilePath !== targetPath) {
+    loadedQuotaFilePath = targetPath;
+    quotaTelemetryState = createFreshQuotaState(nowMs);
+    try {
+      if (fs.existsSync(targetPath)) {
+        const raw = fs.readFileSync(targetPath, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<PersistedQuotaState>;
+        if (parsed && typeof parsed === 'object') {
+          const countsByModel: Record<string, number> = {};
+          if (parsed.countsByModel && typeof parsed.countsByModel === 'object') {
+            for (const [k, v] of Object.entries(parsed.countsByModel)) {
+              if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+                countsByModel[resolveApiModelId(k, k)] = Math.round(v);
+              }
+            }
+          }
+          const limitsByModel: Record<string, number> = {};
+          if (parsed.limitsByModel && typeof parsed.limitsByModel === 'object') {
+            for (const [k, v] of Object.entries(parsed.limitsByModel)) {
+              if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+                limitsByModel[resolveApiModelId(k, k)] = Math.round(v);
+              }
+            }
+          }
+          quotaTelemetryState = {
+            datePt: typeof parsed.datePt === 'string' && parsed.datePt ? parsed.datePt : getPacificDateKey(nowMs),
+            liveCallsAttempted:
+              typeof parsed.liveCallsAttempted === 'number' && parsed.liveCallsAttempted >= 0
+                ? parsed.liveCallsAttempted
+                : 0,
+            liveCallsSucceeded:
+              typeof parsed.liveCallsSucceeded === 'number' && parsed.liveCallsSucceeded >= 0
+                ? parsed.liveCallsSucceeded
+                : 0,
+            liveCalls429:
+              typeof parsed.liveCalls429 === 'number' && parsed.liveCalls429 >= 0
+                ? parsed.liveCalls429
+                : 0,
+            countsByModel,
+            limitsByModel,
+            manualSyncRevision:
+              typeof parsed.manualSyncRevision === 'number' && parsed.manualSyncRevision >= 0
+                ? parsed.manualSyncRevision
+                : 0,
+            last429: parsed.last429 ?? null,
+            exhaustedModels: mergeAndPruneExhaustedModels(parsed.exhaustedModels ?? {}, undefined, nowMs),
+          };
+        }
+      }
+    } catch {
+      quotaTelemetryState = createFreshQuotaState(nowMs);
+    }
+  }
+
+  const todayPt = getPacificDateKey(nowMs);
+  if (quotaTelemetryState.datePt !== todayPt) {
+    quotaTelemetryState = {
+      ...createFreshQuotaState(nowMs),
+      datePt: todayPt,
+      exhaustedModels: mergeAndPruneExhaustedModels(quotaTelemetryState.exhaustedModels, undefined, nowMs),
+    };
+    saveQuotaStateToDisk();
+  }
+
+  return quotaTelemetryState;
+}
+
+export function setGeminiClientForTests(mockClient: GoogleGenAI | null): void {
+  testClientOverride = mockClient;
+  if (!mockClient) {
+    cachedClient = null;
+  }
+}
+
+export function reloadServerQuotaStateFromDisk(nowMs = Date.now()): GeminiQuotaTelemetry {
+  loadedQuotaFilePath = null;
+  ensureQuotaStateLoaded(nowMs);
+  return getGeminiQuotaTelemetry(nowMs);
+}
+
+export function getServerExhaustedModels(
+  nowMs = Date.now(),
+): Record<string, ModelQuotaExhaustionRecord> {
+  const state = ensureQuotaStateLoaded(nowMs);
+  const pruned = mergeAndPruneExhaustedModels(state.exhaustedModels ?? {}, undefined, nowMs);
+  if (Object.keys(pruned).length !== Object.keys(state.exhaustedModels ?? {}).length) {
+    state.exhaustedModels = pruned;
+    saveQuotaStateToDisk();
+  }
+  return Object.fromEntries(
+    Object.entries(pruned).map(([model, rec]) => [model, { ...rec }]),
+  );
+}
+
+export function markServerModelExhaustedIfDaily429(
+  err: unknown,
+  activeModel: string,
+  nowMs = Date.now(),
+): ModelQuotaExhaustionRecord | null {
+  const details =
+    typeof err === 'object' &&
+    err !== null &&
+    'quotaName' in err &&
+    'rawMessage' in err &&
+    'model' in err
+      ? (err as Gemini429Details)
+      : extractGemini429Details(err, activeModel);
+
+  const record = createModelExhaustionRecord(details ?? err, activeModel, nowMs);
+  if (!record) return null;
+
+  const state = ensureQuotaStateLoaded(nowMs);
+  const limit = parseQuotaLimitNumber(details?.quotaLimit) ?? DEFAULT_DAILY_QUOTA_BUDGET;
+  state.limitsByModel[record.model] = Math.max(state.limitsByModel[record.model] ?? 0, limit);
+  state.countsByModel[record.model] = Math.max(state.countsByModel[record.model] ?? 0, limit);
+  state.exhaustedModels = mergeAndPruneExhaustedModels(
+    state.exhaustedModels ?? {},
+    { [record.model]: record },
+    nowMs,
+  );
+  saveQuotaStateToDisk();
+  return { ...record };
+}
+
+export function assertServerModelNotExhausted(model: string, nowMs = Date.now()): void {
+  const activeMap = getServerExhaustedModels(nowMs);
+  const resolved = resolveApiModelId(model, model);
+  const record = activeMap[resolved] ?? activeMap[model];
+  if (record && record.exhaustedUntilMs > nowMs) {
+    throw new GeminiClientError(
+      formatDailyExhaustedMessage(record.exhaustedUntilMs),
+      429,
+      false,
+      { quotaExhaustedBlock: true },
+    );
+  }
+}
+
+export function clearServerQuotaExhaustionForTests(nowMs = Date.now()): void {
+  quotaTelemetryState = createFreshQuotaState(nowMs);
+  loadedQuotaFilePath = getServerQuotaStateFilePath();
+  saveQuotaStateToDisk();
+}
+
+export function syncServerModelUsedCalls(
+  model: string,
+  usedCalls: number,
+  nowMs = Date.now(),
+): GeminiQuotaTelemetry {
+  const state = ensureQuotaStateLoaded(nowMs);
+  const resolved = resolveApiModelId(model, DEFAULT_REASONING_MODEL);
+  const sanitized = Math.max(0, Math.min(50_000, Math.round(usedCalls || 0)));
+  const activeExhaustion = getServerExhaustedModels(nowMs)[resolved];
+  const activeLimit = state.limitsByModel[resolved] ?? DEFAULT_DAILY_QUOTA_BUDGET;
+
+  state.countsByModel[resolved] = activeExhaustion
+    ? Math.max(sanitized, activeLimit)
+    : sanitized;
+  state.manualSyncRevision += 1;
+  saveQuotaStateToDisk();
+  return getGeminiQuotaTelemetry(nowMs);
+}
+
+export function assertGlobalDailyBudgetNotExceeded(nowMs = Date.now()): void {
+  const state = ensureQuotaStateLoaded(nowMs);
+  const budget = getGlobalDailyCallBudget();
+  if (state.liveCallsAttempted >= budget) {
+    throw new GeminiClientError(
+      formatGlobalDailyBudgetMessage(state.liveCallsAttempted, budget),
+      429,
+      false,
+      { quotaExhaustedBlock: true },
+    );
+  }
+}
+
+export function getGeminiQuotaTelemetry(nowMs = Date.now()): GeminiQuotaTelemetry {
+  const state = ensureQuotaStateLoaded(nowMs);
+  const globalDailyBudget = getGlobalDailyCallBudget();
+  const globalDailyRemaining = Math.max(0, globalDailyBudget - state.liveCallsAttempted);
+  return {
+    datePt: state.datePt,
+    liveCallsAttempted: state.liveCallsAttempted,
+    liveCallsSucceeded: state.liveCallsSucceeded,
+    liveCalls429: state.liveCalls429,
+    globalDailyBudget,
+    globalDailyRemaining,
+    countsByModel: { ...state.countsByModel },
+    limitsByModel: { ...state.limitsByModel },
+    manualSyncRevision: state.manualSyncRevision,
+    last429: state.last429 ? { ...state.last429 } : null,
+    exhaustedModels: getServerExhaustedModels(nowMs),
+  };
+}
+
+export function recordGeminiSdkAttempt(activeModel: string, nowMs = Date.now()): void {
+  const state = ensureQuotaStateLoaded(nowMs);
+  const resolved = resolveApiModelId(activeModel, activeModel || DEFAULT_REASONING_MODEL);
+  state.liveCallsAttempted += 1;
+  state.countsByModel[resolved] = (state.countsByModel[resolved] ?? 0) + 1;
+  saveQuotaStateToDisk();
 }
 
 function recordGeminiSdkSuccess(): void {
-  quotaTelemetryState.liveCallsSucceeded += 1;
+  const state = ensureQuotaStateLoaded();
+  state.liveCallsSucceeded += 1;
+  saveQuotaStateToDisk();
 }
 
-function recordGeminiSdkError(err: unknown, activeModel: string): void {
+function recordGeminiSdkError(err: unknown, activeModel: string, nowMs = Date.now()): void {
+  const state = ensureQuotaStateLoaded(nowMs);
   const details = extractGemini429Details(err, activeModel);
   if (details) {
-    quotaTelemetryState.liveCalls429 += 1;
-    quotaTelemetryState.last429 = details;
+    state.liveCalls429 += 1;
+    state.last429 = details;
+    const rec = markServerModelExhaustedIfDaily429(details, activeModel, nowMs);
+    if (!rec) {
+      saveQuotaStateToDisk();
+    }
   }
 }
 
@@ -124,6 +385,9 @@ export function isGeminiConfigured(): boolean {
 }
 
 export function getGeminiClient(): GoogleGenAI {
+  if (testClientOverride) {
+    return testClientOverride;
+  }
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new GeminiClientError(
@@ -168,7 +432,17 @@ export function isInvalidKeyOrMissingKeyError(err: unknown): boolean {
   );
 }
 
+export function isQuotaExhaustedBlockError(err: unknown): boolean {
+  if (err instanceof GeminiClientError && err.quotaExhaustedBlock) return true;
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('live runs are paused.') ||
+    msg.includes('global daily demo budget reached')
+  );
+}
+
 export function isFallbackEligibleModelError(err: unknown): boolean {
+  if (isQuotaExhaustedBlockError(err)) return false;
   if (isInvalidKeyOrMissingKeyError(err)) return false;
   if (err instanceof GeminiClientError && err.statusCode === 503 && !err.retryable) {
     return false;
@@ -196,12 +470,12 @@ export function isFallbackEligibleModelError(err: unknown): boolean {
 }
 
 export function formatCompactGeminiError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = redactSensitiveSecrets(err instanceof Error ? err.message : String(err));
   const details429 = extractGemini429Details(raw);
   const codeMatch = raw.match(/"code":\s*(\d+)/);
   const msgMatch = raw.match(/"message":\s*"([^"]+)"/);
   if (codeMatch && msgMatch) {
-    const cleanMsg = msgMatch[1].split('\\n')[0].slice(0, 140);
+    const cleanMsg = redactSensitiveSecrets(msgMatch[1].split('\\n')[0].slice(0, 140));
     if (details429 && codeMatch[1] === '429') {
       const metaParts = [
         details429.model !== 'unknown' ? `model=${details429.model}` : null,
@@ -231,7 +505,7 @@ export function classifyGeminiErrorMessage(err: unknown): {
     | 'other';
   userMessage: string;
 } {
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = redactSensitiveSecrets(err instanceof Error ? err.message : String(err));
   const lower = raw.toLowerCase();
   const compact = formatCompactGeminiError(err);
 
@@ -246,6 +520,12 @@ export function classifyGeminiErrorMessage(err: unknown): {
     return {
       kind: 'auth_invalid',
       userMessage: `Gemini API key rejected (${compact}). Verify your key in Settings > Secrets.`,
+    };
+  }
+  if (isQuotaExhaustedBlockError(err)) {
+    return {
+      kind: 'daily_quota',
+      userMessage: raw,
     };
   }
   if (isDailyQuotaError(err)) {
@@ -295,7 +575,9 @@ export function classifyGeminiErrorMessage(err: unknown): {
 }
 
 export function isRetryableError(err: unknown): boolean {
-  if (isDailyQuotaError(err) || isInvalidKeyOrMissingKeyError(err)) return false;
+  if (isQuotaExhaustedBlockError(err) || isDailyQuotaError(err) || isInvalidKeyOrMissingKeyError(err)) {
+    return false;
+  }
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (
     msg.includes('429') ||
@@ -462,6 +744,9 @@ export async function generateStructuredJson<T>(
           config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
         }
 
+        assertGlobalDailyBudgetNotExceeded();
+        assertGlobalDailyBudgetNotExceeded();
+        assertServerModelNotExhausted(activeModel);
         recordGeminiSdkAttempt(activeModel);
         let response: GenerateContentResponse;
         try {
@@ -551,6 +836,7 @@ export async function generateFunctionCallingTurn(
           config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
         }
 
+        assertServerModelNotExhausted(activeModel);
         recordGeminiSdkAttempt(activeModel);
         let response: GenerateContentResponse;
         try {
@@ -605,6 +891,8 @@ export async function embedTexts(
       const formattedContents = texts.map((text) => ({
         parts: [{ text }],
       }));
+      assertGlobalDailyBudgetNotExceeded();
+      assertServerModelNotExhausted(model);
       recordGeminiSdkAttempt(model);
       let result;
       try {

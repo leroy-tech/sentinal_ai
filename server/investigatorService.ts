@@ -132,6 +132,9 @@ function isFatalConfigOrAuthError(err: unknown): boolean {
     return true;
   }
   if (err instanceof GeminiClientError) {
+    if (err.quotaExhaustedBlock) {
+      return true;
+    }
     if (err.statusCode === 503 || err.statusCode === 403 || err.statusCode === 400 || err.statusCode === 404) {
       return !err.retryable;
     }

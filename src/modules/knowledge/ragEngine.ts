@@ -128,6 +128,23 @@ export function chunkDocumentText(
   return chunks;
 }
 
+export function buildLocalKnowledgeChunks(
+  documentId: string,
+  documentName: string,
+  rawText: string,
+  chunkSize = 800,
+  overlap = 100,
+): KnowledgeChunk[] {
+  return chunkDocumentText(rawText, { chunkSize, overlap }).map((text, idx) => ({
+    id: `${documentId}_chunk_${idx}`,
+    documentId,
+    documentName,
+    chunkIndex: idx,
+    text,
+    embedding: [],
+  }));
+}
+
 export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   if (!vecA.length || !vecB.length || vecA.length !== vecB.length) {
     return 0;

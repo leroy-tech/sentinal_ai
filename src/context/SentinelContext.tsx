@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AnalystDecision,
+  AppMode,
   DeterministicAnalysisResult,
   EvalRunResult,
   ExecutionTrace,
@@ -21,14 +22,37 @@ import {
   serializeWorkspaceState,
   type DashboardMetrics,
 } from '../core/stateStore';
+import {
+  buildRecordedDemoRagMessages,
+  createRecordedDemoWorkspaceState,
+} from '../core/recordedDemoData';
+import {
+  buildPortfolioResultsBundle,
+  buildPortfolioResultsMarkdown,
+} from '../core/portfolioExporter';
 import type { ToolMetadataSummary } from '../core/toolRegistry';
 import { TraceRecorder } from '../core/tracing';
 import { createFullSentinelToolRegistry } from '../modules/investigator/investigatorTools';
 import { riskScoreToSeverity } from '../modules/analyzer/deterministicAnalyzer';
 import { generateSampleAlerts } from '../modules/alerts/sampleAlertGenerator';
-import { GEMINI_MODELS, GEMINI_RATE_LIMITS } from '../config/geminiModels';
-import { parseApiJson } from '../utils/apiResponse';
-import type { Gemini429Details, GeminiQuotaTelemetry } from '../utils/geminiQuota';
+import { GEMINI_MODELS, GEMINI_RATE_LIMITS, resolveApiModelId } from '../config/geminiModels';
+import { formatFriendlyApiError, parseApiJson } from '../utils/apiResponse';
+import {
+  applyServerQuotaTelemetry,
+  getModelQuotaSummary,
+  persistExhaustionFromError,
+  QUOTA_STATE_EVENT,
+  readDailyQuotaBudget,
+  readPerModelQuotaStore,
+  readPersistedExhaustedModels,
+  saveDailyQuotaBudget,
+  syncDailyQuotaUsage,
+  type Gemini429Details,
+  type GeminiQuotaTelemetry,
+  type ModelQuotaExhaustionRecord,
+  type ModelQuotaSummary,
+  type PerModelQuotaStore,
+} from '../utils/geminiQuota';
 
 export interface ServerHealthStatus {
   status: string;
@@ -79,12 +103,33 @@ export interface GeminiConnectionProbeResult {
 interface SentinelContextValue {
   activeRoute: ModuleRoute;
   setActiveRoute: (route: ModuleRoute) => void;
+  appMode: AppMode;
+  isDemoMode: boolean;
+  switchAppMode: (nextMode: AppMode) => void;
+  exportPortfolioResults: (format: 'markdown' | 'json') => void;
   workspace: SentinelWorkspaceState;
   setWorkspace: React.Dispatch<React.SetStateAction<SentinelWorkspaceState>>;
   metrics: DashboardMetrics;
   serverHealth: ServerHealthStatus | null;
   healthError: string | null;
   refreshHealth: () => Promise<ServerHealthStatus | null>;
+  dailyBudget: number;
+  callsUsedToday: number;
+  remainingBudget: number;
+  countsByModel: Record<string, number>;
+  limitsByModel: Record<string, number>;
+  quotaDatePt: string;
+  exhaustedModels: Record<string, ModelQuotaExhaustionRecord>;
+  getModelQuotaStatus: (
+    modelOrAlias?: string,
+    options?: { includeLiteJudge?: boolean; includeEmbedding?: boolean },
+  ) => ModelQuotaSummary;
+  updateDailyBudget: (budget: number) => void;
+  syncUsedCalls: (usedCalls: number, modelOrAlias?: string) => number;
+  reportQuotaError: (
+    errOrDetails: unknown,
+    fallbackModel?: string,
+  ) => ModelQuotaExhaustionRecord | null;
   geminiProbeResult: GeminiConnectionProbeResult | null;
   isTestingGemini: boolean;
   testGeminiConnection: () => Promise<GeminiConnectionProbeResult>;
@@ -148,9 +193,17 @@ const SentinelContext = createContext<SentinelContextValue | null>(null);
 
 export function SentinelProvider({ children }: { children: React.ReactNode }) {
   const [activeRoute, setActiveRoute] = useState<ModuleRoute>('dashboard');
-  const [workspace, setWorkspace] = useState<SentinelWorkspaceState>(() =>
-    createInitialWorkspaceState(),
+  const initialDemoWorkspace = useMemo(() => createRecordedDemoWorkspaceState(), []);
+  const initialDemoRagMessages = useMemo(
+    () => buildRecordedDemoRagMessages(initialDemoWorkspace.knowledgeDocs),
+    [initialDemoWorkspace.knowledgeDocs],
   );
+  const [workspace, setWorkspace] = useState<SentinelWorkspaceState>(initialDemoWorkspace);
+  const demoWorkspaceCacheRef = useRef<SentinelWorkspaceState>(initialDemoWorkspace);
+  const liveWorkspaceCacheRef = useRef<SentinelWorkspaceState>(createInitialWorkspaceState());
+  const demoRagCacheRef = useRef<RagChatMessage[]>(initialDemoRagMessages);
+  const liveRagCacheRef = useRef<RagChatMessage[]>([]);
+
   const [serverHealth, setServerHealth] = useState<ServerHealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [geminiProbeResult, setGeminiProbeResult] =
@@ -162,16 +215,23 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     rawContent: string;
     alertId?: string;
   } | null>(null);
-  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
-  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(
+    initialDemoWorkspace.cases[0]?.id ?? null,
+  );
+  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(
+    initialDemoWorkspace.traces[0]?.id ?? null,
+  );
   const [evaluationInitialTab, setEvaluationInitialTab] = useState<
     'benchmarks' | 'rag_quality' | 'traces' | 'research_notes'
   >('benchmarks');
-  const [ragChatMessages, setRagChatMessages] = useState<RagChatMessage[]>([]);
+  const [ragChatMessages, setRagChatMessages] = useState<RagChatMessage[]>(initialDemoRagMessages);
   const [notification, setNotification] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const appMode: AppMode = workspace.appMode === 'live' ? 'live' : 'demo';
+  const isDemoMode = appMode === 'demo';
 
   const traceRecorder = useMemo(() => new TraceRecorder(), []);
   const toolRegistry = useMemo(
@@ -179,6 +239,117 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [traceRecorder],
   );
   const localTools = useMemo(() => toolRegistry.listMetadata(), [toolRegistry]);
+
+  const [dailyBudget, setDailyBudget] = useState<number>(() => readDailyQuotaBudget());
+  const [quotaStore, setQuotaStore] = useState<PerModelQuotaStore>(() => readPerModelQuotaStore());
+  const [exhaustedModels, setExhaustedModels] = useState<Record<string, ModelQuotaExhaustionRecord>>(
+    () => readPersistedExhaustedModels(),
+  );
+
+  const syncQuotaFromStorage = useCallback(() => {
+    setDailyBudget(readDailyQuotaBudget());
+    setQuotaStore(readPerModelQuotaStore());
+    setExhaustedModels(readPersistedExhaustedModels());
+  }, []);
+
+  useEffect(() => {
+    const handleSync = () => syncQuotaFromStorage();
+    window.addEventListener(QUOTA_STATE_EVENT, handleSync);
+    window.addEventListener('storage', handleSync);
+    return () => {
+      window.removeEventListener(QUOTA_STATE_EVENT, handleSync);
+      window.removeEventListener('storage', handleSync);
+    };
+  }, [syncQuotaFromStorage]);
+
+  const getModelQuotaStatus = useCallback(
+    (
+      modelOrAlias?: string,
+      options?: { includeLiteJudge?: boolean; includeEmbedding?: boolean },
+    ): ModelQuotaSummary =>
+      getModelQuotaSummary(modelOrAlias ?? workspace.selectedModel, {
+        dailyBudget,
+        countsByModel: quotaStore.countsByModel,
+        limitsByModel: quotaStore.limitsByModel,
+        exhaustedModels,
+        includeLiteJudge: options?.includeLiteJudge,
+        includeEmbedding: options?.includeEmbedding,
+      }),
+    [
+      workspace.selectedModel,
+      dailyBudget,
+      quotaStore.countsByModel,
+      quotaStore.limitsByModel,
+      exhaustedModels,
+    ],
+  );
+
+  const activeQuotaSummary = useMemo(
+    () => getModelQuotaStatus(workspace.selectedModel),
+    [getModelQuotaStatus, workspace.selectedModel],
+  );
+
+  const callsUsedToday = activeQuotaSummary.usedToday;
+  const remainingBudget = activeQuotaSummary.remaining;
+
+  const updateDailyBudget = useCallback((nextBudget: number) => {
+    const clamped = saveDailyQuotaBudget(nextBudget);
+    setDailyBudget(clamped);
+  }, []);
+
+  const syncUsedCalls = useCallback(
+    (usedCalls: number, modelOrAlias?: string) => {
+      const targetModel = resolveApiModelId(
+        modelOrAlias ?? workspace.selectedModel,
+        GEMINI_MODELS.generation,
+      );
+      const synced = syncDailyQuotaUsage(
+        usedCalls,
+        serverHealth?.quotaTelemetry?.liveCallsAttempted,
+        targetModel,
+      );
+      syncQuotaFromStorage();
+      void (async () => {
+        try {
+          const res = await fetch('/api/quota/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: targetModel, usedCalls: synced }),
+          });
+          const data = await parseApiJson<{ ok?: boolean; quotaTelemetry?: GeminiQuotaTelemetry }>(
+            res,
+            '/api/quota/sync',
+          );
+          if (res.ok && data.quotaTelemetry) {
+            applyServerQuotaTelemetry(data.quotaTelemetry);
+            syncQuotaFromStorage();
+          }
+        } catch {
+          // Local storage sync still holds until server becomes reachable
+        }
+      })();
+      return synced;
+    },
+    [
+      workspace.selectedModel,
+      serverHealth?.quotaTelemetry?.liveCallsAttempted,
+      syncQuotaFromStorage,
+    ],
+  );
+
+  const reportQuotaError = useCallback(
+    (errOrDetails: unknown, fallbackModel?: string): ModelQuotaExhaustionRecord | null => {
+      const rec = persistExhaustionFromError(
+        errOrDetails,
+        fallbackModel ?? workspace.selectedModel,
+      );
+      if (rec) {
+        syncQuotaFromStorage();
+      }
+      return rec;
+    },
+    [workspace.selectedModel, syncQuotaFromStorage],
+  );
 
   const metrics = useMemo(() => computeDashboardMetrics(workspace), [workspace]);
 
@@ -190,19 +361,18 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         throw new Error(data.error || `Health check failed (${res.status})`);
       }
+      if (data.quotaTelemetry) {
+        applyServerQuotaTelemetry(data.quotaTelemetry);
+        syncQuotaFromStorage();
+      }
       setServerHealth(data);
       return data;
     } catch (err) {
-      const message =
-        err instanceof TypeError
-          ? 'Backend not reachable (unable to connect to /api/health).'
-          : err instanceof Error
-            ? err.message
-            : 'Backend not reachable.';
+      const message = formatFriendlyApiError(err, 'Backend health check');
       setHealthError(message);
       return null;
     }
-  }, []);
+  }, [syncQuotaFromStorage]);
 
   useEffect(() => {
     void refreshHealth();
@@ -239,19 +409,29 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         quotaTelemetry: json.quotaTelemetry,
         error: json.error,
       };
+      if (normalized.quotaTelemetry) {
+        applyServerQuotaTelemetry(normalized.quotaTelemetry);
+      }
+      persistExhaustionFromError(
+        normalized.generation?.rateLimitDetails ?? normalized.generation?.error,
+        normalized.generation?.requestedModel || workspace.selectedModel,
+      );
+      persistExhaustionFromError(
+        normalized.embedding?.rateLimitDetails ?? normalized.embedding?.error,
+        normalized.embedding?.model || GEMINI_MODELS.embedding,
+      );
+      persistExhaustionFromError(normalized.error, workspace.selectedModel);
+      syncQuotaFromStorage();
       setGeminiProbeResult(normalized);
       await refreshHealth();
       return normalized;
     } catch (err) {
-      const message =
-        err instanceof TypeError
-          ? 'Backend not reachable (network request to /api/gemini/health-check failed).'
-          : err instanceof Error
-            ? err.message
-            : 'Backend not reachable (unable to probe Gemini connection).';
-      if (message.startsWith('Backend not reachable')) {
+      const message = formatFriendlyApiError(err, 'Gemini connection check');
+      if (message.toLowerCase().includes('unreachable')) {
         setHealthError(message);
       }
+      persistExhaustionFromError(err instanceof Error ? err.message : message, workspace.selectedModel);
+      syncQuotaFromStorage();
       const failed: GeminiConnectionProbeResult = {
         ok: false,
         geminiConfigured: Boolean(serverHealth?.geminiConfigured),
@@ -275,7 +455,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsTestingGemini(false);
     }
-  }, [workspace.selectedModel, refreshHealth, serverHealth?.geminiConfigured]);
+  }, [workspace.selectedModel, refreshHealth, serverHealth?.geminiConfigured, syncQuotaFromStorage]);
 
   const openInAnalyzer = useCallback(
     (payload: { title: string; rawContent: string; alertId?: string }) => {
@@ -637,26 +817,161 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     return { ok: true };
   }, []);
 
+  const switchAppMode = useCallback(
+    (nextMode: AppMode) => {
+      if (nextMode === appMode) return;
+      if (appMode === 'demo') {
+        demoWorkspaceCacheRef.current = workspace;
+        demoRagCacheRef.current = ragChatMessages;
+        const nextLive: SentinelWorkspaceState = {
+          ...liveWorkspaceCacheRef.current,
+          appMode: 'live',
+          selectedModel: workspace.selectedModel,
+          securityMode: workspace.securityMode,
+          freeTierMode: workspace.freeTierMode,
+        };
+        setWorkspace(nextLive);
+        setRagChatMessages(liveRagCacheRef.current);
+        setSelectedCaseId(nextLive.cases[0]?.id ?? null);
+        setSelectedTraceId(nextLive.traces[0]?.id ?? null);
+        setNotification({
+          type: 'success',
+          message: serverHealth?.geminiConfigured
+            ? 'Switched to Live mode. Actions now invoke the server-side Gemini API (rate-limited & daily-budget protected).'
+            : 'Switched to Live mode, but GEMINI_API_KEY is not configured on the server yet. Deterministic checks still work, or switch back to Demo mode.',
+        });
+      } else {
+        liveWorkspaceCacheRef.current = workspace;
+        liveRagCacheRef.current = ragChatMessages;
+        const nextDemo: SentinelWorkspaceState = {
+          ...demoWorkspaceCacheRef.current,
+          appMode: 'demo',
+          selectedModel: workspace.selectedModel,
+          securityMode: workspace.securityMode,
+          freeTierMode: workspace.freeTierMode,
+        };
+        setWorkspace(nextDemo);
+        setRagChatMessages(demoRagCacheRef.current);
+        setSelectedCaseId(nextDemo.cases[0]?.id ?? null);
+        setSelectedTraceId(nextDemo.traces[0]?.id ?? null);
+        setNotification({
+          type: 'success',
+          message: 'Switched to Demo mode (default). All modules display Recorded demo data with zero API quota spend.',
+        });
+      }
+    },
+    [appMode, workspace, ragChatMessages, serverHealth?.geminiConfigured],
+  );
+
+  const exportPortfolioResults = useCallback(
+    (format: 'markdown' | 'json') => {
+      const dateStr = new Date().toISOString().slice(0, 10);
+      if (format === 'markdown') {
+        const md = buildPortfolioResultsMarkdown({
+          appMode,
+          evalRuns: workspace.evalRuns,
+          traces: workspace.traces,
+          ragBenchmarkRuns: workspace.ragBenchmarkRuns,
+          securityTestRuns: workspace.securityTestRuns,
+          securityMode: workspace.securityMode,
+          selectedModel: workspace.selectedModel,
+        });
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `sentinelai-results-${dateStr}.md`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        URL.revokeObjectURL(url);
+        setNotification({
+          type: 'success',
+          message: 'Exported combined results report (Evaluation, Research Notes & Security Lab) as Markdown (.md).',
+        });
+      } else {
+        const bundle = buildPortfolioResultsBundle({
+          appMode,
+          evalRuns: workspace.evalRuns,
+          traces: workspace.traces,
+          ragBenchmarkRuns: workspace.ragBenchmarkRuns,
+          securityTestRuns: workspace.securityTestRuns,
+          securityMode: workspace.securityMode,
+          selectedModel: workspace.selectedModel,
+        });
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `sentinelai-results-${dateStr}.json`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        URL.revokeObjectURL(url);
+        setNotification({
+          type: 'success',
+          message: 'Exported combined results report (Evaluation, Research Notes & Security Lab) as JSON (.json).',
+        });
+      }
+    },
+    [appMode, workspace],
+  );
+
   const resetWorkspace = useCallback(() => {
-    setWorkspace(createInitialWorkspaceState());
-    setRagChatMessages([]);
-    setNotification({
-      type: 'success',
-      message: 'In-memory workspace reset to clean initial state.',
-    });
-  }, []);
+    if (isDemoMode) {
+      const freshDemo = createRecordedDemoWorkspaceState();
+      const freshRag = buildRecordedDemoRagMessages(freshDemo.knowledgeDocs);
+      demoWorkspaceCacheRef.current = freshDemo;
+      demoRagCacheRef.current = freshRag;
+      setWorkspace(freshDemo);
+      setRagChatMessages(freshRag);
+      setSelectedCaseId(freshDemo.cases[0]?.id ?? null);
+      setSelectedTraceId(freshDemo.traces[0]?.id ?? null);
+      setNotification({
+        type: 'success',
+        message: 'Restored default Recorded demo data workspace.',
+      });
+    } else {
+      const freshLive = createInitialWorkspaceState();
+      liveWorkspaceCacheRef.current = freshLive;
+      liveRagCacheRef.current = [];
+      setWorkspace(freshLive);
+      setRagChatMessages([]);
+      setSelectedCaseId(null);
+      setSelectedTraceId(null);
+      setNotification({
+        type: 'success',
+        message: 'Live workspace reset to clean empty state.',
+      });
+    }
+  }, [isDemoMode]);
 
   const dismissNotification = useCallback(() => setNotification(null), []);
 
   const value: SentinelContextValue = {
     activeRoute,
     setActiveRoute,
+    appMode,
+    isDemoMode,
+    switchAppMode,
+    exportPortfolioResults,
     workspace,
     setWorkspace,
     metrics,
     serverHealth,
     healthError,
     refreshHealth,
+    dailyBudget,
+    callsUsedToday,
+    remainingBudget,
+    countsByModel: quotaStore.countsByModel,
+    limitsByModel: quotaStore.limitsByModel,
+    quotaDatePt: quotaStore.datePt,
+    exhaustedModels,
+    getModelQuotaStatus,
+    updateDailyBudget,
+    syncUsedCalls,
+    reportQuotaError,
     geminiProbeResult,
     isTestingGemini,
     testGeminiConnection,

@@ -70,3 +70,60 @@ export async function assertApiStreamReady(
     throw new Error(text || `${endpoint} failed (HTTP ${res.status}).`);
   }
 }
+
+/**
+ * Normalizes network, HTTP, quota, budget, and API-key failures into plain,
+ * non-technical user-facing messages with safe recovery guidance.
+ */
+export function formatFriendlyApiError(err: unknown, contextLabel = 'Live Gemini request'): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (
+    !trimmed ||
+    err instanceof TypeError ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('econnrefused') ||
+    lower.includes('backend not reachable') ||
+    lower.includes('received html instead of')
+  ) {
+    return 'Backend server is unreachable right now. Make sure the SentinelAI server is running, or switch to Demo mode to explore recorded results.';
+  }
+
+  if (lower.includes('global daily demo budget reached')) {
+    return trimmed;
+  }
+
+  if (lower.includes('daily quota exhausted') || lower.includes('live runs are paused')) {
+    return `${trimmed} Switch to Demo mode to continue exploring without waiting.`;
+  }
+
+  if (
+    lower.includes('rate limit exceeded') ||
+    lower.includes('hourly rate limit exceeded') ||
+    lower.includes('http 429') ||
+    lower.includes('resource_exhausted')
+  ) {
+    return trimmed.includes('Demo mode')
+      ? trimmed
+      : `${trimmed} Please wait a moment or switch to Demo mode.`;
+  }
+
+  if (
+    lower.includes('gemini_api_key is not configured') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key')
+  ) {
+    return 'Gemini API key is missing or invalid on the server. Set GEMINI_API_KEY in server secrets, or switch to Demo mode to explore recorded data.';
+  }
+
+  if (lower.includes('timed out')) {
+    return `${contextLabel} timed out before Gemini responded. Try lowering concurrency, enabling Free-tier mode, or switching to Demo mode.`;
+  }
+
+  return trimmed || `${contextLabel} failed. Switch to Demo mode or retry shortly.`;
+}
+

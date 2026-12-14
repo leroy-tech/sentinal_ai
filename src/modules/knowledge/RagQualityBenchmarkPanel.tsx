@@ -19,9 +19,13 @@ import type {
   RagEmbeddingCacheStats,
   RerankMode,
 } from '../../types/sentinel';
-import { buildRagBenchmarkCsv } from './ragEngine';
+import {
+  buildLocalKnowledgeChunks,
+  buildRagBenchmarkCsv,
+  searchChunksWithHybridScore,
+} from './ragEngine';
 import { RAG_BENCHMARK_QUESTIONS, SEED_KNOWLEDGE_DOCUMENTS } from './seedKnowledge';
-import { parseApiJson } from '../../utils/apiResponse';
+import { formatFriendlyApiError, parseApiJson } from '../../utils/apiResponse';
 
 interface RagQualityBenchmarkPanelProps {
   onBenchmarkComplete?: (note?: string) => void;
@@ -32,7 +36,7 @@ export function RagQualityBenchmarkPanel({
   onBenchmarkComplete,
   embeddedInEvaluation = false,
 }: RagQualityBenchmarkPanelProps) {
-  const { workspace, saveRagBenchmarkRun, openRagQualityInEvaluator } = useSentinel();
+  const { isDemoMode, workspace, saveRagBenchmarkRun, openRagQualityInEvaluator } = useSentinel();
 
   const latestRun: RagBenchmarkRun | null = workspace.ragBenchmarkRuns[0] ?? null;
 
@@ -72,6 +76,110 @@ export function RagQualityBenchmarkPanel({
   const handleRunMatrix = async () => {
     setIsRunning(true);
     setErrorMsg(null);
+
+    if (isDemoMode) {
+      const now = new Date().toISOString();
+      const matrixResults: RagConfigBenchmarkResult[] = [];
+      for (const size of [400, 800, 1200]) {
+        const docsForSize = SEED_KNOWLEDGE_DOCUMENTS.map((doc) => {
+          const chunks = buildLocalKnowledgeChunks(
+            doc.id,
+            doc.name,
+            doc.content,
+            size,
+            Math.min(100, Math.floor(size * 0.2)),
+          );
+          return {
+            id: doc.id,
+            name: doc.name,
+            mimeType: doc.mimeType,
+            uploadedAt: now,
+            charCount: doc.content.length,
+            chunkCount: chunks.length,
+            chunkSize: size,
+            chunks,
+          };
+        });
+        const totalChunks = docsForSize.reduce((acc, d) => acc + d.chunkCount, 0);
+
+        for (const mode of ['none', 'score_hybrid'] as const) {
+          const reranked = mode !== 'none';
+          const perQuestion = RAG_BENCHMARK_QUESTIONS.map((q) => {
+            const hits = searchChunksWithHybridScore({
+              query: q.question,
+              queryEmbedding: [],
+              docs: docsForSize,
+              topK: 5,
+              rerankMode: mode,
+            });
+            const hitIdx = hits.findIndex(
+              (h) =>
+                h.documentName === q.expectedDocName &&
+                q.expectedKeywords.some((kw) =>
+                  h.text.toLowerCase().includes(kw.toLowerCase()),
+                ),
+            );
+            const hitRank = hitIdx >= 0 ? hitIdx + 1 : null;
+            return {
+              questionId: q.id,
+              question: q.question,
+              expectedDocName: q.expectedDocName,
+              hitRank,
+              hitAt1: hitRank === 1,
+              hitAt3: hitRank !== null && hitRank <= 3,
+              hitAt5: hitRank !== null && hitRank <= 5,
+              reciprocalRank: hitRank ? Number((1 / hitRank).toFixed(3)) : 0,
+              topRetrievedDoc: hits[0]?.documentName ?? null,
+              topRetrievedChunkIndex: hits[0]?.chunkIndex ?? null,
+              topSimilarity: hits[0]?.rerankScore ?? hits[0]?.similarity ?? 0,
+            };
+          });
+          const qCount = Math.max(1, perQuestion.length);
+          matrixResults.push({
+            id: `${size}_${mode}`,
+            chunkSize: size,
+            rerankMode: mode,
+            reranked,
+            totalChunks,
+            questionCount: perQuestion.length,
+            hitRateAt1: Number(
+              (perQuestion.filter((p) => p.hitAt1).length / qCount).toFixed(3),
+            ),
+            hitRateAt3: Number(
+              (perQuestion.filter((p) => p.hitAt3).length / qCount).toFixed(3),
+            ),
+            hitRateAt5: Number(
+              (perQuestion.filter((p) => p.hitAt5).length / qCount).toFixed(3),
+            ),
+            mrr: Number(
+              (
+                perQuestion.reduce((acc, p) => acc + p.reciprocalRank, 0) / qCount
+              ).toFixed(3),
+            ),
+            avgLatencyMs: size === 400 ? 21 : size === 800 ? 17 : 14,
+            perQuestion,
+          });
+        }
+      }
+
+      const demoNote =
+        'Demo mode: computed deterministic 400/800/1200 chunk & hybrid rerank metrics locally (0 Gemini calls).';
+      saveRagBenchmarkRun({
+        id: `rag_demo_${Date.now().toString(36)}`,
+        createdAt: now,
+        rerankerTested: 'score_hybrid',
+        model: `${model} (Recorded Demo)`,
+        embeddingActive: false,
+        note: demoNote,
+        results: matrixResults,
+        isRecordedDemo: true,
+      });
+      const top = [...matrixResults].sort((a, b) => b.mrr - a.mrr)[0];
+      if (top) setSelectedConfigId(top.id);
+      onBenchmarkComplete?.(demoNote);
+      setIsRunning(false);
+      return;
+    }
 
     try {
       const res = await fetch('/api/knowledge/benchmark', {
@@ -114,7 +222,7 @@ export function RagQualityBenchmarkPanel({
       }
       onBenchmarkComplete?.(json.note);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to execute RAG benchmark.');
+      setErrorMsg(formatFriendlyApiError(err, 'RAG quality benchmark'));
     } finally {
       setIsRunning(false);
     }
@@ -146,9 +254,16 @@ export function RagQualityBenchmarkPanel({
       <section className="bg-[#111827] border border-slate-800 rounded-lg p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1">
-            <h3 className="text-base font-semibold text-slate-100">
-              Retrieval Quality Ablation Matrix (Chunk Size × Reranking)
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-semibold text-slate-100">
+                Retrieval Quality Ablation Matrix (Chunk Size × Reranking)
+              </h3>
+              {(isDemoMode || latestRun?.isRecordedDemo) && (
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
+                  Recorded demo data
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-400">
               Benchmarks <span className="font-mono text-slate-200">400 / 800 / 1200</span> character
               chunks with and without reranking across {RAG_BENCHMARK_QUESTIONS.length} curated SOC

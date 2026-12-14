@@ -22,7 +22,7 @@ import { ALERT_TEMPLATE_COUNT, generateSampleAlerts } from './sampleAlertGenerat
 import { importLabelledAlerts, SAMPLE_CSV_TEMPLATE } from './alertCsvImporter';
 import { applyRuleTriageBatch } from './triageEngine';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
-import { parseApiJson } from '../../utils/apiResponse';
+import { formatFriendlyApiError, parseApiJson } from '../../utils/apiResponse';
 
 const PAGE_SIZE = 20;
 
@@ -43,6 +43,7 @@ const TYPE_LABELS: Record<AlertType, string> = {
 
 export function AlertQueueView() {
   const {
+    isDemoMode,
     workspace,
     setWorkspace,
     metrics,
@@ -136,6 +137,48 @@ export function AlertQueueView() {
     if (ambiguousAlerts.length === 0) {
       setTriageProgress(
         `Rule pass resolved all ${updatedAlerts.length} alerts cleanly with 0 ambiguous alerts requiring LLM calls.`,
+      );
+      setTriageLoading(false);
+      return;
+    }
+
+    if (isDemoMode) {
+      const demoDecisions = new Map<
+        string,
+        {
+          disposition: Exclude<TriageDisposition, 'pending'>;
+          severity: SecurityAlert['severity'];
+          reason: string;
+        }
+      >();
+      for (const a of ambiguousAlerts) {
+        const isRisky = (a.triageRuleScore ?? 0) >= 40 || a.groundTruth === 'true_positive';
+        demoDecisions.set(a.id, {
+          disposition: isRisky ? 'full_investigation' : 'auto_closed',
+          severity: isRisky ? 'High' : 'Low',
+          reason: isRisky
+            ? 'Recorded demo triage: Subtle BEC / spoofed domain indicators flagged for 5-agent investigation.'
+            : 'Recorded demo triage: Benign notification pattern auto-closed without API spend.',
+        });
+      }
+      setWorkspace((prev) => ({
+        ...prev,
+        alerts: prev.alerts.map((alert) => {
+          const d = demoDecisions.get(alert.id);
+          if (!d) return alert;
+          return {
+            ...alert,
+            triageDisposition: d.disposition,
+            severity: d.severity,
+            triageReason: d.reason,
+            triageSource: 'gemini_lite',
+            triageModelUsed: `${GEMINI_MODELS.lite} (Recorded Demo)`,
+            isRecordedDemo: true,
+          };
+        }),
+      }));
+      setTriageProgress(
+        `Demo mode: classified ${ambiguousAlerts.length} ambiguous alerts using recorded demo triage (0 API calls). Switch to Live mode for live Gemini Lite inference.`,
       );
       setTriageLoading(false);
       return;
@@ -241,11 +284,8 @@ export function AlertQueueView() {
           : `Completed two-stage triage: ${updatedAlerts.length - ambiguousAlerts.length} handled by deterministic rules, ${decisionMap.size} refined by ${effectiveModelUsed}.`,
       );
     } catch (err) {
-      setTriageError(
-        err instanceof Error
-          ? `Rule pass saved, but Gemini Lite triage stopped: ${err.message}`
-          : 'Gemini Lite triage failed.',
-      );
+      const friendly = formatFriendlyApiError(err, 'Alert triage');
+      setTriageError(`Rule pass saved, but Gemini Lite triage stopped: ${friendly}`);
     } finally {
       setTriageLoading(false);
     }
@@ -320,13 +360,18 @@ export function AlertQueueView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 shrink-0">
+            {(isDemoMode || workspace.alerts.some((a) => a.isRecordedDemo)) && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300 font-medium">
+                Recorded demo data
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Cpu className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>Real Rule Triage</span>
             </span>
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Sparkles className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-              <span>Gemini Lite Ambiguity Pass</span>
+              <span>{isDemoMode ? 'Recorded Demo Triage' : 'Gemini Lite Ambiguity Pass'}</span>
             </span>
           </div>
         </div>

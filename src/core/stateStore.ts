@@ -8,6 +8,7 @@ export const DEFAULT_EMBEDDING_MODEL = GEMINI_MODELS.embedding;
 export function createInitialWorkspaceState(): SentinelWorkspaceState {
   return {
     version: WORKSPACE_VERSION,
+    appMode: 'live',
     alerts: [],
     cases: [],
     traces: [],
@@ -188,10 +189,14 @@ export function parseWorkspaceStateJson(rawJson: string): {
   const freeTierMode =
     typeof obj.freeTierMode === 'boolean' ? obj.freeTierMode : true;
 
+  const appMode =
+    obj.appMode === 'demo' || obj.appMode === 'live' ? obj.appMode : 'live';
+
   return {
     ok: true,
     state: {
       version: typeof obj.version === 'string' ? obj.version : WORKSPACE_VERSION,
+      appMode,
       exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : undefined,
       alerts: obj.alerts as SentinelWorkspaceState['alerts'],
       cases: obj.cases as SentinelWorkspaceState['cases'],

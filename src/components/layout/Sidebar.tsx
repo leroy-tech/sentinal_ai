@@ -40,7 +40,8 @@ interface SidebarProps {
 }
 
 export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
-  const { activeRoute, setActiveRoute, workspace, serverHealth } = useSentinel();
+  const { activeRoute, setActiveRoute, workspace, serverHealth, isDemoMode, healthError } =
+    useSentinel();
 
   const getCount = (key?: NavItem['countKey']): number | null => {
     if (!key) return null;
@@ -143,14 +144,24 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           <span>Runtime Mode</span>
           <span
             className={
-              serverHealth?.geminiConfigured ? 'text-emerald-400' : 'text-amber-400'
+              isDemoMode
+                ? 'text-sky-400'
+                : healthError
+                  ? 'text-rose-400'
+                  : serverHealth?.geminiConfigured
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
             }
           >
-            {serverHealth
-              ? serverHealth.geminiConfigured
-                ? 'Live Gemini'
-                : 'Fallback Mode'
-              : 'Checking'}
+            {isDemoMode
+              ? 'Demo (Recorded)'
+              : healthError
+                ? 'Backend Offline'
+                : serverHealth
+                  ? serverHealth.geminiConfigured
+                    ? 'Live Gemini'
+                    : 'Key Missing'
+                  : 'Checking'}
           </span>
         </div>
       </div>

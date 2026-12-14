@@ -16,7 +16,8 @@ import type { DeterministicAnalysisResult, LLMAnalysisResult, Verdict } from '..
 import { riskScoreToSeverity, scoreRisk } from './deterministicAnalyzer';
 import { SAMPLE_EMAIL_PRESETS } from './sampleEmails';
 import { SeverityBadge, getSeverityBarClass } from '../../components/common/SeverityBadge';
-import { parseApiJson } from '../../utils/apiResponse';
+import { buildDemoAnalyzerLlmResult } from '../../core/recordedDemoData';
+import { formatFriendlyApiError, parseApiJson } from '../../utils/apiResponse';
 
 const VERDICT_COLORS: Record<Verdict, string> = {
   Phishing: 'text-rose-400',
@@ -26,6 +27,7 @@ const VERDICT_COLORS: Record<Verdict, string> = {
 
 export function PhishingAnalyzerView() {
   const {
+    isDemoMode,
     workspace,
     setWorkspace,
     serverHealth,
@@ -128,7 +130,19 @@ export function PhishingAnalyzerView() {
     setErrorMsg(null);
     setSavedCaseId(null);
     setLoadingLlm(true);
-    setDeterministic(scoreRisk(rawContent));
+    const det = scoreRisk(rawContent);
+    setDeterministic(det);
+
+    if (isDemoMode) {
+      setLlmResult(buildDemoAnalyzerLlmResult(det));
+      setLlmStats({
+        durationMs: 28,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+      setLoadingLlm(false);
+      return;
+    }
 
     try {
       const res = await fetch('/api/analyzer/analyze', {
@@ -160,7 +174,7 @@ export function PhishingAnalyzerView() {
         outputTokens: json.usage?.outputTokens ?? 0,
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to complete Gemini analysis.');
+      setErrorMsg(formatFriendlyApiError(err, 'Phishing analyzer'));
     } finally {
       setLoadingLlm(false);
     }
@@ -514,24 +528,34 @@ export function PhishingAnalyzerView() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-medium text-sky-400">
-                        Gemini Structured Assessment
+                        {llmResult?.isRecordedDemo || llmResult?.executionOrigin === 'recorded_demo'
+                          ? 'Recorded Demo Assessment'
+                          : 'Gemini Structured Assessment'}
                       </span>
                       <span
                         className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
-                          llmResult
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                            : serverHealth?.geminiConfigured
-                              ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
-                              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                          llmResult?.isRecordedDemo || llmResult?.executionOrigin === 'recorded_demo'
+                            ? 'border-sky-500/35 bg-sky-500/15 text-sky-300'
+                            : llmResult
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                              : isDemoMode
+                                ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                                : serverHealth?.geminiConfigured
+                                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                                  : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
                         }`}
                       >
                         {llmResult
-                          ? llmResult.usedFallbackModel
-                            ? 'Live Gemini · fallback model'
-                            : 'Live Gemini'
-                          : serverHealth?.geminiConfigured
-                            ? 'Live Gemini Ready'
-                            : 'Requires Live Key'}
+                          ? llmResult.isRecordedDemo || llmResult.executionOrigin === 'recorded_demo'
+                            ? 'Recorded demo data'
+                            : llmResult.usedFallbackModel
+                              ? 'Live Gemini · fallback model'
+                              : 'Live Gemini'
+                          : isDemoMode
+                            ? 'Demo mode (0 quota)'
+                            : serverHealth?.geminiConfigured
+                              ? 'Live Gemini Ready'
+                              : 'Requires Live Key'}
                       </span>
                       {llmResult?.usedFallbackModel && (
                         <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-amber-500/35 bg-amber-500/15 text-amber-300">

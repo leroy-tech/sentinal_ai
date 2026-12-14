@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Database,
   FileSearch,
+  FileText,
   Inbox,
+  Radio,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -18,6 +20,10 @@ const SEVERITIES: Severity[] = ['Critical', 'High', 'Medium', 'Low'];
 
 export function DashboardOverview() {
   const {
+    appMode,
+    isDemoMode,
+    switchAppMode,
+    exportPortfolioResults,
     workspace,
     metrics,
     setActiveRoute,
@@ -35,14 +41,27 @@ export function DashboardOverview() {
     ...SEVERITIES.map((s) => metrics.severityDistribution[s]),
   );
 
+  const hasRecordedDemoData =
+    isDemoMode ||
+    workspace.alerts.some((a) => a.isRecordedDemo) ||
+    workspace.cases.some((c) => c.isRecordedDemo) ||
+    workspace.evalRuns.some((r) => r.isRecordedDemo);
+
   return (
     <div className="space-y-6">
       {/* Problem Framing Hero */}
       <section className="bg-[#111827] border border-slate-800 rounded-lg p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
           <div className="space-y-2 max-w-3xl">
-            <div className="text-xs font-medium text-sky-400">
-              AI-Assisted Security Operations Center
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-sky-400">
+                AI-Assisted Security Operations Center
+              </span>
+              {hasRecordedDemoData && (
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
+                  Recorded demo data
+                </span>
+              )}
             </div>
             <h2 className="text-2xl font-semibold text-slate-100 text-balance">
               Triage high-volume alerts, investigate with verifiable evidence, and keep analysts in command.
@@ -72,15 +91,43 @@ export function DashboardOverview() {
               <FileSearch className="w-4 h-4" aria-hidden="true" />
               <span>Analyze Raw Alert</span>
             </button>
+            <button
+              type="button"
+              onClick={() => exportPortfolioResults('markdown')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileText className="w-4 h-4 text-sky-400" aria-hidden="true" />
+              <span>Export results</span>
+            </button>
           </div>
         </div>
 
-        {/* Educational & Read-Only Simulation Disclaimer */}
+        {/* Mode & Read-Only Simulation Context */}
         <div className="mt-5 pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-400">
-          <span>
-            Educational simulation environment · All containment tools and threat-intel lookups
-            are read-only and simulated · In-memory workspace with JSON export/import
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              {appMode === 'demo'
+                ? 'Demo mode active: pre-saved investigation traces, evaluation baselines, and security lab runs (0 Gemini API calls spent).'
+                : 'Live mode active: requests run through the server-side Gemini proxy with rate limits and daily budget protection.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => switchAppMode(isDemoMode ? 'live' : 'demo')}
+              className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 font-medium underline underline-offset-2"
+            >
+              {isDemoMode ? (
+                <>
+                  <Radio className="w-3 h-3" aria-hidden="true" />
+                  <span>Switch to Live mode</span>
+                </>
+              ) : (
+                <>
+                  <Database className="w-3 h-3" aria-hidden="true" />
+                  <span>Return to Demo mode</span>
+                </>
+              )}
+            </button>
+          </div>
           <span className="font-mono text-slate-300 tabular-nums whitespace-nowrap">
             Active Model: {workspace.selectedModel}
           </span>

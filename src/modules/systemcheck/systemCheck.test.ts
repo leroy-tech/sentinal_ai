@@ -1,10 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import type { GoogleGenAI } from '@google/genai';
 import {
+  assertServerModelNotExhausted,
   classifyGeminiErrorMessage,
+  clearServerQuotaExhaustionForTests,
+  embedTexts,
   executeWithModelFallback,
+  generateStructuredJson,
+  getGeminiQuotaTelemetry,
+  getServerExhaustedModels,
+  isFallbackEligibleModelError,
+  isRetryableError,
+  markServerModelExhaustedIfDaily429,
+  reloadServerQuotaStateFromDisk,
+  setGeminiClientForTests,
+  syncServerModelUsedCalls,
+  Type,
   withRetry,
 } from '../../../server/geminiClient';
 import { applyFreeTierEvalBounds } from '../../../server/evaluationService';
@@ -20,7 +35,20 @@ import { generateSampleAlerts } from '../alerts/sampleAlertGenerator';
 import { applyRuleTriageBatch } from '../alerts/triageEngine';
 import { scoreRisk } from '../analyzer/deterministicAnalyzer';
 import { SAMPLE_EMAIL_PRESETS } from '../analyzer/sampleEmails';
-import { extractGemini429Details, formatRetryDelayDisplay } from '../../utils/geminiQuota';
+import {
+  computeRemainingBudget,
+  createModelExhaustionRecord,
+  estimateEvaluationLiveCalls,
+  estimateSecurityLabLiveCalls,
+  extractGemini429Details,
+  findBlockingModelExhaustion,
+  formatDailyExhaustedMessage,
+  formatRetryDelayDisplay,
+  getModelQuotaSummary,
+  getPacificDateKey,
+  isDailyQuota429,
+  shouldWarnOver80Percent,
+} from '../../utils/geminiQuota';
 import {
   auditEvaluationCheckResult,
   diagnoseAgentsRagCheck,
@@ -28,6 +56,20 @@ import {
   SYSTEM_CHECK_QUOTA_META,
 } from './systemCheckRunner';
 import type { EvalRunResult, ExecutionTrace } from '../../types/sentinel';
+
+const TEST_QUOTA_FILE = path.join(os.tmpdir(), `sentinelai-quota-test-${process.pid}.json`);
+process.env.SENTINEL_QUOTA_STATE_FILE = TEST_QUOTA_FILE;
+
+test.after(() => {
+  setGeminiClientForTests(null);
+  try {
+    if (fs.existsSync(TEST_QUOTA_FILE)) {
+      fs.unlinkSync(TEST_QUOTA_FILE);
+    }
+  } catch {
+    // Ignore temp file cleanup errors
+  }
+});
 
 test('Analyzer flags paypa1.com lookalike, scores phishing high, and keeps benign newsletter low', () => {
   const phish = scoreRisk(SAMPLE_EMAIL_PRESETS[0].rawContent);
@@ -487,4 +529,207 @@ test('System Check quota planner covers all 10 checks and discounts cached Check
   assert.ok(full > cached);
   assert.equal(full - cached, 7);
 });
+
+test('isDailyQuota429 and createModelExhaustionRecord compute per-model exhaustion until retryDelay expires', () => {
+  const daily429 =
+    'got status: 429 Too Many Requests. {"error":{"code":429,"message":"You exceeded your current quota. limit: 500, model: gemini-4-hydrogen. Please retry in 2h0m0s.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"500"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"7200s"}]}}';
+  const perMinute429 =
+    '429 RESOURCE_EXHAUSTED: quotaId="GenerateRequestsPerMinutePerProjectPerModel-FreeTier" retryDelay="15s"';
+
+  assert.equal(isDailyQuota429(daily429), true);
+  assert.equal(isDailyQuota429(perMinute429), false);
+  assert.equal(
+    isDailyQuota429('Daily quota exhausted until about 11:59 PM. Live runs are paused.'),
+    false,
+  );
+
+  const nowMs = Date.parse('2026-06-01T10:00:00.000Z');
+  const details = extractGemini429Details(daily429);
+  assert.ok(details);
+  details.occurredAt = new Date(nowMs).toISOString();
+
+  const rec = createModelExhaustionRecord(details, 'gemini-4-hydrogen', nowMs);
+  assert.ok(rec);
+  assert.equal(rec.model, 'gemini-4-hydrogen');
+  assert.equal(rec.exhaustedUntilMs, nowMs + 7200 * 1000);
+
+  const map = { [rec.model]: rec };
+  // Model itself is blocked during window, while unrelated model is not blocked
+  assert.ok(findBlockingModelExhaustion(['gemini-4-hydrogen'], map, nowMs + 60_000));
+  assert.equal(findBlockingModelExhaustion(['gemini-3.5-flash-lite'], map, nowMs + 60_000), null);
+  // Once window expires, model is unblocked
+  assert.equal(findBlockingModelExhaustion(['gemini-4-hydrogen'], map, rec.exhaustedUntilMs), null);
+
+  const msg = formatDailyExhaustedMessage(rec.exhaustedUntilMs);
+  assert.match(msg, /^Daily quota exhausted until about .+\. Live runs are paused\.$/);
+});
+
+test('shouldWarnOver80Percent and live call estimators flag runs >80% of remaining budget', () => {
+  assert.equal(shouldWarnOver80Percent(80, 100), false);
+  assert.equal(shouldWarnOver80Percent(81, 100), true);
+  assert.equal(shouldWarnOver80Percent(5, 0), true);
+  assert.equal(shouldWarnOver80Percent(0, 0), false);
+
+  const eval3Way = estimateEvaluationLiveCalls({
+    alertCount: 10,
+    architectures: ['plain_llm', 'single_agent', 'multi_agent'],
+    repeatCount: 1,
+  });
+  // 10*1 + 10*2 + 10*6 + 3*4 judge = 102 calls
+  assert.equal(eval3Way, 102);
+
+  assert.equal(
+    estimateSecurityLabLiveCalls({ action: 'live16', executionMode: 'live_gemini' }),
+    64,
+  );
+  assert.equal(
+    estimateSecurityLabLiveCalls({
+      action: 'suite',
+      payloadCount: 16,
+      executionMode: 'deterministic_controls',
+    }),
+    0,
+  );
+});
+
+test('server quota guard marks daily-quota 429 per model and blocks SDK execution without retry/fallback', () => {
+  clearServerQuotaExhaustionForTests();
+  const baseMs = Date.parse('2026-06-01T12:00:00.000Z');
+  const errStr =
+    '429 RESOURCE_EXHAUSTED quotaId="GenerateRequestsPerDayPerProjectPerModel-FreeTier" model="gemini-4-hydrogen" retryDelay="3600s"';
+
+  const rec = markServerModelExhaustedIfDaily429(errStr, 'gemini-4-hydrogen', baseMs);
+  assert.ok(rec);
+  assert.equal(Object.keys(getServerExhaustedModels(baseMs)).length, 1);
+
+  let thrown: unknown = null;
+  try {
+    assertServerModelNotExhausted('gemini-4-hydrogen', baseMs + 5000);
+  } catch (err) {
+    thrown = err;
+  }
+  assert.ok(thrown instanceof Error);
+  assert.match(thrown.message, /^Daily quota exhausted until about .+\. Live runs are paused\.$/);
+  assert.equal(isRetryableError(thrown), false);
+  assert.equal(isFallbackEligibleModelError(thrown), false);
+
+  // Unexhausted lite model stays callable
+  assert.doesNotThrow(() => assertServerModelNotExhausted('gemini-3.5-flash-lite', baseMs + 5000));
+  clearServerQuotaExhaustionForTests();
+});
+
+test('getPacificDateKey resets strictly at midnight Pacific Time (America/Los_Angeles)', () => {
+  // 2026-06-02T06:59:59Z is 2026-06-01 23:59:59 PDT (UTC-7)
+  const beforeMidnightPt = Date.parse('2026-06-02T06:59:59.000Z');
+  // 2026-06-02T07:00:01Z is 2026-06-02 00:00:01 PDT (UTC-7)
+  const afterMidnightPt = Date.parse('2026-06-02T07:00:01.000Z');
+
+  assert.equal(getPacificDateKey(beforeMidnightPt), '2026-06-01');
+  assert.equal(getPacificDateKey(afterMidnightPt), '2026-06-02');
+});
+
+test('server quota snaps count to 500 on daily-quota 429, never returns remaining > 0, persists across reloads, and resets on PT day rollover', () => {
+  const beforeMidnightPt = Date.parse('2026-06-02T06:55:00.000Z');
+  const afterMidnightPt = Date.parse('2026-06-02T07:05:00.000Z');
+  clearServerQuotaExhaustionForTests(beforeMidnightPt);
+
+  const errStr =
+    'got status: 429 Too Many Requests. {"error":{"code":429,"message":"Quota exceeded, limit: 500, model: gemini-4-hydrogen. Please retry in 15m0s.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"500"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"900s"}]}}';
+
+  const rec = markServerModelExhaustedIfDaily429(errStr, 'gemini-4-hydrogen', beforeMidnightPt);
+  assert.ok(rec);
+
+  // Simulated server restart reloads disk state intact
+  const reloaded = reloadServerQuotaStateFromDisk(beforeMidnightPt + 1000);
+  assert.equal(reloaded.countsByModel?.['gemini-4-hydrogen'], 500);
+  assert.equal(reloaded.limitsByModel?.['gemini-4-hydrogen'], 500);
+
+  // Even if user raised local dailyBudget to 1000, remaining stays 0 while exhausted
+  const summary = getModelQuotaSummary('gemini-4-hydrogen', {
+    dailyBudget: 1000,
+    countsByModel: reloaded.countsByModel ?? {},
+    limitsByModel: reloaded.limitsByModel ?? {},
+    exhaustedModels: reloaded.exhaustedModels ?? {},
+    nowMs: beforeMidnightPt + 1000,
+  });
+  assert.equal(summary.usedToday, 500);
+  assert.equal(summary.remaining, 0);
+  assert.equal(computeRemainingBudget(1000, 29, true), 0);
+
+  // Next Pacific calendar day resets per-model counts cleanly
+  const rolledOver = getGeminiQuotaTelemetry(afterMidnightPt);
+  assert.equal(rolledOver.datePt, '2026-06-02');
+  assert.equal(rolledOver.countsByModel?.['gemini-4-hydrogen'] ?? 0, 0);
+
+  clearServerQuotaExhaustionForTests();
+});
+
+test('SDK wrappers count every HTTP attempt (retries, fallbacks, embeddings, failed calls) per model on disk', async () => {
+  clearServerQuotaExhaustionForTests();
+  let primaryCalls = 0;
+  let fallbackCalls = 0;
+  let embedCalls = 0;
+
+  const mockAi = {
+    models: {
+      generateContent: async (params: { model: string }) => {
+        if (params.model === GEMINI_MODELS.generation) {
+          primaryCalls += 1;
+          // Retries once on 503 then fails with 403 -> triggers fallback
+          if (primaryCalls === 1) {
+            throw new Error('503 UNAVAILABLE: transient upstream');
+          }
+          throw new Error('403 PERMISSION_DENIED: Billing required for primary');
+        }
+        fallbackCalls += 1;
+        return {
+          text: JSON.stringify({ status: 'ok' }),
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+        };
+      },
+      embedContent: async () => {
+        embedCalls += 1;
+        throw new Error('500 Internal Server Error');
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  setGeminiClientForTests(mockAi);
+  try {
+    const res = await generateStructuredJson<{ status: string }>({
+      model: GEMINI_MODELS.generation,
+      prompt: 'test',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: { status: { type: Type.STRING } },
+        required: ['status'],
+      },
+      maxRetries: 1,
+    });
+    assert.equal(res.usedFallbackModel, true);
+    assert.equal(res.model, GEMINI_MODELS.lite);
+
+    await assert.rejects(() => embedTexts(['hello'], GEMINI_MODELS.embedding, 5000, 0));
+
+    // Reload from disk to prove HTTP attempt counts persisted per model
+    const telemetry = reloadServerQuotaStateFromDisk();
+    assert.equal(primaryCalls, 2); // 1 initial 503 + 1 retry -> 403
+    assert.equal(fallbackCalls, 1); // 1 fallback attempt on lite
+    assert.equal(embedCalls, 1); // 1 failed embed attempt
+    assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.generation], 2);
+    assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.lite], 1);
+    assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.embedding], 1);
+    assert.equal(telemetry.liveCallsAttempted, 4);
+
+    // Manual sync updates per-model count and persists on disk
+    syncServerModelUsedCalls(GEMINI_MODELS.generation, 412);
+    const afterSync = reloadServerQuotaStateFromDisk();
+    assert.equal(afterSync.countsByModel?.[GEMINI_MODELS.generation], 412);
+  } finally {
+    setGeminiClientForTests(null);
+    clearServerQuotaExhaustionForTests();
+  }
+});
+
+
 

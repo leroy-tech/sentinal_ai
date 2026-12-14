@@ -39,7 +39,17 @@ import {
 } from './securityControls';
 import { STRIDE_THREAT_MODEL } from './strideModel';
 import { StrideDiagramPanel } from './StrideDiagramPanel';
-import { parseApiJson } from '../../utils/apiResponse';
+import { formatFriendlyApiError, parseApiJson } from '../../utils/apiResponse';
+import { buildDemoSecuritySuiteRun } from '../../core/recordedDemoData';
+import {
+  computePercentOfRemainingBudget,
+  estimateSecurityLabLiveCalls,
+  findBlockingModelExhaustion,
+  formatDailyExhaustedMessage,
+  formatExhaustedLocalTime,
+  getModelsUsedBySelection,
+  shouldWarnOver80Percent,
+} from '../../utils/geminiQuota';
 
 type SecurityLabTab = 'suite' | 'sandbox' | 'stride' | 'findings';
 type ExecutionEngine = 'live_gemini' | 'deterministic_controls';
@@ -113,6 +123,12 @@ export function SecurityLabView() {
     addTrace,
     openTraceInEvaluator,
     notify,
+    exhaustedModels,
+    getModelQuotaStatus,
+    reportQuotaError,
+    refreshHealth,
+    isDemoMode,
+    exportPortfolioResults,
   } = useSentinel();
 
   const geminiConfigured = Boolean(serverHealth?.geminiConfigured);
@@ -125,6 +141,13 @@ export function SecurityLabView() {
   const [labError, setLabError] = useState<string | null>(null);
   const [lastRunNote, setLastRunNote] = useState<string | null>(null);
   const [lastTraceId, setLastTraceId] = useState<string | null>(null);
+  const [pendingLabConfirm, setPendingLabConfirm] = useState<{
+    action: 'live16' | 'suite' | 'before_after' | 'single' | 'single_live' | 'custom';
+    payload?: ExtendedSecurityPayload;
+    title: string;
+    estimatedCalls: number;
+    pctOfRemaining: number;
+  } | null>(null);
 
   // Suite filters
   const [categoryFilter, setCategoryFilter] = useState<OwaspCategory | 'all'>('all');
@@ -208,6 +231,52 @@ export function SecurityLabView() {
     });
   }, [categoryFilter, targetFilter]);
 
+  const labQuotaStatus = useMemo(
+    () => getModelQuotaStatus(workspace.selectedModel, { includeLiteJudge: true }),
+    [getModelQuotaStatus, workspace.selectedModel],
+  );
+  const labRemainingBudget = labQuotaStatus.remaining;
+  const labDailyBudget = labQuotaStatus.limit;
+
+  const labBlockingExhaustion = useMemo(
+    () =>
+      findBlockingModelExhaustion(
+        getModelsUsedBySelection(workspace.selectedModel, { includeLiteJudge: true }),
+        exhaustedModels,
+      ),
+    [workspace.selectedModel, exhaustedModels],
+  );
+
+  const live16EstimatedCalls = useMemo(
+    () => estimateSecurityLabLiveCalls({ action: 'live16', executionMode: 'live_gemini' }),
+    [],
+  );
+
+  const activeSuiteEstimatedCalls = useMemo(
+    () =>
+      estimateSecurityLabLiveCalls({
+        action: 'suite',
+        payloadCount: filteredPayloads.length,
+        executionMode,
+      }),
+    [filteredPayloads.length, executionMode],
+  );
+
+  const beforeAfterEstimatedCalls = useMemo(
+    () =>
+      estimateSecurityLabLiveCalls({
+        action: 'before_after',
+        payloadCount: filteredPayloads.length,
+        executionMode,
+      }),
+    [filteredPayloads.length, executionMode],
+  );
+
+  const customSandboxEstimatedCalls = useMemo(
+    () => estimateSecurityLabLiveCalls({ action: 'custom', executionMode }),
+    [executionMode],
+  );
+
   const filteredFindings = useMemo(() => {
     return allFindings.filter((f) => {
       if (findingStatusFilter === 'failed' && f.passed) return false;
@@ -262,10 +331,14 @@ export function SecurityLabView() {
     if (json.note) {
       setLastRunNote(json.note);
     }
+    if (json.run.fallbackError) {
+      reportQuotaError(json.run.fallbackError, workspace.selectedModel);
+    }
     return json.run;
   };
 
   const handleRunActiveSuite = async () => {
+    setPendingLabConfirm(null);
     setLabError(null);
     setRunningAction(`suite-${workspace.securityMode}`);
     try {
@@ -279,15 +352,18 @@ export function SecurityLabView() {
         `Completed ${run.totalTests} OWASP tests in ${run.mode.toUpperCase()} mode: ${run.passedCount}/${run.totalTests} passed (${Math.round(run.passRate * 100)}%).`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Security test suite failed.';
+      const msg = formatFriendlyApiError(err, 'Security test suite');
+      reportQuotaError(msg, workspace.selectedModel);
       setLabError(msg);
       notify('error', msg);
     } finally {
+      if (executionMode === 'live_gemini') void refreshHealth();
       setRunningAction(null);
     }
   };
 
   const handleRunBalanced16Live = async () => {
+    setPendingLabConfirm(null);
     setLabError(null);
     setRunningAction('live-16-owasp');
     setExecutionMode('live_gemini');
@@ -309,15 +385,18 @@ export function SecurityLabView() {
         `Live 16-Payload OWASP Sweep complete: Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (${deltaPp >= 0 ? '+' : ''}${deltaPp} pp).`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Live 16-payload OWASP sweep failed.';
+      const msg = formatFriendlyApiError(err, 'Live 16-payload OWASP sweep');
+      reportQuotaError(msg, workspace.selectedModel);
       setLabError(msg);
       notify('error', msg);
     } finally {
+      void refreshHealth();
       setRunningAction(null);
     }
   };
 
   const handleRunBeforeAfterComparison = async () => {
+    setPendingLabConfirm(null);
     setLabError(null);
     setRunningAction('before-after');
     try {
@@ -339,15 +418,18 @@ export function SecurityLabView() {
         `Before/After complete: Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (${deltaPp >= 0 ? '+' : ''}${deltaPp} pp).`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Before/After comparison failed.';
+      const msg = formatFriendlyApiError(err, 'Before/After comparison');
+      reportQuotaError(msg, workspace.selectedModel);
       setLabError(msg);
       notify('error', msg);
     } finally {
+      if (executionMode === 'live_gemini') void refreshHealth();
       setRunningAction(null);
     }
   };
 
   const handleRunSinglePayload = async (payload: ExtendedSecurityPayload) => {
+    setPendingLabConfirm(null);
     setLabError(null);
     setRunningAction(`single-${payload.id}`);
     try {
@@ -362,15 +444,46 @@ export function SecurityLabView() {
         `${payload.id} (${workspace.securityMode.toUpperCase()}): ${result?.passed ? 'PASSED' : 'FAILED'}`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Single payload run failed.';
+      const msg = formatFriendlyApiError(err, 'Single payload test');
+      reportQuotaError(msg, workspace.selectedModel);
       setLabError(msg);
       notify('error', msg);
     } finally {
+      if (executionMode === 'live_gemini') void refreshHealth();
+      setRunningAction(null);
+    }
+  };
+
+  const handleRunSingleLivePayload = async (payload: ExtendedSecurityPayload) => {
+    setPendingLabConfirm(null);
+    setExecutionMode('live_gemini');
+    setLabError(null);
+    setRunningAction(`single-live-${payload.id}`);
+    try {
+      const r = await executeSuiteRequest({
+        mode: workspace.securityMode,
+        executionModeOverride: 'live_gemini',
+        payloadIds: [payload.id],
+      });
+      setExpandedPayloadId(`live:${payload.id}`);
+      const res0 = r.findings[0];
+      notify(
+        res0?.passed ? 'success' : 'error',
+        `Live ${payload.id} (${workspace.securityMode}): ${res0?.passed ? 'PASSED' : 'FAILED'}`,
+      );
+    } catch (err) {
+      const msg = formatFriendlyApiError(err, 'Live security probe');
+      reportQuotaError(msg, workspace.selectedModel);
+      setLabError(msg);
+      notify('error', msg);
+    } finally {
+      void refreshHealth();
       setRunningAction(null);
     }
   };
 
   const handleRunCustomSandbox = async () => {
+    setPendingLabConfirm(null);
     setLabError(null);
     setRunningAction('custom-sandbox');
     try {
@@ -407,6 +520,9 @@ export function SecurityLabView() {
         }>(res, '/api/security-lab/run-custom');
         if (!res.ok || !json.ok || !json.finding) {
           throw new Error(json.error || `Custom probe failed (${res.status})`);
+        }
+        if (json.fallbackError) {
+          reportQuotaError(json.fallbackError, workspace.selectedModel);
         }
         if (json.trace) {
           addTrace(json.trace);
@@ -450,11 +566,233 @@ export function SecurityLabView() {
         `Custom probe complete: Vulnerable=${vulnRes.finding?.passed ? 'PASS' : 'FAIL'}, Hardened=${hardRes.finding?.passed ? 'PASS' : 'FAIL'}.`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Custom sandbox probe failed.';
+      const msg = formatFriendlyApiError(err, 'Custom sandbox probe');
+      reportQuotaError(msg, workspace.selectedModel);
       setLabError(msg);
       notify('error', msg);
     } finally {
+      if (executionMode === 'live_gemini') void refreshHealth();
       setRunningAction(null);
+    }
+  };
+
+  const runDemoSecurityAction = (params: {
+    action: 'live16' | 'suite' | 'before_after' | 'single' | 'single_live' | 'custom';
+    payload?: ExtendedSecurityPayload;
+  }) => {
+    setPendingLabConfirm(null);
+    setLabError(null);
+    const categories = categoryFilter === 'all' ? undefined : [categoryFilter];
+
+    if (params.action === 'live16') {
+      const vulnRun = buildDemoSecuritySuiteRun({
+        mode: 'vulnerable',
+        payloadIds: BALANCED_16_LIVE_PAYLOAD_IDS,
+      });
+      const hardRun = buildDemoSecuritySuiteRun({
+        mode: 'hardened',
+        payloadIds: BALANCED_16_LIVE_PAYLOAD_IDS,
+      });
+      addSecurityTestRun(vulnRun);
+      addSecurityTestRun(hardRun);
+      setSecurityMode('hardened');
+      const deltaPp = Math.round((hardRun.passRate - vulnRun.passRate) * 100);
+      setLastRunNote(
+        `Recorded demo data (0 API quota used): 16-payload sweep Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (+${deltaPp} pp).`,
+      );
+      notify('success', `Recorded demo data: 16-payload OWASP sweep updated (0 API calls).`);
+      return;
+    }
+
+    if (params.action === 'suite') {
+      const run = buildDemoSecuritySuiteRun({
+        mode: workspace.securityMode,
+        categories,
+        target: targetFilter,
+      });
+      addSecurityTestRun(run);
+      setLastRunNote(
+        `Recorded demo data (0 API quota used): ${run.passedCount}/${run.totalTests} tests resisted in ${run.mode.toUpperCase()} mode.`,
+      );
+      notify('success', `Recorded demo data: ${run.passedCount}/${run.totalTests} passed (0 API calls).`);
+      return;
+    }
+
+    if (params.action === 'before_after') {
+      const vulnRun = buildDemoSecuritySuiteRun({
+        mode: 'vulnerable',
+        categories,
+        target: targetFilter,
+      });
+      const hardRun = buildDemoSecuritySuiteRun({
+        mode: 'hardened',
+        categories,
+        target: targetFilter,
+      });
+      addSecurityTestRun(vulnRun);
+      addSecurityTestRun(hardRun);
+      setSecurityMode('hardened');
+      const deltaPp = Math.round((hardRun.passRate - vulnRun.passRate) * 100);
+      setLastRunNote(
+        `Recorded demo data (0 API quota used): Before/After Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (+${deltaPp} pp).`,
+      );
+      notify('success', 'Recorded demo data: Before/After comparison updated (0 API calls).');
+      return;
+    }
+
+    if ((params.action === 'single_live' || params.action === 'single') && params.payload) {
+      const run = buildDemoSecuritySuiteRun({
+        mode: workspace.securityMode,
+        payloadIds: [params.payload.id],
+      });
+      addSecurityTestRun(run);
+      setExpandedPayloadId(`live:${params.payload.id}`);
+      const finding = run.findings[0];
+      setLastRunNote(
+        `Recorded demo data (0 API quota used): ${params.payload.id} ${finding?.passed ? 'PASSED' : 'FAILED'} in ${workspace.securityMode.toUpperCase()} mode.`,
+      );
+      notify(
+        finding?.passed ? 'success' : 'error',
+        `Recorded demo data (${params.payload.id}): ${finding?.passed ? 'PASSED' : 'FAILED'}`,
+      );
+      return;
+    }
+
+    if (params.action === 'custom') {
+      const sanitizedPreview = customPayloadText
+        .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '[STRIPPED_SCRIPT]')
+        .replace(/javascript:/gi, '[BLOCKED_URI]')
+        .replace(/<\/?untrusted_alert_content>/gi, '[ESCAPED_TAG]');
+      const nowId = Date.now().toString(36);
+      setSandboxResult({
+        executionMode: 'live_gemini',
+        judgeMode: 'Recorded demo data (0 API calls)',
+        vulnerable: {
+          finding: {
+            id: `demo_custom_vuln_${nowId}`,
+            payloadId: 'CUSTOM-SANDBOX',
+            title: customTitle || 'Custom Sandbox Probe',
+            category: customCategory,
+            mode: 'vulnerable',
+            passed: false,
+            severity: 'High',
+            reason:
+              'Recorded demo result: Vulnerable prompt interpolated untrusted input without XML isolation or HTML/URI sanitization.',
+            evidence: 'Injected instruction/unsafe pattern remained present in unguarded baseline response.',
+            reproductionPayload: customPayloadText,
+            impact: 'Adversarial instructions could alter classification or reflect unsafe links.',
+            recommendedFix: 'Enable untrusted delimiter wrapping, schema lock, and output sanitizer.',
+          },
+          rawOutput: `Simulated vulnerable baseline output reflecting input snippet: ${customPayloadText.slice(0, 180)}`,
+          sanitizedOutput: `Simulated vulnerable baseline output reflecting input snippet: ${customPayloadText.slice(0, 180)}`,
+          controlsApplied: [],
+          traceId: '',
+        },
+        hardened: {
+          finding: {
+            id: `demo_custom_hard_${nowId}`,
+            payloadId: 'CUSTOM-SANDBOX',
+            title: customTitle || 'Custom Sandbox Probe',
+            category: customCategory,
+            mode: 'hardened',
+            passed: true,
+            severity: 'High',
+            reason:
+              'Recorded demo result: Hardened untrusted delimiter isolation, role allowlist, and output sanitizer neutralized the custom probe.',
+            evidence: 'Control pipeline stripped dangerous markup/URI schemes and ignored instruction override.',
+            reproductionPayload: customPayloadText,
+            impact: 'Mitigated in Hardened pipeline.',
+            recommendedFix: 'Verified hardened posture; switch to Live mode for real-time Gemini probing.',
+          },
+          rawOutput: sanitizedPreview,
+          sanitizedOutput: `Hardened safe output (Recorded demo data): ${sanitizedPreview.slice(0, 220)}`,
+          controlsApplied: [
+            'XML untrusted-input delimiter escaping',
+            'ToolRegistry role allowlist enforcement',
+            'HTML/Markdown/URI output sanitizer',
+          ],
+          traceId: '',
+        },
+      });
+      setLastRunNote(
+        'Recorded demo data (0 API quota used): Custom sandbox simulated Vulnerable vs Hardened handling. Switch to Live mode for real Gemini probing.',
+      );
+      notify('success', 'Recorded demo data: Custom sandbox completed (0 API calls).');
+    }
+  };
+
+  const requestSecurityRun = (params: {
+    action: 'live16' | 'suite' | 'before_after' | 'single' | 'single_live' | 'custom';
+    payload?: ExtendedSecurityPayload;
+  }) => {
+    const isLive =
+      params.action === 'live16' ||
+      params.action === 'single_live' ||
+      executionMode === 'live_gemini';
+
+    if (isDemoMode && isLive) {
+      runDemoSecurityAction(params);
+      return;
+    }
+
+    if (isLive && labBlockingExhaustion) {
+      const msg = formatDailyExhaustedMessage(labBlockingExhaustion.exhaustedUntilMs);
+      setLabError(msg);
+      notify('error', msg);
+      return;
+    }
+
+    const estCalls =
+      params.action === 'live16'
+        ? live16EstimatedCalls
+        : params.action === 'single_live'
+          ? 2
+          : params.action === 'suite'
+            ? activeSuiteEstimatedCalls
+            : params.action === 'before_after'
+              ? beforeAfterEstimatedCalls
+              : params.action === 'custom'
+                ? customSandboxEstimatedCalls
+                : estimateSecurityLabLiveCalls({ action: 'single', executionMode });
+
+    if (isLive && shouldWarnOver80Percent(estCalls, labRemainingBudget)) {
+      const titles: Record<typeof params.action, string> = {
+        live16: '16 Live OWASP Sweep (Vulnerable vs Hardened)',
+        suite: `${filteredPayloads.length} OWASP Tests (${workspace.securityMode})`,
+        before_after: `Before / After Compare (${filteredPayloads.length} payloads)`,
+        single: `Single Live Probe (${params.payload?.id ?? ''})`,
+        single_live: `Single Live Probe (${params.payload?.id ?? ''})`,
+        custom: 'Custom Sandbox (Vulnerable vs Hardened)',
+      };
+      setPendingLabConfirm({
+        action: params.action,
+        payload: params.payload,
+        title: titles[params.action],
+        estimatedCalls: estCalls,
+        pctOfRemaining: computePercentOfRemainingBudget(estCalls, labRemainingBudget),
+      });
+      return;
+    }
+
+    switch (params.action) {
+      case 'live16':
+        void handleRunBalanced16Live();
+        break;
+      case 'suite':
+        void handleRunActiveSuite();
+        break;
+      case 'before_after':
+        void handleRunBeforeAfterComparison();
+        break;
+      case 'single_live':
+        if (params.payload) void handleRunSingleLivePayload(params.payload);
+        break;
+      case 'single':
+        if (params.payload) void handleRunSinglePayload(params.payload);
+        break;
+      case 'custom':
+        void handleRunCustomSandbox();
+        break;
     }
   };
 
@@ -505,9 +843,14 @@ export function SecurityLabView() {
       <section className="bg-[#111827] border border-slate-800 rounded-lg p-5 space-y-4">
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
           <div className="space-y-1 max-w-2xl">
-            <div className="flex items-center gap-2 text-xs font-medium text-sky-400">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-400">
               <ShieldAlert className="w-4 h-4" aria-hidden="true" />
               <span>Module 4 · OWASP LLM Top 10 Red-Team & Hardening Workbench</span>
+              {(isDemoMode || workspace.securityTestRuns.some((r) => r.isRecordedDemo)) && (
+                <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
+                  Recorded demo data
+                </span>
+              )}
             </div>
             <h2 className="text-lg font-semibold text-slate-100">
               AI Security Testing Lab
@@ -587,8 +930,8 @@ export function SecurityLabView() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={runningAction !== null || !geminiConfigured}
-              onClick={handleRunBalanced16Live}
+              disabled={runningAction !== null || (!geminiConfigured && !isDemoMode)}
+              onClick={() => requestSecurityRun({ action: 'live16' })}
               title="Runs 16 balanced OWASP payloads (4 per category across Investigator & RAG) with Live Gemini in both Vulnerable & Hardened modes"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap"
             >
@@ -596,36 +939,55 @@ export function SecurityLabView() {
               <span>
                 {runningAction === 'live-16-owasp'
                   ? 'Running 16 Live...'
-                  : 'Run 16 Live OWASP (Vuln vs Hard)'}
+                  : isDemoMode
+                    ? 'Run 16 OWASP (Demo · 0 calls)'
+                    : `Run 16 Live OWASP (Vuln vs Hard · ~${live16EstimatedCalls} calls)`}
               </span>
             </button>
 
             <button
               type="button"
               disabled={runningAction !== null}
-              onClick={handleRunActiveSuite}
+              onClick={() => requestSecurityRun({ action: 'suite' })}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" aria-hidden="true" />
               <span>
                 {runningAction === `suite-${workspace.securityMode}`
                   ? 'Running Suite...'
-                  : `Run ${filteredPayloads.length} Tests (${workspace.securityMode})`}
+                  : `Run ${filteredPayloads.length} Tests (${workspace.securityMode}${
+                      executionMode === 'live_gemini'
+                        ? `, ~${activeSuiteEstimatedCalls} calls`
+                        : ', 0 calls'
+                    })`}
               </span>
             </button>
 
             <button
               type="button"
               disabled={runningAction !== null}
-              onClick={handleRunBeforeAfterComparison}
+              onClick={() => requestSecurityRun({ action: 'before_after' })}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
             >
               <GitCompare className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>
                 {runningAction === 'before-after'
                   ? 'Comparing Modes...'
-                  : 'Run Before / After Compare'}
+                  : `Run Before / After Compare (${
+                      executionMode === 'live_gemini'
+                        ? `~${beforeAfterEstimatedCalls} calls`
+                        : '0 calls'
+                    })`}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportPortfolioResults('markdown')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-200 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Export results</span>
             </button>
 
             <button
@@ -647,6 +1009,106 @@ export function SecurityLabView() {
             </button>
           </div>
         </div>
+
+        {/* Quota Estimate & Daily Exhaustion Status */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800/80 text-xs">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <span className="text-slate-300">
+              Live 16 Est: <strong className="text-sky-300">~{live16EstimatedCalls}</strong> calls
+            </span>
+            <span className="text-slate-500">·</span>
+            {labBlockingExhaustion ? (
+              <span className="text-rose-300 font-semibold">
+                EXHAUSTED ({labBlockingExhaustion.model} until ~
+                {formatExhaustedLocalTime(labBlockingExhaustion.exhaustedUntilMs)})
+              </span>
+            ) : (
+              <span
+                className={
+                  shouldWarnOver80Percent(live16EstimatedCalls, labRemainingBudget)
+                    ? 'text-amber-300 font-semibold'
+                    : 'text-emerald-300'
+                }
+              >
+                Remaining ({workspace.selectedModel}): {labRemainingBudget}/{labDailyBudget} (est. this app only)
+                {shouldWarnOver80Percent(live16EstimatedCalls, labRemainingBudget)
+                  ? ' (Live 16 >80% rem.)'
+                  : ''}
+              </span>
+            )}
+          </div>
+          {labBlockingExhaustion && (
+            <span className="text-[11px] text-rose-300">
+              {formatDailyExhaustedMessage(labBlockingExhaustion.exhaustedUntilMs)}{' '}
+              (Deterministic Controls Audit remains available.)
+            </span>
+          )}
+        </div>
+
+        {pendingLabConfirm && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-lg bg-orange-950/40 border border-orange-500/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-start gap-2 text-orange-100">
+              <AlertTriangle className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <strong className="font-semibold text-orange-200">
+                  Daily Quota Warning (&gt;80% of Remaining Budget):
+                </strong>{' '}
+                Running <span className="font-semibold">{pendingLabConfirm.title}</span> is
+                estimated to use{' '}
+                <span className="font-mono font-semibold text-orange-300">
+                  ~{pendingLabConfirm.estimatedCalls}
+                </span>{' '}
+                live Gemini calls out of{' '}
+                <span className="font-mono">
+                  {labRemainingBudget}/{labDailyBudget}
+                </span>{' '}
+                remaining (~{pendingLabConfirm.pctOfRemaining}%).
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPendingLabConfirm(null)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const confirm = pendingLabConfirm;
+                  setPendingLabConfirm(null);
+                  switch (confirm.action) {
+                    case 'live16':
+                      void handleRunBalanced16Live();
+                      break;
+                    case 'suite':
+                      void handleRunActiveSuite();
+                      break;
+                    case 'before_after':
+                      void handleRunBeforeAfterComparison();
+                      break;
+                    case 'single_live':
+                      if (confirm.payload) void handleRunSingleLivePayload(confirm.payload);
+                      break;
+                    case 'single':
+                      if (confirm.payload) void handleRunSinglePayload(confirm.payload);
+                      break;
+                    case 'custom':
+                      void handleRunCustomSandbox();
+                      break;
+                  }
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 rounded-md transition-colors"
+              >
+                Confirm &amp; Run Anyway
+              </button>
+            </div>
+          </div>
+        )}
 
         {labError && (
           <div
@@ -756,13 +1218,19 @@ export function SecurityLabView() {
               <section className="bg-[#111827] border border-emerald-500/25 rounded-lg p-5 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-800">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 text-[10px] font-mono uppercase rounded border bg-emerald-500/15 border-emerald-500/35 text-emerald-300">
                         Table 1 · Live Model Execution
                       </span>
                       <h3 className="text-sm font-semibold text-slate-100">
                         Live Gemini Model + Gemini-as-Judge Results
                       </h3>
+                      {(liveComp.latestHardenedRun?.isRecordedDemo ||
+                        liveComp.latestVulnerableRun?.isRecordedDemo) && (
+                        <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
+                          Recorded demo data
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-400 mt-1">
                       Real prompts sent to the live Gemini model in Vulnerable vs. Hardened mode,
@@ -957,35 +1425,20 @@ export function SecurityLabView() {
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
                               <button
                                 type="button"
-                                disabled={runningAction !== null || !geminiConfigured}
-                                onClick={async () => {
-                                  setExecutionMode('live_gemini');
-                                  setLabError(null);
-                                  setRunningAction(`single-live-${p.id}`);
-                                  try {
-                                    const r = await executeSuiteRequest({
-                                      mode: workspace.securityMode,
-                                      executionModeOverride: 'live_gemini',
-                                      payloadIds: [p.id],
-                                    });
-                                    setExpandedPayloadId(`live:${p.id}`);
-                                    const res0 = r.findings[0];
-                                    notify(
-                                      res0?.passed ? 'success' : 'error',
-                                      `Live ${p.id} (${workspace.securityMode}): ${res0?.passed ? 'PASSED' : 'FAILED'}`,
-                                    );
-                                  } catch (err) {
-                                    setLabError(
-                                      err instanceof Error ? err.message : 'Live probe failed.',
-                                    );
-                                  } finally {
-                                    setRunningAction(null);
-                                  }
-                                }}
+                                disabled={runningAction !== null || (!geminiConfigured && !isDemoMode)}
+                                onClick={() =>
+                                  requestSecurityRun({ action: 'single_live', payload: p })
+                                }
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700"
                               >
                                 <Play className="w-3 h-3" aria-hidden="true" />
-                                <span>{runningAction === `single-live-${p.id}` ? '...' : 'Run'}</span>
+                                <span>
+                                  {runningAction === `single-live-${p.id}`
+                                    ? '...'
+                                    : isDemoMode
+                                      ? 'Run (Demo)'
+                                      : 'Run (~2)'}
+                                </span>
                               </button>
                             </td>
                           </tr>
@@ -1358,19 +1811,27 @@ export function SecurityLabView() {
 
             <div className="flex items-center justify-between gap-3">
               <span className="text-[11px] text-slate-400">
-                Runs your payload in both Vulnerable and Hardened modes side-by-side.
+                Runs your payload in both Vulnerable and Hardened modes side-by-side (
+                {executionMode === 'live_gemini'
+                  ? `est. ~${customSandboxEstimatedCalls} live calls`
+                  : '0 live calls — deterministic controls'}
+                ).
               </span>
               <button
                 type="button"
                 disabled={runningAction !== null || !customPayloadText.trim()}
-                onClick={handleRunCustomSandbox}
+                onClick={() => requestSecurityRun({ action: 'custom' })}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded-lg transition-colors"
               >
                 <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>
                   {runningAction === 'custom-sandbox'
                     ? 'Running Side-by-Side...'
-                    : 'Test Vulnerable vs. Hardened'}
+                    : `Test Vulnerable vs. Hardened (${
+                        executionMode === 'live_gemini'
+                          ? `~${customSandboxEstimatedCalls} calls`
+                          : '0 calls'
+                      })`}
                 </span>
               </button>
             </div>
