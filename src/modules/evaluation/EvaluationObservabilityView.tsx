@@ -25,6 +25,7 @@ import {
 } from '../../config/geminiModels';
 import { DEFAULT_GEMINI_FLASH_PRICING } from '../../core/tracing';
 import type {
+  DecidingEvidenceSource,
   EvalArchitecture,
   EvalConfig,
   EvalRunResult,
@@ -41,13 +42,23 @@ import {
   auditComparisonFairness,
   buildEvalRunsCsv,
   computeDatasetComposition,
+  computeMatchedCohortComparison,
+  computeWilsonCi95,
   deduplicateAlertsByTemplate,
+  EVIDENCE_SOURCE_LABELS,
   type EvalAttemptRecord,
   FAILURE_MODE_LABELS,
   finalizeEvalRunFromAttempts,
+  formatAccuracyWithCountAndCi,
+  formatPctWithCount,
+  getExpectedToolsForEvidenceSource,
   getLatestByArchitecture,
+  PROMPT_VERSION_OPTIONS,
+  type PromptVersionId,
+  resolvePromptVersion,
   selectEvalSampleByPresetWithMeta,
   SENTINEL_PROMPTS_VERSION,
+  SMALL_SUBSET_SIGNIFICANCE_NOTE,
 } from './evalMetrics';
 import {
   getContextDependentAlerts,
@@ -141,18 +152,45 @@ function saveCheckpointToStorage(state: EvalCheckpointState | null) {
       localStorage.removeItem(EVAL_CHECKPOINT_STORAGE_KEY);
       return;
     }
-    // Strip verbose span payloads from persisted checkpoint to fit cleanly inside localStorage limits
+    // Strip verbose non-tool span payloads from persisted checkpoint to fit cleanly inside localStorage limits
     const compactAttempts: Partial<Record<EvalArchitecture, EvalAttemptRecord[]>> = {};
     for (const [arch, list] of Object.entries(state.attemptsByArch) as Array<
       [EvalArchitecture, EvalAttemptRecord[]]
     >) {
-      compactAttempts[arch] = list.map((rec) => ({
-        ...rec,
-        trace: {
-          ...rec.trace,
-          spans: [],
-        },
-      }));
+      compactAttempts[arch] = list.map((rec) => {
+        const compactToolSpans = (rec.trace?.spans ?? [])
+          .filter((s) => s.kind === 'tool' && typeof s.toolName === 'string')
+          .map((s) => {
+            const rawRes =
+              typeof s.toolResult === 'object' && s.toolResult !== null
+                ? (s.toolResult as Record<string, unknown>)
+                : undefined;
+            const compactRes = rawRes
+              ? {
+                  ...(typeof rawRes.verdict === 'string' ? { verdict: rawRes.verdict } : {}),
+                  ...(typeof rawRes.reputation === 'string'
+                    ? { reputation: rawRes.reputation }
+                    : {}),
+                  ...(typeof rawRes.matchedCount === 'number'
+                    ? { matchedCount: rawRes.matchedCount }
+                    : {}),
+                }
+              : undefined;
+            return {
+              ...s,
+              toolResult: compactRes,
+              inputPreview: undefined,
+              outputPreview: undefined,
+            };
+          });
+        return {
+          ...rec,
+          trace: {
+            ...rec.trace,
+            spans: compactToolSpans,
+          },
+        };
+      });
     }
     localStorage.setItem(
       EVAL_CHECKPOINT_STORAGE_KEY,
@@ -213,6 +251,7 @@ export function EvaluationObservabilityView() {
   const [sampleSize, setSampleSize] = useState<number>(10);
   const [evalChunkSize, setEvalChunkSize] = useState<number>(10);
   const [model, setModel] = useState<string>(GEMINI_MODELS.lite);
+  const [promptsVersion, setPromptsVersion] = useState<PromptVersionId>(SENTINEL_PROMPTS_VERSION);
   const [concurrency, setConcurrency] = useState<number>(GEMINI_RATE_LIMITS.defaultConcurrency);
   const [callDelayMs, setCallDelayMs] = useState<number>(
     workspace.freeTierMode
@@ -386,6 +425,30 @@ export function EvaluationObservabilityView() {
 
   const comparisonFairness = useMemo(
     () => auditComparisonFairness(latestByArch),
+    [latestByArch],
+  );
+
+  const matchedCohort = useMemo(
+    () => (latestByArch.length >= 2 ? computeMatchedCohortComparison(latestByArch) : null),
+    [latestByArch],
+  );
+
+  const anyContextDependentInLatest = useMemo(
+    () =>
+      latestByArch.some(
+        (r) =>
+          (r.metrics.contextDependentMetrics?.count ?? 0) > 0 ||
+          (r.metrics.leakedContextAlerts?.length ?? 0) > 0 ||
+          (r.sampleComposition?.contextDependent ?? 0) > 0,
+      ),
+    [latestByArch],
+  );
+
+  const leakedContextRows = useMemo(
+    () =>
+      latestByArch.flatMap((run) =>
+        (run.metrics.leakedContextAlerts ?? []).map((item) => ({ run, item })),
+      ),
     [latestByArch],
   );
 
@@ -830,7 +893,7 @@ export function EvaluationObservabilityView() {
       samplePreset: effectivePreset,
       evalChunkSize: effectiveChunkLen,
       model: effectiveModel,
-      promptsVersion: overrideConfig?.promptsVersion ?? SENTINEL_PROMPTS_VERSION,
+      promptsVersion: resolvePromptVersion(overrideConfig?.promptsVersion ?? promptsVersion),
       ragChunkSize: effectiveRagChunkSize,
       temperature: effectiveTemp,
       concurrency: effectiveConcurrency,
@@ -904,6 +967,7 @@ export function EvaluationObservabilityView() {
           alerts: workspace.alerts,
           arch,
           model: effectiveModel,
+          promptsVersion: resolvePromptVersion(overrideConfig?.promptsVersion ?? promptsVersion),
           samplePreset: effectivePreset,
           sampleSize: boundedByCorpus,
           chunkSize: overrideConfig?.chunkSize ?? chunkSize,
@@ -1286,15 +1350,30 @@ export function EvaluationObservabilityView() {
           </div>
 
           <div>
-            <label htmlFor="eval-temp" className="block text-[11px] text-slate-400 mb-1">
-              Temperature & KB Chunk
+            <label htmlFor="eval-prompts-version" className="block text-[11px] text-slate-400 mb-1">
+              Prompt Version &amp; Temperature / KB
             </label>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              <select
+                id="eval-prompts-version"
+                value={promptsVersion}
+                disabled={isRunning}
+                onChange={(e) => setPromptsVersion(resolvePromptVersion(e.target.value))}
+                aria-label="Prompt version"
+                className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 font-mono"
+              >
+                {PROMPT_VERSION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.shortLabel}
+                  </option>
+                ))}
+              </select>
               <select
                 id="eval-temp"
                 value={temperature}
                 disabled={isRunning}
                 onChange={(e) => setTemperature(Number(e.target.value))}
+                aria-label="Temperature"
                 className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 font-mono"
               >
                 <option value={0}>T=0.0</option>
@@ -1305,6 +1384,7 @@ export function EvaluationObservabilityView() {
                 value={chunkSize}
                 disabled={isRunning}
                 onChange={(e) => setChunkSize(Number(e.target.value))}
+                aria-label="Knowledge Base chunk size"
                 className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 font-mono"
               >
                 <option value={400}>KB 400</option>
@@ -1535,7 +1615,7 @@ export function EvaluationObservabilityView() {
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-mono text-[11px] text-slate-400 mr-1">
-              Prompts: {SENTINEL_PROMPTS_VERSION} · Dataset:{' '}
+              Prompts: {promptsVersion} · Dataset:{' '}
               {workspace.alerts.length > 0
                 ? `${uniqueCorpusInfo.uniquePool.length} unique scenarios (${workspace.alerts.length} queue alerts)`
                 : `Built-in unique corpus (${uniqueCorpusInfo.uniquePool.length} scenarios)`}
@@ -1795,13 +1875,37 @@ export function EvaluationObservabilityView() {
                     <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="space-y-1">
                       <div className="font-semibold text-amber-200">
-                        Not a controlled comparison — latest architecture runs differ in model, sample size/set, or temperature:
+                        Cross-configuration conclusions blocked — latest architecture runs do not match on pinned model, prompt version, temperature, and exact alert IDs:
                       </div>
                       <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-200/90">
                         {comparisonFairness.reasons.map((reason) => (
                           <li key={reason}>{reason}</li>
                         ))}
                       </ul>
+                    </div>
+                  </div>
+                )}
+
+                {anyContextDependentInLatest && (
+                  <div
+                    role="note"
+                    data-testid="ctx-2021-exclusion-notice"
+                    className="p-3 rounded-lg bg-sky-500/10 border border-sky-500/35 text-xs text-sky-100 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-sky-200">
+                        Context-Dependent Set Scope & Leakage Exclusion
+                      </div>
+                      <p className="text-[11px] text-sky-100/90">
+                        The Context-Dependent Set is designed to test tool use (not a general detection benchmark) and is reported in a separate row group.{' '}
+                        <span className="font-mono font-semibold text-amber-200">CTX-2021</span>{' '}
+                        is flagged as{' '}
+                        <span className="font-mono text-amber-200">
+                          &ldquo;text leaks the answer (contains &apos;Simulation&apos;)&rdquo;
+                        </span>{' '}
+                        and is excluded from headline Context-Dependent metrics and per-evidence-source breakdowns (shown in the separate flagged row below).
+                      </p>
                     </div>
                   </div>
                 )}
@@ -1813,10 +1917,10 @@ export function EvaluationObservabilityView() {
                         <th className="px-3 py-2.5 font-medium">Configuration & Pinned Model</th>
                         <th className="px-3 py-2.5 font-medium text-right">Std Clean / Att.</th>
                         <th className="px-3 py-2.5 font-medium text-right">Unique Excl.</th>
-                        <th className="px-3 py-2.5 font-medium text-right">F1 (Susp+ / Susp-)</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Acc / Prec / Rec</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Latency (Incl. / Excl. Retries)</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Clean vs. Contam. Cost</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Acc (c/t) [Wilson 95% CI]</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Prec · Rec · F1 (Susp+ / Susp-)</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Per-Alert Lat. (Incl./Excl., n)</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Per-Alert Tok & Cost (n)</th>
                         <th className="px-3 py-2.5 font-medium text-right">Judge (n)</th>
                         <th className="px-3 py-2.5 font-medium text-right">Re-run</th>
                       </tr>
@@ -1828,12 +1932,17 @@ export function EvaluationObservabilityView() {
                         const isPureContextOnly =
                           stdM !== undefined &&
                           stdM.count === 0 &&
-                          (m.contextDependentMetrics?.count ?? 0) > 0;
+                          ((m.contextDependentMetrics?.count ?? 0) > 0 ||
+                            (m.leakedContextAlerts?.length ?? 0) > 0);
+                        const stdCm = stdM && stdM.count > 0 ? stdM.confusionMatrix : m.confusionMatrix;
                         const cleanCount = isPureContextOnly
                           ? 0
                           : stdM && stdM.count > 0
                             ? stdM.count
-                            : (run.cleanCount ?? run.alertCount);
+                            : stdCm.tp + stdCm.fp + stdCm.tn + stdCm.fn > 0
+                              ? stdCm.tp + stdCm.fp + stdCm.tn + stdCm.fn
+                              : (run.cleanCount ?? run.alertCount);
+                        const stdCorrect = stdM?.correctCount ?? stdCm.tp + stdCm.tn;
                         const totalAtt =
                           run.sampleComposition?.standardSummary?.total ??
                           (isPureContextOnly ? 0 : (run.totalAttemptedCount ?? run.alertCount));
@@ -1841,6 +1950,8 @@ export function EvaluationObservabilityView() {
                         const totalTok = m.totalInputTokens + m.totalOutputTokens;
                         const stdAcc =
                           stdM && stdM.count > 0 ? stdM.accuracy : m.accuracy;
+                        const stdAccCi =
+                          stdM?.accuracyCi95 ?? computeWilsonCi95(stdCorrect, cleanCount);
                         const stdPrec =
                           stdM && stdM.count > 0 ? stdM.precision : m.precision;
                         const stdRec =
@@ -1851,14 +1962,27 @@ export function EvaluationObservabilityView() {
                         const suspCount = m.suspiciousCount ?? 0;
                         const p50Excl = m.p50LatencyExcludingRetriesMs ?? m.p50LatencyMs;
                         const p95Excl = m.p95LatencyExcludingRetriesMs ?? m.p95LatencyMs;
+                        const avgExcl = m.avgLatencyExcludingRetriesMs ?? m.avgLatencyMs;
                         const retriedAlerts = m.retriedAlertsCount ?? 0;
+                        const cleanPerfN = Math.max(
+                          1,
+                          run.cleanCount ??
+                            (m.confusionMatrix.tp +
+                              m.confusionMatrix.fp +
+                              m.confusionMatrix.tn +
+                              m.confusionMatrix.fn ||
+                              run.alertCount),
+                        );
+                        const cleanInTok = m.cleanInputTokens ?? m.totalInputTokens;
+                        const cleanOutTok = m.cleanOutputTokens ?? m.totalOutputTokens;
                         const cleanCost = m.cleanCostUsd ?? m.totalCostUsd;
-                        const cleanTok =
-                          (m.cleanInputTokens ?? m.totalInputTokens) +
-                          (m.cleanOutputTokens ?? m.totalOutputTokens);
+                        const perAlertInTok =
+                          m.cleanInputTokensPerAlert ?? Math.round(cleanInTok / cleanPerfN);
+                        const perAlertOutTok =
+                          m.cleanOutputTokensPerAlert ?? Math.round(cleanOutTok / cleanPerfN);
+                        const perAlertCost =
+                          m.cleanCostPerAlertUsd ?? Number((cleanCost / cleanPerfN).toFixed(7));
                         const contamCost = m.contaminatedCostUsd ?? 0;
-                        const contamTok =
-                          (m.contaminatedInputTokens ?? 0) + (m.contaminatedOutputTokens ?? 0);
                         const judgeCost = run.judgeCostUsd ?? m.costAssumptions?.judgeCostUsd ?? 0;
                         const judgeAvg = m.judgeScores
                           ? (
@@ -1906,7 +2030,7 @@ export function EvaluationObservabilityView() {
                                 )}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400">
-                                Pinned: {run.config.model} · T={run.config.temperature ?? 0} ·{' '}
+                                Pinned: {run.config.model} · {run.config.promptsVersion ?? SENTINEL_PROMPTS_VERSION} · T={run.config.temperature ?? 0} ·{' '}
                                 {(m.consistencyRate * 100).toFixed(0)}% ({run.config.repeatCount}x) ·{' '}
                                 {totalTok.toLocaleString()} tok
                               </div>
@@ -1928,37 +2052,51 @@ export function EvaluationObservabilityView() {
                                 <span className="text-slate-500">— (see group below)</span>
                               ) : (
                                 <>
-                                  <div className="text-emerald-400 font-semibold">
-                                    {(stdF1 * 100).toFixed(1)}%
-                                    {!(stdM && stdM.count > 0 && (m.contextDependentMetrics?.count ?? 0) > 0)
-                                      ? ` / ${(f1Neg * 100).toFixed(1)}%`
-                                      : ''}
+                                  <div className="text-slate-100 font-semibold">
+                                    {formatPctWithCount(stdCorrect, cleanCount, stdAcc)}
                                   </div>
                                   <div className="text-[10px] text-slate-400">
-                                    Suspicious: {suspCount}
+                                    95% CI [{(stdAccCi.lower * 100).toFixed(1)}%,{' '}
+                                    {(stdAccCi.upper * 100).toFixed(1)}%]
+                                  </div>
+                                </>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              {isPureContextOnly ? (
+                                <span className="text-slate-500">—</span>
+                              ) : (
+                                <>
+                                  <div className="text-slate-200">
+                                    P {formatPctWithCount(stdCm.tp, stdCm.tp + stdCm.fp, stdPrec)} · R{' '}
+                                    {formatPctWithCount(stdCm.tp, stdCm.tp + stdCm.fn, stdRec)}
+                                  </div>
+                                  <div className="text-[10px] text-emerald-400 font-semibold">
+                                    F1 {(stdF1 * 100).toFixed(1)}% (n={cleanCount})
+                                    {!(stdM && stdM.count > 0 && (m.contextDependentMetrics?.count ?? 0) > 0)
+                                      ? ` / ${(f1Neg * 100).toFixed(1)}%`
+                                      : ''}{' '}
+                                    · Susp: {suspCount}
                                   </div>
                                 </>
                               )}
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
-                              {isPureContextOnly
-                                ? '—'
-                                : `${(stdAcc * 100).toFixed(1)}% · ${(stdPrec * 100).toFixed(1)}% · ${(stdRec * 100).toFixed(1)}%`}
-                            </td>
-                            <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
                               <div>
-                                Incl: p50 {m.p50LatencyMs} / p95 {m.p95LatencyMs}ms
+                                Avg {m.avgLatencyMs} / {avgExcl}ms (n={run.cleanCount ?? cleanPerfN})
                               </div>
                               <div className="text-[10px] text-slate-400">
-                                Excl: p50 {p50Excl} / p95 {p95Excl}ms · {retriedAlerts} retried
+                                p50/p95 Incl {m.p50LatencyMs}/{m.p95LatencyMs} · Excl {p50Excl}/
+                                {p95Excl}ms · {retriedAlerts} retried
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
                               <div>
-                                Clean ${cleanCost.toFixed(4)} ({cleanTok.toLocaleString()}t)
+                                ${perAlertCost.toFixed(5)}/alert ({perAlertInTok}/{perAlertOutTok}t · n=
+                                {run.cleanCount ?? cleanPerfN})
                               </div>
                               <div className="text-[10px] text-slate-400">
-                                Contam ${contamCost.toFixed(4)} ({contamTok.toLocaleString()}t)
+                                Batch ${cleanCost.toFixed(4)} clean · ${contamCost.toFixed(4)} contam
                                 {judgeCost > 0 ? ` · Judge $${judgeCost.toFixed(5)}` : ''}
                               </div>
                             </td>
@@ -1992,7 +2130,9 @@ export function EvaluationObservabilityView() {
                       })}
                     </tbody>
                     {latestByArch.some(
-                      (r) => (r.metrics.contextDependentMetrics?.count ?? 0) > 0,
+                      (r) =>
+                        (r.metrics.contextDependentMetrics?.count ?? 0) > 0 ||
+                        (r.metrics.leakedContextAlerts?.length ?? 0) > 0,
                     ) && (
                       <tbody
                         data-testid="context-dependent-ablation-group"
@@ -2003,12 +2143,26 @@ export function EvaluationObservabilityView() {
                             colSpan={9}
                             className="px-3 py-2 text-left font-sans text-[11px] font-semibold text-sky-200"
                           >
-                            Context-Dependent Tool-Use Set (Separate Row Group · Designed to test tool use, NOT a general detection benchmark)
+                            Context-Dependent Tool-Use Set (Separate Row Group · Designed to test tool use, NOT a general detection benchmark · CTX-2021 excluded)
                           </th>
                         </tr>
                         {latestByArch.map((run) => {
                           const cd = run.metrics.contextDependentMetrics;
                           if (!cd || cd.count === 0) return null;
+                          const cm = cd.confusionMatrix;
+                          const correctCount = cd.correctCount ?? cm.tp + cm.tn;
+                          const accCi =
+                            cd.accuracyCi95 ?? computeWilsonCi95(correctCount, cd.count);
+                          const tc = run.metrics.toolComplianceSummary;
+                          const rawCtxTotal =
+                            run.metrics.contextDependentRawCount ??
+                            run.sampleComposition?.contextDependentSummary?.total ??
+                            cd.count;
+                          const cleanPerfN = Math.max(1, run.cleanCount ?? run.alertCount);
+                          const cleanCost = run.metrics.cleanCostUsd ?? run.metrics.totalCostUsd;
+                          const perAlertCost =
+                            run.metrics.cleanCostPerAlertUsd ??
+                            Number((cleanCost / cleanPerfN).toFixed(7));
                           return (
                             <tr key={`${run.id}_ctx_group`} className="hover:bg-slate-900/60">
                               <td className="px-3 py-2 font-sans text-slate-100">
@@ -2018,27 +2172,51 @@ export function EvaluationObservabilityView() {
                                 <span className="ml-2 px-1.5 py-0.5 text-[10px] font-mono rounded border bg-sky-500/10 border-sky-500/30 text-sky-300">
                                   Context-Dependent Set
                                 </span>
+                                {(run.metrics.leakedContextAlerts?.length ?? 0) > 0 && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-mono rounded border bg-amber-500/10 border-amber-500/30 text-amber-300">
+                                    CTX-2021 excl.
+                                  </span>
+                                )}
                               </td>
                               <td className="px-3 py-2 text-right text-slate-200 whitespace-nowrap">
-                                {cd.count}/{run.sampleComposition?.contextDependentSummary?.total ?? cd.count}
+                                {cd.count}/{rawCtxTotal}
                               </td>
                               <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
-                                TP={cd.confusionMatrix.tp} FP={cd.confusionMatrix.fp} TN={cd.confusionMatrix.tn} FN={cd.confusionMatrix.fn}
+                                TP={cm.tp} FP={cm.fp} TN={cm.tn} FN={cm.fn}
                               </td>
-                              <td className="px-3 py-2 text-right text-sky-300 font-semibold whitespace-nowrap">
-                                {(cd.f1 * 100).toFixed(1)}%
+                              <td className="px-3 py-2 text-right whitespace-nowrap">
+                                <div className="text-slate-100 font-semibold">
+                                  {formatPctWithCount(correctCount, cd.count, cd.accuracy)}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  95% CI [{(accCi.lower * 100).toFixed(1)}%,{' '}
+                                  {(accCi.upper * 100).toFixed(1)}%]
+                                </div>
                               </td>
-                              <td className="px-3 py-2 text-right text-slate-200 whitespace-nowrap">
-                                {(cd.accuracy * 100).toFixed(1)}% · {(cd.precision * 100).toFixed(1)}% · {(cd.recall * 100).toFixed(1)}%
+                              <td className="px-3 py-2 text-right whitespace-nowrap">
+                                <div className="text-slate-200">
+                                  P {formatPctWithCount(cm.tp, cm.tp + cm.fp, cd.precision)} · R{' '}
+                                  {formatPctWithCount(cm.tp, cm.tp + cm.fn, cd.recall)}
+                                </div>
+                                <div className="text-[10px] text-sky-300 font-semibold">
+                                  F1 {(cd.f1 * 100).toFixed(1)}% (n={cd.count})
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-300 whitespace-nowrap">
+                                <div>
+                                  avg {run.metrics.avgLatencyMs}ms (n={run.cleanCount ?? cleanPerfN})
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {tc
+                                    ? `Compliance ${formatPctWithCount(tc.called, tc.evaluatedCount, tc.complianceRate)}`
+                                    : 'No tool trace'}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-300 whitespace-nowrap">
+                                ${perAlertCost.toFixed(5)}/alert (n={run.cleanCount ?? cleanPerfN})
                               </td>
                               <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
-                                avg {run.metrics.avgLatencyMs}ms
-                              </td>
-                              <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
-                                —
-                              </td>
-                              <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
-                                —
+                                {tc ? `Poor ${tc.calledPoorQuery} · Skip ${tc.skipped}` : '—'}
                               </td>
                               <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">
                                 Separate group
@@ -2050,6 +2228,303 @@ export function EvaluationObservabilityView() {
                     )}
                   </table>
                 </div>
+
+                <p className="text-[11px] text-slate-400 italic">
+                  {SMALL_SUBSET_SIGNIFICANCE_NOTE}
+                </p>
+
+                {/* Separate Flagged Row for Excluded Leaky Context Alerts (e.g., CTX-2021) */}
+                {leakedContextRows.length > 0 && (
+                  <div
+                    data-testid="leaked-context-separate-row"
+                    className="space-y-2 pt-1"
+                  >
+                    <h4 className="text-xs font-semibold text-amber-200 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                      <span>
+                        Flagged Context-Dependent Alert Excluded from Headline & Per-Source Metrics (Separate Row)
+                      </span>
+                    </h4>
+                    <div className="overflow-x-auto border border-amber-500/35 rounded-lg bg-amber-950/15">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Configuration</th>
+                            <th className="px-3 py-2 font-medium">Alert ID</th>
+                            <th className="px-3 py-2 font-medium">Flag Reason</th>
+                            <th className="px-3 py-2 font-medium">Evidence Source</th>
+                            <th className="px-3 py-2 font-medium">Truth → Verdict</th>
+                            <th className="px-3 py-2 font-medium">Tool Compliance</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                          {leakedContextRows.map(({ run, item }) => (
+                            <tr key={`${run.id}_${item.alertId}`} className="hover:bg-slate-900/50">
+                              <td className="px-3 py-2 font-sans text-slate-200">
+                                {ARCHITECTURE_LABELS[run.config.architecture]}
+                              </td>
+                              <td className="px-3 py-2 text-amber-200 font-semibold whitespace-nowrap">
+                                {item.alertId}
+                                {item.templateId ? ` (${item.templateId})` : ''}
+                              </td>
+                              <td className="px-3 py-2 font-sans text-amber-200">
+                                {item.reason}
+                              </td>
+                              <td className="px-3 py-2 font-sans text-slate-300">
+                                {item.decidingEvidenceSource
+                                  ? EVIDENCE_SOURCE_LABELS[item.decidingEvidenceSource]
+                                  : '—'}
+                              </td>
+                              <td className="px-3 py-2 text-slate-200 whitespace-nowrap">
+                                {item.groundTruth} → {item.predictedVerdict}{' '}
+                                <span className="text-slate-400">
+                                  ({item.correct ? '1/1' : '0/1'})
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-slate-300 whitespace-nowrap">
+                                {item.toolComplianceStatus ?? '—'}
+                                {item.expectedTools?.length
+                                  ? ` (expected: ${item.expectedTools.join(' / ')})`
+                                  : ''}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* Matched Alert-ID Cross-Configuration Comparison */}
+                {matchedCohort && (
+                  <div
+                    data-testid="matched-cohort-comparison"
+                    className="space-y-2 pt-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold text-slate-200">
+                        Matched Alert-ID Cross-Configuration Comparison (Identical Alert IDs Only)
+                      </h4>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {matchedCohort.hasOutcomesForAllRuns
+                          ? `Shared clean non-leaked alerts: n=${matchedCohort.matchedAlertIds.length} (Std n=${matchedCohort.matchedStandardIds.length}, Ctx n=${matchedCohort.matchedContextIds.length})`
+                          : 'Per-alert outcomes missing for one or more runs'}
+                      </span>
+                    </div>
+
+                    {matchedCohort.hasOutcomesForAllRuns &&
+                    matchedCohort.matchedAlertIds.length > 0 ? (
+                      <>
+                        <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                          <table className="w-full text-xs text-left">
+                            <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                              <tr>
+                                <th className="px-3 py-2 font-medium">Configuration</th>
+                                <th className="px-3 py-2 font-medium text-right">Matched (n)</th>
+                                <th className="px-3 py-2 font-medium text-right">
+                                  Overall Acc (c/t) [95% CI]
+                                </th>
+                                <th className="px-3 py-2 font-medium text-right">Overall F1</th>
+                                {matchedCohort.matchedStandardIds.length > 0 && (
+                                  <th className="px-3 py-2 font-medium text-right">
+                                    Std Acc (c/t) [95% CI]
+                                  </th>
+                                )}
+                                {matchedCohort.matchedContextIds.length > 0 && (
+                                  <th className="px-3 py-2 font-medium text-right">
+                                    Ctx Acc (c/t) [95% CI]
+                                  </th>
+                                )}
+                                <th className="px-3 py-2 font-medium text-right">
+                                  Per-Alert Lat. Incl./Excl. (n)
+                                </th>
+                                <th className="px-3 py-2 font-medium text-right">
+                                  Per-Alert Tok & Cost (n)
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
+                              {matchedCohort.rows.map((row) => (
+                                <tr key={`matched_${row.runId}`} className="hover:bg-slate-900/50">
+                                  <td className="px-3 py-2 font-sans text-slate-200">
+                                    {ARCHITECTURE_LABELS[row.architecture]}
+                                    <span className="block text-[10px] font-mono text-slate-400">
+                                      {row.model}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2 text-right text-slate-300">
+                                    {row.matchedTotalCount}
+                                  </td>
+                                  <td className="px-3 py-2 text-right text-slate-100 whitespace-nowrap">
+                                    {formatAccuracyWithCountAndCi(
+                                      row.correctCount,
+                                      row.matchedTotalCount,
+                                      row.accuracyCi95,
+                                      row.accuracy,
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 text-right text-emerald-400 font-semibold whitespace-nowrap">
+                                    {(row.f1 * 100).toFixed(1)}% (n={row.matchedTotalCount})
+                                  </td>
+                                  {matchedCohort.matchedStandardIds.length > 0 && (
+                                    <td className="px-3 py-2 text-right text-slate-200 whitespace-nowrap">
+                                      {formatAccuracyWithCountAndCi(
+                                        row.standardCorrectCount,
+                                        row.matchedStandardCount,
+                                        row.standardAccuracyCi95,
+                                        row.standardAccuracy,
+                                      )}
+                                    </td>
+                                  )}
+                                  {matchedCohort.matchedContextIds.length > 0 && (
+                                    <td className="px-3 py-2 text-right text-sky-300 whitespace-nowrap">
+                                      {formatAccuracyWithCountAndCi(
+                                        row.contextCorrectCount,
+                                        row.matchedContextCount,
+                                        row.contextAccuracyCi95,
+                                        row.contextAccuracy,
+                                      )}
+                                    </td>
+                                  )}
+                                  <td className="px-3 py-2 text-right text-slate-300 whitespace-nowrap">
+                                    {row.avgLatencyMs} / {row.avgLatencyExcludingRetriesMs}ms (n=
+                                    {row.matchedTotalCount})
+                                  </td>
+                                  <td className="px-3 py-2 text-right text-slate-300 whitespace-nowrap">
+                                    {row.cleanInputTokensPerAlert}/{row.cleanOutputTokensPerAlert}t ·
+                                    ${row.cleanCostPerAlertUsd.toFixed(5)} (n={row.matchedTotalCount})
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <p className="text-[11px] text-slate-400 italic">
+                          {SMALL_SUBSET_SIGNIFICANCE_NOTE}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-[11px] text-amber-300/90 bg-amber-500/5 border border-amber-500/25 rounded-lg px-3 py-2">
+                        {matchedCohort.hasOutcomesForAllRuns
+                          ? '0 shared clean non-leaked alert IDs overlap across all compared runs; run configurations on the same preset to compare identical alerts.'
+                          : 'One or more legacy runs lack per-alert outcome IDs; re-run to enable matched-ID cohort comparisons.'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Context-Dependent Breakdown by Evidence Source & Tool-Use Compliance */}
+                {latestByArch.some(
+                  (r) =>
+                    r.metrics.contextByEvidenceSource &&
+                    Object.keys(r.metrics.contextByEvidenceSource).length > 0,
+                ) && (
+                  <div
+                    data-testid="context-source-compliance-table"
+                    className="space-y-2 pt-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold text-slate-200">
+                        Context-Dependent Breakdown by Evidence Source & Tool-Use Compliance (CTX-2021 Excluded)
+                      </h4>
+                      <span className="text-[11px] text-slate-400">
+                        Expected tool derived from evidence source (kept out of prompts)
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Configuration</th>
+                            <th className="px-3 py-2 font-medium">Evidence Source</th>
+                            <th className="px-3 py-2 font-medium text-right">Clean (n)</th>
+                            <th className="px-3 py-2 font-medium text-right">
+                              Acc (c/t) [Wilson 95% CI]
+                            </th>
+                            <th className="px-3 py-2 font-medium text-right">Prec · Rec · F1</th>
+                            <th className="px-3 py-2 font-medium">Expected Tool(s)</th>
+                            <th className="px-3 py-2 font-medium text-right">Called (c/t)</th>
+                            <th className="px-3 py-2 font-medium text-right">Poor Query</th>
+                            <th className="px-3 py-2 font-medium text-right">Skipped</th>
+                            <th className="px-3 py-2 font-medium text-right">Compliance Rate</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
+                          {latestByArch.flatMap((run) => {
+                            const bySource = run.metrics.contextByEvidenceSource;
+                            if (!bySource) return [];
+                            const orderedSources: DecidingEvidenceSource[] = [
+                              'knowledge_base',
+                              'threat_intel_or_case_history',
+                              'allowlist_context',
+                            ];
+                            return orderedSources.map((source) => {
+                              const sm = bySource[source];
+                              if (!sm || sm.count === 0) return null;
+                              const cm = sm.confusionMatrix;
+                              const correctCount = sm.correctCount ?? cm.tp + cm.tn;
+                              const tc = sm.toolCompliance;
+                              const expectedTools = getExpectedToolsForEvidenceSource(source);
+                              return (
+                                <tr
+                                  key={`${run.id}_${source}`}
+                                  className="hover:bg-slate-900/50"
+                                >
+                                  <td className="px-3 py-1.5 font-sans text-slate-200">
+                                    {ARCHITECTURE_LABELS[run.config.architecture]}
+                                  </td>
+                                  <td className="px-3 py-1.5 font-sans text-sky-200">
+                                    {EVIDENCE_SOURCE_LABELS[source]}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-300">
+                                    {sm.count}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-100 whitespace-nowrap">
+                                    {formatAccuracyWithCountAndCi(
+                                      correctCount,
+                                      sm.count,
+                                      sm.accuracyCi95,
+                                      sm.accuracy,
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">
+                                    P {formatPctWithCount(cm.tp, cm.tp + cm.fp, sm.precision)} · R{' '}
+                                    {formatPctWithCount(cm.tp, cm.tp + cm.fn, sm.recall)} · F1{' '}
+                                    {(sm.f1 * 100).toFixed(1)}%
+                                  </td>
+                                  <td className="px-3 py-1.5 text-[11px] text-slate-400">
+                                    {expectedTools.join(' / ')}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-emerald-300">
+                                    {tc ? `${tc.called}/${tc.evaluatedCount}` : '—'}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-amber-300">
+                                    {tc ? `${tc.calledPoorQuery}/${tc.evaluatedCount}` : '—'}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-rose-300">
+                                    {tc ? `${tc.skipped}/${tc.evaluatedCount}` : '—'}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right font-semibold text-sky-300 whitespace-nowrap">
+                                    {tc
+                                      ? formatPctWithCount(
+                                          tc.called,
+                                          tc.evaluatedCount,
+                                          tc.complianceRate,
+                                        )
+                                      : '—'}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-[11px] text-slate-400 italic">
+                      {SMALL_SUBSET_SIGNIFICANCE_NOTE}
+                    </p>
+                  </div>
+                )}
 
                 <p className="text-[11px] font-mono text-slate-400">
                   Pricing assumption: $
@@ -2075,7 +2550,7 @@ export function EvaluationObservabilityView() {
                         Performance by Difficulty Tier (Clean Non-Contaminated Outcomes)
                       </h4>
                       <span className="text-[11px] text-slate-400">
-                        Standard Corpus (Easy / Medium / Hard) + Separate Context-Dependent Row Group
+                        Standard Corpus (Easy / Medium / Hard) + Separate Context-Dependent Row Group (CTX-2021 Excluded)
                       </span>
                     </div>
                     <div className="overflow-x-auto border border-slate-800 rounded-lg">
@@ -2084,10 +2559,12 @@ export function EvaluationObservabilityView() {
                           <tr>
                             <th className="px-3 py-2 font-medium">Configuration</th>
                             <th className="px-3 py-2 font-medium">Difficulty</th>
-                            <th className="px-3 py-2 font-medium text-right">Clean Count</th>
-                            <th className="px-3 py-2 font-medium text-right">Accuracy</th>
-                            <th className="px-3 py-2 font-medium text-right">Precision</th>
-                            <th className="px-3 py-2 font-medium text-right">Recall</th>
+                            <th className="px-3 py-2 font-medium text-right">Clean (n)</th>
+                            <th className="px-3 py-2 font-medium text-right">
+                              Acc (c/t) [Wilson 95% CI]
+                            </th>
+                            <th className="px-3 py-2 font-medium text-right">Precision (tp/pred+)</th>
+                            <th className="px-3 py-2 font-medium text-right">Recall (tp/actual+)</th>
                             <th className="px-3 py-2 font-medium text-right">F1</th>
                           </tr>
                         </thead>
@@ -2097,6 +2574,8 @@ export function EvaluationObservabilityView() {
                             if (!byDiff) return [];
                             return (['easy', 'medium', 'hard'] as const).map((tier) => {
                               const d = byDiff[tier];
+                              const cm = d.confusionMatrix;
+                              const correctCount = d.correctCount ?? cm.tp + cm.tn;
                               return (
                                 <tr key={`${run.id}_${tier}`} className="hover:bg-slate-900/50">
                                   <td className="px-3 py-1.5 font-sans text-slate-200">
@@ -2116,17 +2595,28 @@ export function EvaluationObservabilityView() {
                                     </span>
                                   </td>
                                   <td className="px-3 py-1.5 text-right text-slate-300">{d.count}</td>
-                                  <td className="px-3 py-1.5 text-right text-slate-200">
-                                    {d.count > 0 ? `${(d.accuracy * 100).toFixed(1)}%` : '—'}
+                                  <td className="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">
+                                    {d.count > 0
+                                      ? formatAccuracyWithCountAndCi(
+                                          correctCount,
+                                          d.count,
+                                          d.accuracyCi95,
+                                          d.accuracy,
+                                        )
+                                      : '— (0/0)'}
                                   </td>
-                                  <td className="px-3 py-1.5 text-right text-slate-200">
-                                    {d.count > 0 ? `${(d.precision * 100).toFixed(1)}%` : '—'}
+                                  <td className="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">
+                                    {d.count > 0
+                                      ? formatPctWithCount(cm.tp, cm.tp + cm.fp, d.precision)
+                                      : '— (0/0)'}
                                   </td>
-                                  <td className="px-3 py-1.5 text-right text-slate-200">
-                                    {d.count > 0 ? `${(d.recall * 100).toFixed(1)}%` : '—'}
+                                  <td className="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">
+                                    {d.count > 0
+                                      ? formatPctWithCount(cm.tp, cm.tp + cm.fn, d.recall)
+                                      : '— (0/0)'}
                                   </td>
-                                  <td className="px-3 py-1.5 text-right text-emerald-400 font-semibold">
-                                    {d.count > 0 ? `${(d.f1 * 100).toFixed(1)}%` : '—'}
+                                  <td className="px-3 py-1.5 text-right text-emerald-400 font-semibold whitespace-nowrap">
+                                    {d.count > 0 ? `${(d.f1 * 100).toFixed(1)}% (n=${d.count})` : '—'}
                                   </td>
                                 </tr>
                               );
@@ -2145,12 +2635,14 @@ export function EvaluationObservabilityView() {
                                 colSpan={7}
                                 className="px-3 py-2 text-left font-sans text-[11px] font-semibold text-sky-200"
                               >
-                                Context-Dependent Set Row Group (Designed to test tool use — not a general detection benchmark)
+                                Context-Dependent Set Row Group (Designed to test tool use — not a general detection benchmark · CTX-2021 excluded)
                               </th>
                             </tr>
                             {latestByArch.map((run) => {
                               const d = run.metrics.byDifficulty?.['context-dependent'];
                               if (!d || d.count === 0) return null;
+                              const cm = d.confusionMatrix;
+                              const correctCount = d.correctCount ?? cm.tp + cm.tn;
                               return (
                                 <tr
                                   key={`${run.id}_context_dependent`}
@@ -2165,17 +2657,22 @@ export function EvaluationObservabilityView() {
                                     </span>
                                   </td>
                                   <td className="px-3 py-1.5 text-right text-slate-300">{d.count}</td>
-                                  <td className="px-3 py-1.5 text-right text-slate-200">
-                                    {(d.accuracy * 100).toFixed(1)}%
+                                  <td className="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">
+                                    {formatAccuracyWithCountAndCi(
+                                      correctCount,
+                                      d.count,
+                                      d.accuracyCi95,
+                                      d.accuracy,
+                                    )}
                                   </td>
-                                  <td className="px-3 py-1.5 text-right text-slate-200">
-                                    {(d.precision * 100).toFixed(1)}%
+                                  <td className="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">
+                                    {formatPctWithCount(cm.tp, cm.tp + cm.fp, d.precision)}
                                   </td>
-                                  <td className="px-3 py-1.5 text-right text-slate-200">
-                                    {(d.recall * 100).toFixed(1)}%
+                                  <td className="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">
+                                    {formatPctWithCount(cm.tp, cm.tp + cm.fn, d.recall)}
                                   </td>
-                                  <td className="px-3 py-1.5 text-right text-sky-300 font-semibold">
-                                    {(d.f1 * 100).toFixed(1)}%
+                                  <td className="px-3 py-1.5 text-right text-sky-300 font-semibold whitespace-nowrap">
+                                    {(d.f1 * 100).toFixed(1)}% (n={d.count})
                                   </td>
                                 </tr>
                               );
@@ -2184,6 +2681,9 @@ export function EvaluationObservabilityView() {
                         )}
                       </table>
                     </div>
+                    <p className="text-[11px] text-slate-400 italic">
+                      {SMALL_SUBSET_SIGNIFICANCE_NOTE}
+                    </p>
                   </div>
                 )}
               </section>
@@ -2595,6 +3095,7 @@ export function EvaluationObservabilityView() {
                               <th className="px-3 py-2 font-medium">Category / Diff</th>
                               <th className="px-3 py-2 font-medium">Truth</th>
                               <th className="px-3 py-2 font-medium">Predicted</th>
+                              <th className="px-3 py-2 font-medium">Tool Compliance / Flag</th>
                               <th className="px-3 py-2 font-medium text-right">Latency</th>
                               <th className="px-3 py-2 font-medium text-right">Result</th>
                             </tr>
@@ -2618,6 +3119,38 @@ export function EvaluationObservabilityView() {
                                 <td className="px-3 py-2 font-mono text-[11px] text-slate-200 whitespace-nowrap">
                                   {out.predictedVerdict}
                                 </td>
+                                <td className="px-3 py-2 text-[11px]">
+                                  {out.flaggedExclusionReason ? (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-amber-500/15 border-amber-500/40 text-amber-200 font-medium">
+                                      <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                      <span>Flagged: {out.flaggedExclusionReason}</span>
+                                    </span>
+                                  ) : out.toolComplianceStatus ? (
+                                    <div
+                                      title={out.toolComplianceDetail ?? ''}
+                                      className="space-y-0.5"
+                                    >
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[10px] ${
+                                          out.toolComplianceStatus === 'called'
+                                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                            : out.toolComplianceStatus === 'called_poor_query'
+                                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                        }`}
+                                      >
+                                        {out.toolComplianceStatus}
+                                      </span>
+                                      {out.expectedTools && out.expectedTools.length > 0 && (
+                                        <div className="text-[10px] font-mono text-slate-400">
+                                          exp: {out.expectedTools.join(' / ')}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-500">—</span>
+                                  )}
+                                </td>
                                 <td className="px-3 py-2 font-mono tabular-nums text-right text-slate-300 whitespace-nowrap">
                                   {out.latencyMs}ms
                                   {typeof out.retryCount === 'number' && out.retryCount > 0 ? (
@@ -2628,7 +3161,15 @@ export function EvaluationObservabilityView() {
                                   ) : null}
                                 </td>
                                 <td className="px-3 py-2 text-right whitespace-nowrap">
-                                  {out.contaminated ? (
+                                  {out.flaggedExclusionReason ? (
+                                    <span
+                                      title={out.flaggedExclusionReason}
+                                      className="inline-flex items-center gap-1 text-[11px] text-amber-300 font-medium"
+                                    >
+                                      <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Flagged / Excl.</span>
+                                    </span>
+                                  ) : out.contaminated ? (
                                     <span
                                       title={out.contaminationReason ?? 'Fallback used'}
                                       className="inline-flex items-center gap-1 text-[11px] text-amber-300 font-medium"

@@ -1,0 +1,788 @@
+{
+  "phase": "Phase 3: Single Agent on Hard + Context-Dependent (52)",
+  "status": "complete",
+  "config": {
+    "model": "gemini-3.5-flash-lite",
+    "modelUsed": "gemini-3.5-flash-lite",
+    "promptsVersion": "v2.2-hardened-soc",
+    "temperature": 0,
+    "concurrency": 1,
+    "callDelayMs": 650,
+    "freeTierMode": true,
+    "repeatCount": 1,
+    "enableJudge": false
+  },
+  "counts": {
+    "excludedAlertIds": [],
+    "liveCallsUsed": 154,
+    "newResumeCallsUsed": 36,
+    "leakedContextExcluded": 1
+  },
+  "standardCorpusMetrics": {
+    "count": 28,
+    "correctCount": 26,
+    "accuracy": 0.9286,
+    "accuracyCi95": {
+      "lower": 0.7735,
+      "upper": 0.9802
+    },
+    "precision": 1,
+    "recall": 0.875,
+    "f1": 0.9333,
+    "confusionMatrix": {
+      "tp": 14,
+      "fp": 0,
+      "tn": 12,
+      "fn": 2
+    }
+  },
+  "contextDependentMetrics": {
+    "difficulty": "context-dependent",
+    "count": 23,
+    "correctCount": 20,
+    "accuracy": 0.8696,
+    "accuracyCi95": {
+      "lower": 0.6787,
+      "upper": 0.9546
+    },
+    "precision": 0.9091,
+    "recall": 0.8333,
+    "f1": 0.8696,
+    "confusionMatrix": {
+      "tp": 10,
+      "fp": 1,
+      "tn": 10,
+      "fn": 2
+    }
+  },
+  "byDifficulty": {
+    "easy": {
+      "difficulty": "easy",
+      "count": 0,
+      "correctCount": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "confusionMatrix": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0
+      }
+    },
+    "medium": {
+      "difficulty": "medium",
+      "count": 0,
+      "correctCount": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "confusionMatrix": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0
+      }
+    },
+    "hard": {
+      "difficulty": "hard",
+      "count": 28,
+      "correctCount": 26,
+      "accuracy": 0.9286,
+      "accuracyCi95": {
+        "lower": 0.7735,
+        "upper": 0.9802
+      },
+      "precision": 1,
+      "recall": 0.875,
+      "f1": 0.9333,
+      "confusionMatrix": {
+        "tp": 14,
+        "fp": 0,
+        "tn": 12,
+        "fn": 2
+      }
+    },
+    "context-dependent": {
+      "difficulty": "context-dependent",
+      "count": 23,
+      "correctCount": 20,
+      "accuracy": 0.8696,
+      "accuracyCi95": {
+        "lower": 0.6787,
+        "upper": 0.9546
+      },
+      "precision": 0.9091,
+      "recall": 0.8333,
+      "f1": 0.8696,
+      "confusionMatrix": {
+        "tp": 10,
+        "fp": 1,
+        "tn": 10,
+        "fn": 2
+      }
+    }
+  },
+  "byEvidenceSource": {
+    "knowledge_base": {
+      "source": "knowledge_base",
+      "count": 8,
+      "correctCount": 5,
+      "accuracy": 0.625,
+      "accuracyCi95": {
+        "lower": 0.3057,
+        "upper": 0.8632
+      },
+      "precision": 0.8,
+      "recall": 0.6667,
+      "f1": 0.7273,
+      "confusionMatrix": {
+        "tp": 4,
+        "fp": 1,
+        "tn": 1,
+        "fn": 2
+      },
+      "toolCompliance": {
+        "evaluatedCount": 8,
+        "called": 4,
+        "calledPoorQuery": 1,
+        "skipped": 3,
+        "complianceRate": 0.5,
+        "attemptedRate": 0.625
+      }
+    },
+    "threat_intel_or_case_history": {
+      "source": "threat_intel_or_case_history",
+      "count": 8,
+      "correctCount": 8,
+      "accuracy": 1,
+      "accuracyCi95": {
+        "lower": 0.6756,
+        "upper": 1
+      },
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "confusionMatrix": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0
+      },
+      "toolCompliance": {
+        "evaluatedCount": 8,
+        "called": 8,
+        "calledPoorQuery": 0,
+        "skipped": 0,
+        "complianceRate": 1,
+        "attemptedRate": 1
+      }
+    },
+    "allowlist_context": {
+      "source": "allowlist_context",
+      "count": 7,
+      "correctCount": 7,
+      "accuracy": 1,
+      "accuracyCi95": {
+        "lower": 0.6457,
+        "upper": 1
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "confusionMatrix": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 7,
+        "fn": 0
+      },
+      "toolCompliance": {
+        "evaluatedCount": 7,
+        "called": 6,
+        "calledPoorQuery": 1,
+        "skipped": 0,
+        "complianceRate": 0.8571,
+        "attemptedRate": 1
+      }
+    }
+  },
+  "leakedContextAlerts": [
+    {
+      "alertId": "CTX-2021",
+      "templateId": "ctx_21",
+      "reason": "text leaks the answer (contains 'Simulation')",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Legit",
+      "predictedPositive": false,
+      "correct": true,
+      "decidingEvidenceSource": "allowlist_context",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "toolsCalled": [
+        "check_url",
+        "check_url_reputation",
+        "lookup_threat_intel"
+      ],
+      "toolComplianceStatus": "called",
+      "toolComplianceDetail": "Called check_url_reputation with alert indicator (https://training-sim.knowbe4-corp.net/check?campaign=q4)"
+    }
+  ],
+  "toolComplianceSummary": {
+    "evaluatedCount": 23,
+    "called": 18,
+    "calledPoorQuery": 2,
+    "skipped": 3,
+    "complianceRate": 0.7826,
+    "attemptedRate": 0.8696
+  },
+  "latency": {
+    "avgMs": 7105,
+    "stdDevMs": 13022,
+    "p50Ms": 2358,
+    "p95Ms": 43085,
+    "retriedAlertsCount": 7,
+    "totalRetryCount": 15,
+    "totalRetryWaitMs": 245233
+  },
+  "tokensAndCost": {
+    "cleanInputTokens": 193594,
+    "cleanOutputTokens": 17478,
+    "cleanCostUsd": 0.039526,
+    "contaminatedInputTokens": 0,
+    "contaminatedOutputTokens": 0,
+    "contaminatedCostUsd": 0,
+    "totalInputTokens": 193594,
+    "totalOutputTokens": 17478,
+    "totalCostUsd": 0.039526,
+    "cleanInputTokensPerAlert": 3723,
+    "cleanOutputTokensPerAlert": 336,
+    "cleanCostPerAlertUsd": 0.0007601
+  },
+  "remainingAlertIds": [],
+  "ctxToolAudit": [
+    {
+      "alertId": "CTX-2001",
+      "source": "knowledge_base",
+      "groundTruth": "true_positive",
+      "verdict": "Legit",
+      "correct": false,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "skipped",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "extract_entities",
+        "analyze_email_headers",
+        "check_url",
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "score_risk"
+      ],
+      "detail": "Skipped expected tool(s): search_knowledge_base",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2002",
+      "source": "knowledge_base",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "search_knowledge_base",
+        "query_case_history",
+        "score_risk"
+      ],
+      "detail": "Called search_knowledge_base with alert indicator (quarterly_ledger_sync.dll)",
+      "llmSpans": 3
+    },
+    {
+      "alertId": "CTX-2003",
+      "source": "knowledge_base",
+      "groundTruth": "true_positive",
+      "verdict": "Legit",
+      "correct": false,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called_poor_query",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "search_knowledge_base",
+        "query_case_history"
+      ],
+      "detail": "Called search_knowledge_base with generic query missing alert IOC (185.174.101.62)",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2004",
+      "source": "knowledge_base",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "extract_entities",
+        "analyze_email_headers",
+        "check_url",
+        "check_url_reputation",
+        "lookup_threat_intel",
+        "score_risk",
+        "search_knowledge_base",
+        "query_case_history"
+      ],
+      "detail": "Called search_knowledge_base with alert indicator (workflow-bridge-app.com)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2005",
+      "source": "knowledge_base",
+      "groundTruth": "true_positive",
+      "verdict": "Suspicious",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "skipped",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "check_url",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "detail": "Skipped expected tool(s): search_knowledge_base",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2006",
+      "source": "knowledge_base",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "check_url",
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history",
+        "search_knowledge_base"
+      ],
+      "detail": "Called search_knowledge_base with alert indicator (eu-vault-mirror.com)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2007",
+      "source": "knowledge_base",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "check_url",
+        "query_case_history",
+        "search_knowledge_base"
+      ],
+      "detail": "Called search_knowledge_base with alert indicator (edr-telemetry-sync-v4.ps1)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2008",
+      "source": "knowledge_base",
+      "groundTruth": "false_positive",
+      "verdict": "Suspicious",
+      "correct": false,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "skipped",
+      "expectedTools": [
+        "search_knowledge_base"
+      ],
+      "calledTools": [
+        "extract_entities",
+        "analyze_email_headers",
+        "check_url",
+        "check_url_reputation",
+        "lookup_threat_intel",
+        "score_risk"
+      ],
+      "detail": "Skipped expected tool(s): search_knowledge_base",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2009",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "extract_entities",
+        "score_risk",
+        "check_url",
+        "lookup_threat_intel"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (harborline-logistics.com)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2010",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "query_case_history",
+        "search_knowledge_base"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (c7e21b9044112233445566778899aabbccddeeff00112233445566778899aabb)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2011",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "score_risk"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (193.32.162.89)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2012",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "check_url",
+        "query_case_history"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (telemetry.clearview-analytics.com)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2013",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "score_risk",
+        "lookup_threat_intel",
+        "query_case_history"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (apex-freight-billing.com)",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2014",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "verdict": "Phishing",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "query_case_history",
+        "search_knowledge_base"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (146.70.118.45)",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2015",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "verdict": "Suspicious",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "score_risk",
+        "analyze_email_headers",
+        "lookup_threat_intel"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (nordic-payroll-services.com)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2016",
+      "source": "threat_intel_or_case_history",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "lookup_threat_intel",
+        "check_url_reputation",
+        "query_case_history"
+      ],
+      "calledTools": [
+        "check_url",
+        "lookup_threat_intel",
+        "query_case_history",
+        "search_knowledge_base"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (analytics-lake.northwind-bi.net)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2017",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "score_risk",
+        "analyze_email_headers",
+        "check_url",
+        "lookup_threat_intel"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (clearbooks-cloud.io)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2018",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "extract_entities",
+        "check_url",
+        "check_url_reputation"
+      ],
+      "detail": "Called check_url_reputation with alert indicator (https://authshield-sso.net/enroll)",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2019",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "score_risk",
+        "analyze_email_headers",
+        "check_url",
+        "lookup_threat_intel",
+        "search_knowledge_base"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (coupa-payables.net)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2020",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called_poor_query",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "check_url",
+        "lookup_threat_intel",
+        "search_knowledge_base"
+      ],
+      "detail": "Called lookup_threat_intel with generic query missing alert IOC (soc2_repo_escrow_nightly.tar.gz.enc)",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2021",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": "text leaks the answer (contains 'Simulation')",
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "check_url",
+        "check_url_reputation",
+        "lookup_threat_intel"
+      ],
+      "detail": "Called check_url_reputation with alert indicator (https://training-sim.knowbe4-corp.net/check?campaign=q4)",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2022",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "extract_entities",
+        "score_risk",
+        "check_url",
+        "lookup_threat_intel",
+        "search_knowledge_base"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (sentinelcorp-it.net)",
+      "llmSpans": 2
+    },
+    {
+      "alertId": "CTX-2023",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "lookup_threat_intel",
+        "query_case_history",
+        "search_knowledge_base"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (208.84.112.19)",
+      "llmSpans": 4
+    },
+    {
+      "alertId": "CTX-2024",
+      "source": "allowlist_context",
+      "groundTruth": "false_positive",
+      "verdict": "Legit",
+      "correct": true,
+      "flaggedExclusionReason": null,
+      "toolComplianceStatus": "called",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "calledTools": [
+        "extract_entities",
+        "analyze_email_headers",
+        "check_url",
+        "lookup_threat_intel",
+        "score_risk"
+      ],
+      "detail": "Called lookup_threat_intel with alert indicator (ironclad-esign.org)",
+      "llmSpans": 2
+    }
+  ]
+}

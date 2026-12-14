@@ -639,6 +639,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
                 requestedModel: payload.report.requestedModel,
                 usedFallbackModel: payload.report.usedFallbackModel,
                 fallbackError: payload.report.fallbackError,
+                promptsVersion: payload.report.promptsVersion,
               }
             : c,
         ),

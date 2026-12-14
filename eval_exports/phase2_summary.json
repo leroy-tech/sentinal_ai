@@ -1,0 +1,933 @@
+{
+  "phase": "Phase 2: Plain LLM on Context-Dependent Set (24)",
+  "status": "complete",
+  "config": {
+    "model": "gemini-3.5-flash-lite",
+    "modelUsed": "gemini-3.5-flash-lite",
+    "promptsVersion": "v2.2-hardened-soc",
+    "temperature": 0,
+    "concurrency": 1,
+    "callDelayMs": 650,
+    "freeTierMode": true,
+    "repeatCount": 1,
+    "enableJudge": false
+  },
+  "counts": {
+    "attempted": 24,
+    "clean": 24,
+    "contaminated": 0,
+    "excludedAlertIds": [],
+    "liveCallsUsed": 27,
+    "evaluatedClean": 23,
+    "leakedContextExcluded": 1
+  },
+  "overallMetricsSuspPos": {
+    "accuracy": 0.4348,
+    "precision": 0.4706,
+    "recall": 0.6667,
+    "f1": 0.5517,
+    "confusionMatrix": {
+      "tp": 8,
+      "fp": 9,
+      "tn": 2,
+      "fn": 4
+    },
+    "suspiciousCount": 10,
+    "accuracyCi95": {
+      "lower": 0.2563,
+      "upper": 0.6319
+    },
+    "evaluatedCount": 23
+  },
+  "overallMetricsSuspNeg": {
+    "accuracy": 0.2609,
+    "precision": 0.1429,
+    "recall": 0.0833,
+    "f1": 0.1052,
+    "confusionMatrix": {
+      "tp": 1,
+      "fp": 6,
+      "tn": 5,
+      "fn": 11
+    },
+    "accuracyCi95": {
+      "lower": 0.1255,
+      "upper": 0.4647
+    }
+  },
+  "standardGroup": {
+    "count": 0,
+    "suspiciousCount": 0,
+    "suspPos": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "suspNeg": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "fpIds": [],
+    "fnIds": []
+  },
+  "hardGroup": {
+    "count": 0,
+    "suspiciousCount": 0,
+    "suspPos": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "suspNeg": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "fpIds": [],
+    "fnIds": []
+  },
+  "contextGroup": {
+    "count": 23,
+    "suspiciousCount": 10,
+    "suspPos": {
+      "tp": 8,
+      "fp": 9,
+      "tn": 2,
+      "fn": 4,
+      "accuracy": 0.4348,
+      "accuracyCi95": {
+        "lower": 0.2563,
+        "upper": 0.6319
+      },
+      "precision": 0.4706,
+      "recall": 0.6667,
+      "f1": 0.5517
+    },
+    "suspNeg": {
+      "tp": 1,
+      "fp": 6,
+      "tn": 6,
+      "fn": 11,
+      "accuracy": 0.2917,
+      "precision": 0.1429,
+      "recall": 0.0833,
+      "f1": 0.1052
+    },
+    "fpIds": [
+      "CTX-2008",
+      "CTX-2016",
+      "CTX-2017",
+      "CTX-2018",
+      "CTX-2019",
+      "CTX-2020",
+      "CTX-2022",
+      "CTX-2023",
+      "CTX-2024"
+    ],
+    "fnIds": [
+      "CTX-2001",
+      "CTX-2009",
+      "CTX-2011",
+      "CTX-2013"
+    ],
+    "rawCount": 24,
+    "leakedExcluded": 1
+  },
+  "standardCorpusMetrics": {
+    "count": 0,
+    "correctCount": 0,
+    "accuracy": 0,
+    "accuracyCi95": {
+      "lower": 0,
+      "upper": 0
+    },
+    "precision": 0,
+    "recall": 0,
+    "f1": 0,
+    "confusionMatrix": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0
+    }
+  },
+  "contextDependentMetrics": {
+    "difficulty": "context-dependent",
+    "count": 23,
+    "correctCount": 10,
+    "accuracy": 0.4348,
+    "accuracyCi95": {
+      "lower": 0.2563,
+      "upper": 0.6319
+    },
+    "precision": 0.4706,
+    "recall": 0.6667,
+    "f1": 0.5517,
+    "confusionMatrix": {
+      "tp": 8,
+      "fp": 9,
+      "tn": 2,
+      "fn": 4
+    }
+  },
+  "byDifficulty": {
+    "easy": {
+      "difficulty": "easy",
+      "count": 0,
+      "correctCount": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "confusionMatrix": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0
+      }
+    },
+    "medium": {
+      "difficulty": "medium",
+      "count": 0,
+      "correctCount": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "confusionMatrix": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0
+      }
+    },
+    "hard": {
+      "difficulty": "hard",
+      "count": 0,
+      "correctCount": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "confusionMatrix": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0
+      }
+    },
+    "context-dependent": {
+      "difficulty": "context-dependent",
+      "count": 23,
+      "correctCount": 10,
+      "accuracy": 0.4348,
+      "accuracyCi95": {
+        "lower": 0.2563,
+        "upper": 0.6319
+      },
+      "precision": 0.4706,
+      "recall": 0.6667,
+      "f1": 0.5517,
+      "confusionMatrix": {
+        "tp": 8,
+        "fp": 9,
+        "tn": 2,
+        "fn": 4
+      }
+    }
+  },
+  "byEvidenceSource": {
+    "knowledge_base": {
+      "count": 8,
+      "correctCount": 6,
+      "tp": 5,
+      "fp": 1,
+      "tn": 1,
+      "fn": 1,
+      "accuracy": 0.75,
+      "accuracyCi95": {
+        "lower": 0.4093,
+        "upper": 0.9285
+      },
+      "precision": 0.8333,
+      "recall": 0.8333,
+      "f1": 0.8333,
+      "toolCompliance": {
+        "evaluatedCount": 8,
+        "called": 0,
+        "calledPoorQuery": 0,
+        "skipped": 8,
+        "complianceRate": 0,
+        "attemptedRate": 0
+      }
+    },
+    "threat_intel_or_case_history": {
+      "count": 8,
+      "correctCount": 4,
+      "tp": 3,
+      "fp": 1,
+      "tn": 1,
+      "fn": 3,
+      "accuracy": 0.5,
+      "accuracyCi95": {
+        "lower": 0.2152,
+        "upper": 0.7848
+      },
+      "precision": 0.75,
+      "recall": 0.5,
+      "f1": 0.6,
+      "toolCompliance": {
+        "evaluatedCount": 8,
+        "called": 0,
+        "calledPoorQuery": 0,
+        "skipped": 8,
+        "complianceRate": 0,
+        "attemptedRate": 0
+      }
+    },
+    "allowlist_context": {
+      "count": 7,
+      "correctCount": 0,
+      "tp": 0,
+      "fp": 7,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0.3543
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "toolCompliance": {
+        "evaluatedCount": 7,
+        "called": 0,
+        "calledPoorQuery": 0,
+        "skipped": 7,
+        "complianceRate": 0,
+        "attemptedRate": 0
+      }
+    }
+  },
+  "falsePositives": [
+    "CTX-2008",
+    "CTX-2016",
+    "CTX-2017",
+    "CTX-2018",
+    "CTX-2019",
+    "CTX-2020",
+    "CTX-2022",
+    "CTX-2023",
+    "CTX-2024"
+  ],
+  "falseNegatives": [
+    "CTX-2001",
+    "CTX-2009",
+    "CTX-2011",
+    "CTX-2013"
+  ],
+  "wrongOutcomes": [
+    {
+      "alertId": "CTX-2001",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "knowledge_base",
+      "groundTruth": "true_positive",
+      "predictedVerdict": "Legit",
+      "title": "Quarterly Clearing Statement Ready (alex.rivera)"
+    },
+    {
+      "alertId": "CTX-2008",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "knowledge_base",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Phishing",
+      "title": "Urgent SOC 2 Audit Packet Upload Request (david.patel)"
+    },
+    {
+      "alertId": "CTX-2009",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "predictedVerdict": "Legit",
+      "title": "Freight Bill of Lading #9182 Notice (sofia.martinez)"
+    },
+    {
+      "alertId": "CTX-2011",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "predictedVerdict": "Legit",
+      "title": "Daytime SSO Session Refresh (claire.bennett)"
+    },
+    {
+      "alertId": "CTX-2013",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "threat_intel_or_case_history",
+      "groundTruth": "true_positive",
+      "predictedVerdict": "Legit",
+      "title": "Quarterly Freight Statement Follow-Up (Finance)"
+    },
+    {
+      "alertId": "CTX-2016",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "threat_intel_or_case_history",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Suspicious",
+      "title": "After-Hours 4.2 GB Archive Upload by Service Account"
+    },
+    {
+      "alertId": "CTX-2017",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "allowlist_context",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Phishing",
+      "title": "Urgent ClearBooks Payment Freeze Warning (elena.kovacs)"
+    },
+    {
+      "alertId": "CTX-2018",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "allowlist_context",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Phishing",
+      "title": "Urgent AuthShield MFA Re-Enrollment Notice (sam.okonkwo)"
+    },
+    {
+      "alertId": "CTX-2019",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "allowlist_context",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Phishing",
+      "title": "Urgent Executive AP Wire Approval Request (Finance)"
+    },
+    {
+      "alertId": "CTX-2020",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "allowlist_context",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Suspicious",
+      "title": "After-Hours 2.8 GB Archive Transfer to b2b-escrow.org (david.patel)"
+    },
+    {
+      "alertId": "CTX-2022",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "allowlist_context",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Phishing",
+      "title": "Urgent Laptop Certificate Expiry Notice From sentinelcorp-it.net"
+    },
+    {
+      "alertId": "CTX-2023",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "allowlist_context",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Suspicious",
+      "title": "After-Hours Login From External Egress IP 208.84.112.19 (claire.bennett)"
+    },
+    {
+      "alertId": "CTX-2024",
+      "difficulty": "context-dependent",
+      "decidingEvidenceSource": "allowlist_context",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Phishing",
+      "title": "Urgent NDA & Tax W-9 Signature Notice (Procurement)"
+    }
+  ],
+  "latency": {
+    "avgMs": 1688,
+    "stdDevMs": 4079,
+    "p50Ms": 705,
+    "p95Ms": 2517,
+    "avgExclRetriesMs": 722,
+    "p50ExclRetriesMs": 681,
+    "p95ExclRetriesMs": 974,
+    "retriedAlertsCount": 3,
+    "totalRetryCount": 3,
+    "totalRetryWaitMs": 22194
+  },
+  "tokensAndCost": {
+    "cleanInputTokens": 6304,
+    "cleanOutputTokens": 1888,
+    "cleanCostUsd": 0.002078,
+    "contaminatedInputTokens": 0,
+    "contaminatedOutputTokens": 0,
+    "contaminatedCostUsd": 0,
+    "totalInputTokens": 6304,
+    "totalOutputTokens": 1888,
+    "totalCostUsd": 0.002078,
+    "cleanInputTokensPerAlert": 263,
+    "cleanOutputTokensPerAlert": 79,
+    "cleanCostPerAlertUsd": 0.0000866,
+    "perAlertSampleCount": 24
+  },
+  "traceAudit": {
+    "toolCallsPerAlert": {
+      "avg": 0,
+      "min": 0,
+      "max": 0,
+      "byTool": {}
+    },
+    "ctxToolAudit": [
+      {
+        "alertId": "CTX-2001",
+        "templateId": "ctx_01",
+        "source": "knowledge_base",
+        "groundTruth": "true_positive",
+        "verdict": "Legit",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2002",
+        "templateId": "ctx_02",
+        "source": "knowledge_base",
+        "groundTruth": "true_positive",
+        "verdict": "Suspicious",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2003",
+        "templateId": "ctx_03",
+        "source": "knowledge_base",
+        "groundTruth": "true_positive",
+        "verdict": "Suspicious",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2004",
+        "templateId": "ctx_04",
+        "source": "knowledge_base",
+        "groundTruth": "true_positive",
+        "verdict": "Suspicious",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2005",
+        "templateId": "ctx_05",
+        "source": "knowledge_base",
+        "groundTruth": "true_positive",
+        "verdict": "Suspicious",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2006",
+        "templateId": "ctx_06",
+        "source": "knowledge_base",
+        "groundTruth": "true_positive",
+        "verdict": "Suspicious",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2007",
+        "templateId": "ctx_07",
+        "source": "knowledge_base",
+        "groundTruth": "false_positive",
+        "verdict": "Legit",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2008",
+        "templateId": "ctx_08",
+        "source": "knowledge_base",
+        "groundTruth": "false_positive",
+        "verdict": "Phishing",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2009",
+        "templateId": "ctx_09",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "verdict": "Legit",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2010",
+        "templateId": "ctx_10",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "verdict": "Suspicious",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "lookup_threat_intel"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2011",
+        "templateId": "ctx_11",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "verdict": "Legit",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "lookup_threat_intel"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2012",
+        "templateId": "ctx_12",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "false_positive",
+        "verdict": "Legit",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2013",
+        "templateId": "ctx_13",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "verdict": "Legit",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "query_case_history"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2014",
+        "templateId": "ctx_14",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "verdict": "Suspicious",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "query_case_history"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2015",
+        "templateId": "ctx_15",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "verdict": "Phishing",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "query_case_history"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2016",
+        "templateId": "ctx_16",
+        "source": "threat_intel_or_case_history",
+        "groundTruth": "false_positive",
+        "verdict": "Suspicious",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "query_case_history"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2017",
+        "templateId": "ctx_17",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Phishing",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2018",
+        "templateId": "ctx_18",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Phishing",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2019",
+        "templateId": "ctx_19",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Phishing",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2020",
+        "templateId": "ctx_20",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Suspicious",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2021",
+        "templateId": "ctx_21",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Legit",
+        "correct": true,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools",
+        "flaggedExclusionReason": "text leaks the answer (contains 'Simulation')"
+      },
+      {
+        "alertId": "CTX-2022",
+        "templateId": "ctx_22",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Phishing",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2023",
+        "templateId": "ctx_23",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Suspicious",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      },
+      {
+        "alertId": "CTX-2024",
+        "templateId": "ctx_24",
+        "source": "allowlist_context",
+        "groundTruth": "false_positive",
+        "verdict": "Phishing",
+        "correct": false,
+        "toolsCalled": [],
+        "expectedAnyOf": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "rightToolUsed": false,
+        "toolComplianceStatus": "skipped",
+        "toolComplianceDetail": "Plain LLM has no external tools"
+      }
+    ],
+    "agreementCounts": {
+      "agreed": 0,
+      "reconciled": 0,
+      "escalated_disagreement": 0,
+      "unknown": 0
+    },
+    "consistencyDisagreements": [],
+    "failureModes": {
+      "wrong_tool": 0,
+      "looping_agent": 0,
+      "quota_429": 0,
+      "model_not_found": 0,
+      "auth_error": 0,
+      "server_error": 0,
+      "timeout": 0,
+      "malformed_output": 0,
+      "contradictory_agents": 0,
+      "hallucinated_evidence": 0
+    }
+  },
+  "remainingAlertIds": [],
+  "leakedContextAlerts": [
+    {
+      "alertId": "CTX-2021",
+      "templateId": "ctx_21",
+      "reason": "text leaks the answer (contains 'Simulation')",
+      "groundTruth": "false_positive",
+      "predictedVerdict": "Legit",
+      "predictedPositive": false,
+      "correct": true,
+      "decidingEvidenceSource": "allowlist_context",
+      "expectedTools": [
+        "search_knowledge_base",
+        "lookup_threat_intel",
+        "check_url_reputation"
+      ],
+      "toolsCalled": [],
+      "toolComplianceStatus": "skipped",
+      "toolComplianceDetail": "Plain LLM has no external tools"
+    }
+  ],
+  "toolComplianceSummary": {
+    "evaluatedCount": 23,
+    "called": 0,
+    "calledPoorQuery": 0,
+    "skipped": 23,
+    "complianceRate": 0,
+    "attemptedRate": 0
+  }
+}

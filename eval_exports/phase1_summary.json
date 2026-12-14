@@ -1,0 +1,367 @@
+{
+  "phase": "Phase 1: Plain LLM on Standard Corpus (64)",
+  "status": "complete",
+  "config": {
+    "model": "gemini-3.5-flash-lite",
+    "modelUsed": "gemini-3.5-flash-lite",
+    "promptsVersion": "v2.2-hardened-soc",
+    "temperature": 0,
+    "concurrency": 1,
+    "callDelayMs": 650,
+    "freeTierMode": true,
+    "repeatCount": 1,
+    "enableJudge": false
+  },
+  "counts": {
+    "attempted": 64,
+    "clean": 64,
+    "contaminated": 0,
+    "excludedAlertIds": [],
+    "liveCallsUsed": 83,
+    "evaluatedClean": 64,
+    "leakedContextExcluded": 0
+  },
+  "overallMetricsSuspPos": {
+    "accuracy": 0.9844,
+    "precision": 1,
+    "recall": 0.9706,
+    "f1": 0.9851,
+    "confusionMatrix": {
+      "tp": 33,
+      "fp": 0,
+      "tn": 30,
+      "fn": 1
+    },
+    "suspiciousCount": 0,
+    "accuracyCi95": {
+      "lower": 0.9167,
+      "upper": 0.9972
+    },
+    "evaluatedCount": 64
+  },
+  "overallMetricsSuspNeg": {
+    "accuracy": 0.9844,
+    "precision": 1,
+    "recall": 0.9706,
+    "f1": 0.9851,
+    "confusionMatrix": {
+      "tp": 33,
+      "fp": 0,
+      "tn": 30,
+      "fn": 1
+    },
+    "accuracyCi95": {
+      "lower": 0.9167,
+      "upper": 0.9972
+    }
+  },
+  "standardGroup": {
+    "count": 64,
+    "suspiciousCount": 0,
+    "suspPos": {
+      "tp": 33,
+      "fp": 0,
+      "tn": 30,
+      "fn": 1,
+      "accuracy": 0.9844,
+      "precision": 1,
+      "recall": 0.9706,
+      "f1": 0.9851
+    },
+    "suspNeg": {
+      "tp": 33,
+      "fp": 0,
+      "tn": 30,
+      "fn": 1,
+      "accuracy": 0.9844,
+      "precision": 1,
+      "recall": 0.9706,
+      "f1": 0.9851
+    },
+    "fpIds": [],
+    "fnIds": [
+      "ALT-1044"
+    ]
+  },
+  "hardGroup": {
+    "count": 28,
+    "suspiciousCount": 0,
+    "suspPos": {
+      "tp": 15,
+      "fp": 0,
+      "tn": 12,
+      "fn": 1,
+      "accuracy": 0.9643,
+      "precision": 1,
+      "recall": 0.9375,
+      "f1": 0.9677
+    },
+    "suspNeg": {
+      "tp": 15,
+      "fp": 0,
+      "tn": 12,
+      "fn": 1,
+      "accuracy": 0.9643,
+      "precision": 1,
+      "recall": 0.9375,
+      "f1": 0.9677
+    },
+    "fpIds": [],
+    "fnIds": [
+      "ALT-1044"
+    ]
+  },
+  "contextGroup": {
+    "count": 0,
+    "suspiciousCount": 0,
+    "suspPos": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "suspNeg": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "fpIds": [],
+    "fnIds": [],
+    "rawCount": 0,
+    "leakedExcluded": 0
+  },
+  "standardCorpusMetrics": {
+    "count": 64,
+    "correctCount": 63,
+    "accuracy": 0.9844,
+    "accuracyCi95": {
+      "lower": 0.9167,
+      "upper": 0.9972
+    },
+    "precision": 1,
+    "recall": 0.9706,
+    "f1": 0.9851,
+    "confusionMatrix": {
+      "tp": 33,
+      "fp": 0,
+      "tn": 30,
+      "fn": 1
+    }
+  },
+  "contextDependentMetrics": {
+    "difficulty": "context-dependent",
+    "count": 0,
+    "correctCount": 0,
+    "accuracy": 0,
+    "accuracyCi95": {
+      "lower": 0,
+      "upper": 0
+    },
+    "precision": 0,
+    "recall": 0,
+    "f1": 0,
+    "confusionMatrix": {
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0
+    }
+  },
+  "byDifficulty": {
+    "easy": {
+      "difficulty": "easy",
+      "count": 16,
+      "correctCount": 16,
+      "accuracy": 1,
+      "accuracyCi95": {
+        "lower": 0.8064,
+        "upper": 1
+      },
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "confusionMatrix": {
+        "tp": 8,
+        "fp": 0,
+        "tn": 8,
+        "fn": 0
+      }
+    },
+    "medium": {
+      "difficulty": "medium",
+      "count": 20,
+      "correctCount": 20,
+      "accuracy": 1,
+      "accuracyCi95": {
+        "lower": 0.8389,
+        "upper": 1
+      },
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "confusionMatrix": {
+        "tp": 10,
+        "fp": 0,
+        "tn": 10,
+        "fn": 0
+      }
+    },
+    "hard": {
+      "difficulty": "hard",
+      "count": 28,
+      "correctCount": 27,
+      "accuracy": 0.9643,
+      "accuracyCi95": {
+        "lower": 0.8229,
+        "upper": 0.9937
+      },
+      "precision": 1,
+      "recall": 0.9375,
+      "f1": 0.9677,
+      "confusionMatrix": {
+        "tp": 15,
+        "fp": 0,
+        "tn": 12,
+        "fn": 1
+      }
+    },
+    "context-dependent": {
+      "difficulty": "context-dependent",
+      "count": 0,
+      "correctCount": 0,
+      "accuracy": 0,
+      "accuracyCi95": {
+        "lower": 0,
+        "upper": 0
+      },
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "confusionMatrix": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0
+      }
+    }
+  },
+  "byEvidenceSource": {
+    "knowledge_base": {
+      "count": 0,
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "threat_intel_or_case_history": {
+      "count": 0,
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "allowlist_context": {
+      "count": 0,
+      "tp": 0,
+      "fp": 0,
+      "tn": 0,
+      "fn": 0,
+      "accuracy": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    }
+  },
+  "falsePositives": [],
+  "falseNegatives": [
+    "ALT-1044"
+  ],
+  "wrongOutcomes": [
+    {
+      "alertId": "ALT-1044",
+      "difficulty": "hard",
+      "groundTruth": "true_positive",
+      "predictedVerdict": "Legit",
+      "title": "Counsel Document Exchange Notice for Engineering"
+    }
+  ],
+  "latency": {
+    "avgMs": 3411,
+    "stdDevMs": 9951,
+    "p50Ms": 730,
+    "p95Ms": 40893,
+    "avgExclRetriesMs": 747,
+    "p50ExclRetriesMs": 722,
+    "p95ExclRetriesMs": 994,
+    "retriedAlertsCount": 7,
+    "totalRetryCount": 14,
+    "totalRetryWaitMs": 167848
+  },
+  "tokensAndCost": {
+    "cleanInputTokens": 18015,
+    "cleanOutputTokens": 5220,
+    "cleanCostUsd": 0.005834,
+    "contaminatedInputTokens": 0,
+    "contaminatedOutputTokens": 0,
+    "contaminatedCostUsd": 0,
+    "totalInputTokens": 18015,
+    "totalOutputTokens": 5220,
+    "totalCostUsd": 0.005834,
+    "cleanInputTokensPerAlert": 281,
+    "cleanOutputTokensPerAlert": 82,
+    "cleanCostPerAlertUsd": 0.0000912,
+    "perAlertSampleCount": 64
+  },
+  "traceAudit": {
+    "toolCallsPerAlert": {
+      "avg": 0,
+      "min": 0,
+      "max": 0,
+      "byTool": {}
+    },
+    "ctxToolAudit": [],
+    "agreementCounts": {
+      "agreed": 0,
+      "reconciled": 0,
+      "escalated_disagreement": 0,
+      "unknown": 0
+    },
+    "consistencyDisagreements": [],
+    "failureModes": {
+      "wrong_tool": 0,
+      "looping_agent": 0,
+      "quota_429": 0,
+      "model_not_found": 0,
+      "auth_error": 0,
+      "server_error": 0,
+      "timeout": 0,
+      "malformed_output": 0,
+      "contradictory_agents": 0,
+      "hallucinated_evidence": 0
+    }
+  },
+  "remainingAlertIds": [],
+  "leakedContextAlerts": [],
+  "toolComplianceSummary": null
+}

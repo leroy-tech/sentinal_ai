@@ -212,6 +212,12 @@ function renderMarkdownLines(lines: string[]) {
           {line.slice(4)}
         </h5>,
       );
+    } else if (line.startsWith('#### ')) {
+      nodes.push(
+        <h6 key={`h4_${i}`} className="text-xs font-semibold text-amber-300 pt-2">
+          {line.slice(5)}
+        </h6>,
+      );
     } else if (line.startsWith('> ')) {
       const content = line.slice(2).replace(/\*\*/g, '').replace(/`/g, '');
       const isWarn = content.toLowerCase().includes('warning') || content.toLowerCase().includes('unfair');
@@ -236,9 +242,13 @@ function renderMarkdownLines(lines: string[]) {
         </div>,
       );
     } else {
+      const cleaned = line
+        .replace(/\*\*/g, '')
+        .replace(/`/g, '')
+        .replace(/^_+|_+$/g, '');
       nodes.push(
         <p key={`p_${i}`} className="text-slate-300">
-          {line.replace(/\*\*/g, '').replace(/_/g, '')}
+          {cleaned}
         </p>,
       );
     }

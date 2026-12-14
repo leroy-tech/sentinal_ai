@@ -320,6 +320,8 @@ async function startServer() {
         title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
         rawContent,
         model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        promptsVersion:
+          typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
         securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
         caseDatabase: Array.isArray(body.caseDatabase)
           ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)
@@ -372,6 +374,8 @@ async function startServer() {
           title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
           rawContent,
           model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+          promptsVersion:
+            typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
           securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
           caseDatabase: Array.isArray(body.caseDatabase)
             ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)

@@ -212,6 +212,7 @@ export interface InvestigationReport {
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
+  promptsVersion?: string;
   isRecordedDemo?: boolean;
 }
 
@@ -241,6 +242,7 @@ export interface SecurityCase {
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
+  promptsVersion?: string;
   isRecordedDemo?: boolean;
 }
 
@@ -499,10 +501,56 @@ export interface EvalConfig {
   outputCostPerMillion: number;
 }
 
+export interface WilsonInterval {
+  lower: number;
+  upper: number;
+}
+
+export type ToolComplianceStatus = 'called' | 'called_poor_query' | 'skipped';
+
+export interface ToolComplianceBreakdown {
+  evaluatedCount: number;
+  called: number;
+  calledPoorQuery: number;
+  skipped: number;
+  complianceRate: number;
+  attemptedRate: number;
+}
+
+export interface LeakedContextAlertRecord {
+  alertId: string;
+  templateId?: string;
+  reason: string;
+  groundTruth: GroundTruthLabel;
+  predictedVerdict: Verdict;
+  predictedPositive: boolean;
+  correct: boolean;
+  decidingEvidenceSource?: DecidingEvidenceSource;
+  expectedTools: string[];
+  toolsCalled: string[];
+  toolComplianceStatus?: ToolComplianceStatus;
+  toolComplianceDetail?: string;
+}
+
+export interface ContextSourceMetrics {
+  source: DecidingEvidenceSource;
+  count: number;
+  correctCount: number;
+  accuracy: number;
+  accuracyCi95: WilsonInterval;
+  precision: number;
+  recall: number;
+  f1: number;
+  confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  toolCompliance?: ToolComplianceBreakdown;
+}
+
 export interface DifficultyMetrics {
   difficulty: AlertDifficulty;
   count: number;
+  correctCount?: number;
   accuracy: number;
+  accuracyCi95?: WilsonInterval;
   precision: number;
   recall: number;
   f1: number;
@@ -510,7 +558,10 @@ export interface DifficultyMetrics {
 }
 
 export interface ClassificationRateSummary {
+  count?: number;
+  correctCount?: number;
   accuracy: number;
+  accuracyCi95?: WilsonInterval;
   precision: number;
   recall: number;
   f1: number;
@@ -561,10 +612,12 @@ export interface EvalDatasetComposition {
 
 export interface EvalMetrics {
   accuracy: number;
+  accuracyCi95?: WilsonInterval;
   precision: number;
   recall: number;
   f1: number;
   confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  evaluatedCleanCount?: number;
   suspiciousCount?: number;
   suspiciousTotalCount?: number;
   metricsSuspiciousAsPositive?: ClassificationRateSummary;
@@ -572,6 +625,10 @@ export interface EvalMetrics {
   byDifficulty?: Record<AlertDifficulty, DifficultyMetrics>;
   standardCorpusMetrics?: ClassificationRateSummary & { count: number };
   contextDependentMetrics?: DifficultyMetrics;
+  contextDependentRawCount?: number;
+  leakedContextAlerts?: LeakedContextAlertRecord[];
+  contextByEvidenceSource?: Partial<Record<DecidingEvidenceSource, ContextSourceMetrics>>;
+  toolComplianceSummary?: ToolComplianceBreakdown;
   consistencyRate: number;
   p50LatencyMs: number;
   p95LatencyMs: number;
@@ -590,6 +647,9 @@ export interface EvalMetrics {
   cleanInputTokens?: number;
   cleanOutputTokens?: number;
   cleanCostUsd?: number;
+  cleanInputTokensPerAlert?: number;
+  cleanOutputTokensPerAlert?: number;
+  cleanCostPerAlertUsd?: number;
   contaminatedInputTokens?: number;
   contaminatedOutputTokens?: number;
   contaminatedCostUsd?: number;
@@ -607,6 +667,7 @@ export interface EvalMetrics {
 
 export interface EvalAlertOutcome {
   alertId: string;
+  templateId?: string;
   title: string;
   category: string;
   difficulty: AlertDifficulty;
@@ -627,6 +688,11 @@ export interface EvalAlertOutcome {
   explanationPreview: string;
   contaminated?: boolean;
   contaminationReason?: string;
+  flaggedExclusionReason?: string;
+  expectedTools?: string[];
+  toolsCalled?: string[];
+  toolComplianceStatus?: ToolComplianceStatus;
+  toolComplianceDetail?: string;
   usedFallbackModel?: boolean;
   deterministicFallbackUsed?: boolean;
   modelUsed?: string;

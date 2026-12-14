@@ -8,18 +8,29 @@ import {
   compareTwoTraces,
   computeConfusionAndRates,
   computeDatasetComposition,
+  computeMatchedCohortComparison,
   computeMeanAndVariance,
   computeMetricsByDifficulty,
   computePercentile,
   computeRepeatConsistencyRate,
+  computeWilsonCi95,
   createEmptyFailureRecord,
   detectHallucinatedIndicators,
   type EvalAttemptRecord,
+  evaluateAlertToolCompliance,
   finalizeEvalRunFromAttempts,
+  FLAGGED_LEAKY_CONTEXT_ALERTS,
   generateResearchNotesMarkdown,
+  getExpectedToolsForEvidenceSource,
+  getLeakyContextAlertReason,
+  isPromptVersionV23,
+  PROMPT_VERSIONS,
+  resolvePromptVersion,
   selectBalancedEvalSample,
   selectBalancedEvalSampleWithMeta,
   selectEvalSampleByPresetWithMeta,
+  SENTINEL_PROMPTS_VERSION,
+  SMALL_SUBSET_SIGNIFICANCE_NOTE,
   verdictToPositivePrediction,
 } from './evalMetrics';
 import { GEMINI_MODELS } from '../../config/geminiModels';
@@ -37,21 +48,32 @@ import {
   SEEDED_HISTORICAL_CASES,
 } from '../investigator/investigatorTools';
 import {
+  AGENT_PROFILES,
+  getAgentSystemPrompt,
+} from '../investigator/agentDefinitions';
+import {
   buildLocalKnowledgeChunks,
   searchChunksWithHybridScore,
 } from '../knowledge/ragEngine';
 import { SEED_KNOWLEDGE_DOCUMENTS } from '../knowledge/seedKnowledge';
 import { scoreRisk } from '../analyzer/deterministicAnalyzer';
+import {
+  buildDemoEvalRunForArch,
+  buildDemoInvestigationPlayback,
+  createRecordedDemoWorkspaceState,
+} from '../../core/recordedDemoData';
 import { buildAnalyzerPrompt } from '../../../server/analyzerService';
 import { buildTriageBatchPrompt } from '../../../server/triageService';
 import {
   buildInvestigatorStagePrompts,
+  buildSpecialistTaskPrompts,
   wrapUntrusted,
 } from '../../../server/investigatorService';
 import {
   buildJudgeAlertPrompt,
   buildPlainLlmAlertPrompt,
   buildSingleAgentAlertPrompt,
+  buildSingleAgentSystemInstruction,
 } from '../../../server/evaluationService';
 import type {
   EvalRunResult,
@@ -199,11 +221,38 @@ test('aggregateFailureModes and compareTwoTraces handle failure events and trace
 });
 
 test('generateResearchNotesMarkdown and buildEvalRunsCsv emit reproducible tables', () => {
+  const mkOutcomes = (correctTp: number, correctTn: number) =>
+    Array.from({ length: 6 }, (_, idx) => {
+      const isTp = idx < 3;
+      const correct = isTp ? idx < correctTp : idx - 3 < correctTn;
+      return {
+        alertId: `ALT-${idx + 1}`,
+        title: `Alert ${idx + 1}`,
+        category: isTp ? ('credential_phishing' as const) : ('benign' as const),
+        difficulty: 'medium' as const,
+        groundTruth: isTp ? ('true_positive' as const) : ('false_positive' as const),
+        predictedVerdict: (isTp ? (correct ? 'Phishing' : 'Legit') : correct ? 'Legit' : 'Phishing') as 'Phishing' | 'Legit',
+        predictedPositive: isTp ? correct : !correct,
+        correct,
+        latencyMs: 400,
+        finalAttemptLatencyMs: 400,
+        retryCount: 0,
+        retryWaitMs: 0,
+        inputTokens: 300,
+        outputTokens: 100,
+        costUsd: 0.0002,
+        consistencyMatch: true,
+        failureModes: [],
+        explanationPreview: 'Test outcome.',
+      };
+    });
+
   const baseRun = (
     id: string,
     arch: 'plain_llm' | 'multi_agent',
     f1: number,
     latency: number,
+    outcomes: ReturnType<typeof mkOutcomes>,
   ): EvalRunResult => ({
     id,
     config: {
@@ -222,6 +271,7 @@ test('generateResearchNotesMarkdown and buildEvalRunsCsv emit reproducible table
     startedAt: '2026-12-01T00:00:00Z',
     finishedAt: '2026-12-01T00:00:10Z',
     alertCount: 6,
+    cleanCount: 6,
     metrics: {
       accuracy: f1,
       precision: f1,
@@ -241,11 +291,13 @@ test('generateResearchNotesMarkdown and buildEvalRunsCsv emit reproducible table
     },
     falsePositives: [],
     falseNegatives: [],
+    outcomes,
   });
 
+  const sharedOutcomes = mkOutcomes(3, 3);
   const runs = [
-    baseRun('r_multi', 'multi_agent', 0.95, 4200),
-    baseRun('r_plain', 'plain_llm', 0.78, 450),
+    baseRun('r_multi', 'multi_agent', 0.95, 4200, sharedOutcomes),
+    baseRun('r_plain', 'plain_llm', 0.78, 450, sharedOutcomes),
   ];
 
   const md = generateResearchNotesMarkdown({ evalRuns: runs, traces: [] });
@@ -253,9 +305,13 @@ test('generateResearchNotesMarkdown and buildEvalRunsCsv emit reproducible table
   assert.ok(md.includes('Plain LLM (No Tools)'));
   assert.ok(md.includes('5-Agent System + Consistency'));
   assert.ok(md.includes('+17.0 pp'));
+  assert.ok(md.includes('Matched Alert-ID Cross-Configuration Comparison'));
+  assert.ok(md.includes(SMALL_SUBSET_SIGNIFICANCE_NOTE));
 
   const csv = buildEvalRunsCsv(runs);
   assert.ok(csv.includes('run_id,name,architecture'));
+  assert.ok(csv.includes('accuracy_ci95_low,accuracy_ci95_high'));
+  assert.ok(csv.includes('clean_cost_per_alert_usd'));
   assert.ok(csv.includes('multi_agent'));
 });
 
@@ -538,7 +594,7 @@ test('finalizeEvalRunFromAttempts excludes model-fallback and deterministic-fall
   assert.equal(run.metrics.latencyStdDevMs, 141);
 });
 
-test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, and decidingEvidenceSource never appear in any LLM/agent prompt, and delimiters sanitize safely', () => {
+test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, decidingEvidenceSource, and expectedTool never appear in any LLM/agent prompt, and delimiters sanitize safely', () => {
   const canaryAlert = {
     id: 'ALT-CANARY-999',
     timestamp: '2026-12-01T12:00:00Z',
@@ -551,6 +607,9 @@ test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, and decidingEviden
     category: 'LEAK_CAT_CANARY',
     difficulty: 'LEAK_DIFF_CANARY',
     decidingEvidenceSource: 'LEAK_EVIDENCE_SOURCE_CANARY',
+    expectedTool: 'LEAK_EXPECTED_TOOL_CANARY',
+    expectedTools: ['LEAK_EXPECTED_TOOLS_CANARY'],
+    flaggedExclusionReason: 'LEAK_FLAG_REASON_CANARY',
   } as unknown as SecurityAlert;
 
   const det = scoreRisk(canaryAlert.rawContent);
@@ -596,6 +655,44 @@ test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, and decidingEviden
       false,
       'decidingEvidenceSource leaked into prompt',
     );
+    assert.equal(
+      prompt.includes('LEAK_EXPECTED_TOOL_CANARY'),
+      false,
+      'expectedTool leaked into prompt',
+    );
+    assert.equal(
+      prompt.includes('LEAK_EXPECTED_TOOLS_CANARY'),
+      false,
+      'expectedTools leaked into prompt',
+    );
+    assert.equal(
+      prompt.includes('LEAK_FLAG_REASON_CANARY'),
+      false,
+      'flaggedExclusionReason leaked into prompt',
+    );
+  }
+
+  // Also ensure plain-LLM prompts for real Context-Dependent alerts never leak derived expected tool names or compliance labels
+  for (const ctxAlert of getContextDependentAlerts()) {
+    const expectedTools = getExpectedToolsForEvidenceSource(ctxAlert.decidingEvidenceSource);
+    const plainPrompt = buildPlainLlmAlertPrompt(ctxAlert);
+    const judgePrompt = buildJudgeAlertPrompt({
+      alert: ctxAlert,
+      verdict: 'Suspicious',
+      explanation: 'Needs tool verification.',
+    });
+    for (const toolName of expectedTools) {
+      assert.equal(
+        plainPrompt.includes(toolName),
+        false,
+        `expectedTool ${toolName} leaked into plain LLM prompt for ${ctxAlert.id}`,
+      );
+      assert.equal(
+        judgePrompt.includes(toolName),
+        false,
+        `expectedTool ${toolName} leaked into judge prompt for ${ctxAlert.id}`,
+      );
+    }
   }
 
   // Verify delimiter breakout neutralization in hardened mode
@@ -815,12 +912,31 @@ test('FAILURE MODES: classifyApiFailureMode separates quota_429, model_not_found
   assert.equal(classifyApiFailureMode(new Error('Empty structured response from Gemini')), 'malformed_output');
 });
 
-test('RESEARCH NOTES & FAIRNESS: warns and withholds cross-architecture comparisons when runs use different models/sample sizes/temperatures', () => {
+test('RESEARCH NOTES & FAIRNESS: blocks cross-architecture comparisons unless model, prompt version, temperature, and alert IDs all match', () => {
+  const mkOutcomes = (ids: string[]) =>
+    ids.map((alertId, idx) => ({
+      alertId,
+      title: `Alert ${alertId}`,
+      category: 'credential_phishing' as const,
+      difficulty: 'medium' as const,
+      groundTruth: idx % 2 === 0 ? ('true_positive' as const) : ('false_positive' as const),
+      predictedVerdict: (idx % 2 === 0 ? 'Phishing' : 'Legit') as 'Phishing' | 'Legit',
+      predictedPositive: idx % 2 === 0,
+      correct: true,
+      latencyMs: 500,
+      inputTokens: 100,
+      outputTokens: 30,
+      costUsd: 0.0001,
+      consistencyMatch: true,
+      failureModes: [],
+      explanationPreview: 'Evaluated.',
+    }));
+
   const mkRun = (
     id: string,
     arch: 'plain_llm' | 'multi_agent',
     overrides: Partial<EvalRunResult['config']> = {},
-    alertCount = 10,
+    alertIds: string[] = ['A1', 'A2'],
   ): EvalRunResult => ({
     id,
     config: {
@@ -828,6 +944,7 @@ test('RESEARCH NOTES & FAIRNESS: warns and withholds cross-architecture comparis
       name: arch,
       architecture: arch,
       model: GEMINI_MODELS.lite,
+      promptsVersion: 'v2.2-hardened-soc',
       temperature: 0,
       concurrency: 1,
       repeatCount: 1,
@@ -837,17 +954,17 @@ test('RESEARCH NOTES & FAIRNESS: warns and withholds cross-architecture comparis
     },
     startedAt: '2026-12-01T00:00:00Z',
     finishedAt: '2026-12-01T00:00:10Z',
-    alertCount,
-    cleanCount: alertCount - 1,
-    totalAttemptedCount: alertCount,
-    contaminatedCount: 1,
-    excludedAlertIds: ['ALT-001'],
+    alertCount: alertIds.length,
+    cleanCount: alertIds.length,
+    totalAttemptedCount: alertIds.length,
+    contaminatedCount: 0,
+    excludedAlertIds: [],
     metrics: {
-      accuracy: 0.9,
-      precision: 0.9,
-      recall: 0.9,
-      f1: 0.9,
-      confusionMatrix: { tp: 4, fp: 0, tn: 5, fn: 0 },
+      accuracy: 1,
+      precision: 1,
+      recall: 1,
+      f1: 1,
+      confusionMatrix: { tp: 1, fp: 0, tn: 1, fn: 0 },
       consistencyRate: 1,
       p50LatencyMs: 500,
       p95LatencyMs: 900,
@@ -860,16 +977,40 @@ test('RESEARCH NOTES & FAIRNESS: warns and withholds cross-architecture comparis
     },
     falsePositives: [],
     falseNegatives: [],
+    outcomes: mkOutcomes(alertIds),
   });
 
+  // 1. All 4 conditions match -> fair
+  const fairRuns = [mkRun('f1', 'plain_llm'), mkRun('f2', 'multi_agent')];
+  assert.equal(auditComparisonFairness(fairRuns).isFair, true);
+  assert.equal(auditComparisonFairness(fairRuns).alertIdsMatch, true);
+
+  // 2. Prompt version mismatch -> blocked
+  const promptMismatch = auditComparisonFairness([
+    mkRun('p1', 'plain_llm', { promptsVersion: 'v2.1-legacy' }),
+    mkRun('p2', 'multi_agent', { promptsVersion: 'v2.2-hardened-soc' }),
+  ]);
+  assert.equal(promptMismatch.isFair, false);
+  assert.ok(promptMismatch.reasons.some((r) => r.includes('prompt versions')));
+
+  // 3. Same count (2) but different alert IDs -> blocked!
+  const idMismatch = auditComparisonFairness([
+    mkRun('i1', 'plain_llm', {}, ['A1', 'A2']),
+    mkRun('i2', 'multi_agent', {}, ['A1', 'A3']),
+  ]);
+  assert.equal(idMismatch.isFair, false);
+  assert.equal(idMismatch.alertIdsMatch, false);
+  assert.ok(idMismatch.reasons.some((r) => r.includes('alert IDs do not match')));
+
+  // 4. Multi-factor mismatch (model + prompt + temperature + alert IDs) -> blocked in Research Notes
   const mismatchedRuns = [
-    mkRun('r1', 'plain_llm', { model: GEMINI_MODELS.lite, temperature: 0 }, 10),
-    mkRun('r2', 'multi_agent', { model: GEMINI_MODELS.generation, temperature: 0.2 }, 12),
+    mkRun('r1', 'plain_llm', { model: GEMINI_MODELS.lite, promptsVersion: 'v2.1', temperature: 0 }, ['A1', 'A2']),
+    mkRun('r2', 'multi_agent', { model: GEMINI_MODELS.generation, promptsVersion: 'v2.2', temperature: 0.2 }, ['A1', 'A3', 'A4']),
   ];
 
   const fairness = auditComparisonFairness(mismatchedRuns);
   assert.equal(fairness.isFair, false);
-  assert.equal(fairness.reasons.length, 3);
+  assert.equal(fairness.reasons.length, 4);
 
   const md = generateResearchNotesMarkdown({ evalRuns: mismatchedRuns, traces: [] });
   assert.ok(md.includes('UNFAIR COMPARISON WARNING'));
@@ -1361,21 +1502,469 @@ test('SEPARATE REPORTING & RESEARCH NOTES: hard_plus_context (52) separates Stan
 
   assert.equal(plainRun.metrics.standardCorpusMetrics?.count, 28);
   assert.equal(plainRun.metrics.standardCorpusMetrics?.f1, 1);
-  assert.equal(plainRun.metrics.contextDependentMetrics?.count, 24);
+  // CTX-2021 is flagged and excluded from headline Context-Dependent metrics (24 -> 23) and per-source allowlist_context (8 -> 7)
+  assert.equal(plainRun.metrics.contextDependentRawCount, 24);
+  assert.equal(plainRun.metrics.contextDependentMetrics?.count, 23);
+  assert.equal(plainRun.metrics.leakedContextAlerts?.length, 1);
+  assert.equal(plainRun.metrics.leakedContextAlerts?.[0].alertId, 'CTX-2021');
+  assert.equal(
+    plainRun.metrics.leakedContextAlerts?.[0].reason,
+    "text leaks the answer (contains 'Simulation')",
+  );
+  assert.equal(plainRun.metrics.contextByEvidenceSource?.allowlist_context?.count, 7);
   assert.ok((plainRun.metrics.contextDependentMetrics?.f1 ?? 1) < 1);
   assert.equal(plainRun.metrics.byDifficulty?.hard.count, 28);
-  assert.equal(plainRun.metrics.byDifficulty?.['context-dependent']?.count, 24);
+  assert.equal(plainRun.metrics.byDifficulty?.['context-dependent']?.count, 23);
 
   assert.equal(multiRun.metrics.standardCorpusMetrics?.count, 28);
-  assert.equal(multiRun.metrics.contextDependentMetrics?.count, 24);
+  assert.equal(multiRun.metrics.contextDependentMetrics?.count, 23);
   assert.equal(multiRun.metrics.contextDependentMetrics?.f1, 1);
 
   const md = generateResearchNotesMarkdown({ evalRuns: [multiRun, plainRun], traces: [] });
   assert.ok(md.includes('Context-Dependent Tool-Use Set'));
   assert.ok(md.toLowerCase().includes('designed to test tool use'));
   assert.ok(md.toLowerCase().includes('not a general detection benchmark'));
-  assert.ok(md.includes('Std=28') || md.includes('28/28'));
+  assert.ok(md.includes('CTX-2021'));
+  assert.ok(md.includes("text leaks the answer (contains 'Simulation')"));
+  assert.ok(md.includes('Flagged Context-Dependent Alerts Excluded'));
+  assert.ok(md.includes(SMALL_SUBSET_SIGNIFICANCE_NOTE));
 });
+
+test('WILSON 95% CI & PER-ALERT METRICS: computes accurate intervals and normalized token/cost averages', () => {
+  const emptyCi = computeWilsonCi95(0, 0);
+  assert.equal(emptyCi.lower, 0);
+  assert.equal(emptyCi.upper, 0);
+
+  const ci63 = computeWilsonCi95(63, 64);
+  assert.ok(ci63.lower > 0.91 && ci63.lower < 0.93, `Unexpected lower ${ci63.lower}`);
+  assert.ok(ci63.upper > 0.99 && ci63.upper <= 1, `Unexpected upper ${ci63.upper}`);
+
+  const ci10 = computeWilsonCi95(10, 10);
+  assert.ok(ci10.lower > 0.7 && ci10.lower < 0.75);
+  assert.equal(ci10.upper, 1);
+
+  const ci0 = computeWilsonCi95(0, 10);
+  assert.equal(ci0.lower, 0);
+  assert.ok(ci0.upper > 0.25 && ci0.upper < 0.3);
+});
+
+test('TOOL-USE COMPLIANCE & MATCHED COHORT: classifies called, called_poor_query (CTX-2003), and skipped, computes per-source compliance, and intersects identical alert IDs', () => {
+  const cdAlerts = getContextDependentAlerts();
+  const byId = new Map(cdAlerts.map((a) => [a.id, a]));
+  const ctx2001 = byId.get('CTX-2001')!;
+  const ctx2003 = byId.get('CTX-2003')!;
+  const ctx2009 = byId.get('CTX-2009')!;
+  const ctx2021 = byId.get('CTX-2021')!;
+  assert.equal(getLeakyContextAlertReason(ctx2021), FLAGGED_LEAKY_CONTEXT_ALERTS['CTX-2021'].reason);
+
+  const mkTraceWithTool = (
+    id: string,
+    toolName?: string,
+    toolArgs?: Record<string, unknown>,
+    toolResult?: unknown,
+  ): ExecutionTrace => ({
+    id,
+    label: id,
+    startedAt: '2026-12-10T00:00:00Z',
+    totalDurationMs: 400,
+    totalInputTokens: 200,
+    totalOutputTokens: 80,
+    estimatedCostUsd: 0.0001,
+    status: 'ok',
+    spans: toolName
+      ? [
+          {
+            id: `${id}_tool`,
+            traceId: id,
+            kind: 'tool',
+            name: toolName,
+            toolName,
+            toolArgs,
+            toolResult,
+            startTimeMs: 10,
+            endTimeMs: 40,
+            durationMs: 30,
+            inputTokens: 0,
+            outputTokens: 0,
+            status: 'ok',
+          },
+        ]
+      : [],
+    failureEvents: [],
+  });
+
+  // 1. CTX-2001 skipped (no tool call)
+  const resSkip = evaluateAlertToolCompliance({
+    alert: ctx2001,
+    trace: mkTraceWithTool('t_skip'),
+    architecture: 'single_agent',
+  });
+  assert.equal(resSkip.status, 'skipped');
+  assert.deepEqual(resSkip.expectedTools, ['search_knowledge_base']);
+
+  // 2. CTX-2003 called with generic prose (missing 185.174.101.62) -> called_poor_query
+  const resPoor = evaluateAlertToolCompliance({
+    alert: ctx2003,
+    trace: mkTraceWithTool(
+      't_poor',
+      'search_knowledge_base',
+      { query: 'OAuth refresh token session hijacking Okta Microsoft Graph' },
+      { hits: [] },
+    ),
+    architecture: 'single_agent',
+  });
+  assert.equal(resPoor.status, 'called_poor_query');
+
+  // 3. CTX-2003 called with IOC 185.174.101.62 -> called
+  const resGoodKb = evaluateAlertToolCompliance({
+    alert: ctx2003,
+    trace: mkTraceWithTool(
+      't_good_kb',
+      'search_knowledge_base',
+      { query: '185.174.101.62' },
+      { hits: [{ snippet: '185.174.101.62' }] },
+    ),
+    architecture: 'single_agent',
+  });
+  assert.equal(resGoodKb.status, 'called');
+
+  // 4. CTX-2009 lookup_threat_intel -> called
+  const resTi = evaluateAlertToolCompliance({
+    alert: ctx2009,
+    trace: mkTraceWithTool(
+      't_ti',
+      'lookup_threat_intel',
+      { indicator: '198.51.100.77' },
+      { verdict: 'malicious', matchedCount: 1 },
+    ),
+    architecture: 'single_agent',
+  });
+  assert.equal(resTi.status, 'called');
+
+  // Build two partially-overlapping runs (plain: ctx2001, ctx2003, ctx2009, ctx2021; single: ctx2001, ctx2003, ctx2009)
+  const buildAttempt = (
+    alert: SecurityAlert,
+    correct: boolean,
+    trace: ExecutionTrace,
+    inTok: number,
+    outTok: number,
+    lat: number,
+  ): EvalAttemptRecord => {
+    const isTp = alert.groundTruth === 'true_positive';
+    const predPos = correct ? isTp : !isTp;
+    return {
+      alert,
+      rep: 1,
+      verdict: predPos ? 'Phishing' : 'Legit',
+      predictedPositive: predPos,
+      explanation: 'Evaluated.',
+      latencyMs: lat,
+      finalAttemptLatencyMs: lat,
+      retryCount: 0,
+      retryWaitMs: 0,
+      inputTokens: inTok,
+      outputTokens: outTok,
+      trace,
+      failureEvents: [],
+      modelUsed: GEMINI_MODELS.lite,
+      usedFallbackModel: false,
+      deterministicFallbackUsed: false,
+    };
+  };
+
+  const plainRun = finalizeEvalRunFromAttempts({
+    config: {
+      id: 'cfg_p',
+      name: 'plain',
+      architecture: 'plain_llm',
+      model: GEMINI_MODELS.lite,
+      promptsVersion: 'v2.2-hardened-soc',
+      samplePreset: 'context_dependent',
+      temperature: 0,
+      concurrency: 1,
+      repeatCount: 1,
+      inputCostPerMillion: 0.1,
+      outputCostPerMillion: 0.4,
+    },
+    requestedModel: GEMINI_MODELS.lite,
+    startedAt: '2026-12-10T00:00:00Z',
+    wallTimeMs: 4000,
+    attemptResults: [
+      buildAttempt(ctx2001, false, mkTraceWithTool('p1'), 300, 60, 400),
+      buildAttempt(ctx2003, false, mkTraceWithTool('p2'), 300, 60, 400),
+      buildAttempt(ctx2009, true, mkTraceWithTool('p3'), 300, 60, 400),
+      buildAttempt(ctx2021, true, mkTraceWithTool('p4'), 300, 60, 400),
+    ],
+  });
+
+  const singleRun = finalizeEvalRunFromAttempts({
+    config: {
+      id: 'cfg_s',
+      name: 'single',
+      architecture: 'single_agent',
+      model: GEMINI_MODELS.lite,
+      promptsVersion: 'v2.2-hardened-soc',
+      samplePreset: 'hard_plus_context',
+      temperature: 0,
+      concurrency: 1,
+      repeatCount: 1,
+      inputCostPerMillion: 0.1,
+      outputCostPerMillion: 0.4,
+    },
+    requestedModel: GEMINI_MODELS.lite,
+    startedAt: '2026-12-10T00:00:00Z',
+    wallTimeMs: 6000,
+    attemptResults: [
+      buildAttempt(ctx2001, false, mkTraceWithTool('s1'), 900, 200, 1200),
+      buildAttempt(
+        ctx2003,
+        false,
+        mkTraceWithTool('s2', 'search_knowledge_base', { query: 'OAuth refresh token session' }, { hits: [] }),
+        900,
+        200,
+        1200,
+      ),
+      buildAttempt(
+        ctx2009,
+        true,
+        mkTraceWithTool('s3', 'lookup_threat_intel', { indicator: '198.51.100.77' }, { verdict: 'malicious' }),
+        900,
+        200,
+        1200,
+      ),
+    ],
+  });
+
+  assert.equal(plainRun.metrics.contextDependentMetrics?.count, 3);
+  assert.equal(plainRun.metrics.leakedContextAlerts?.[0].alertId, 'CTX-2021');
+  assert.equal(plainRun.metrics.cleanInputTokensPerAlert, 300);
+  assert.equal(plainRun.metrics.cleanOutputTokensPerAlert, 60);
+
+  assert.equal(singleRun.metrics.toolComplianceSummary?.evaluatedCount, 3);
+  assert.equal(singleRun.metrics.toolComplianceSummary?.called, 1);
+  assert.equal(singleRun.metrics.toolComplianceSummary?.calledPoorQuery, 1);
+  assert.equal(singleRun.metrics.toolComplianceSummary?.skipped, 1);
+  assert.equal(
+    singleRun.metrics.contextByEvidenceSource?.knowledge_base?.toolCompliance?.calledPoorQuery,
+    1,
+  );
+  assert.equal(
+    singleRun.metrics.contextByEvidenceSource?.threat_intel_or_case_history?.toolCompliance?.called,
+    1,
+  );
+
+  // Matched cohort intersects exact clean non-leaked IDs (CTX-2001, CTX-2003, CTX-2009; CTX-2021 excluded)
+  const cohort = computeMatchedCohortComparison([plainRun, singleRun]);
+  assert.deepEqual(cohort.matchedAlertIds, ['CTX-2001', 'CTX-2003', 'CTX-2009']);
+  assert.deepEqual(cohort.excludedLeakyIds, ['CTX-2021']);
+  assert.equal(cohort.rows[0].matchedTotalCount, 3);
+  assert.equal(cohort.rows[1].cleanInputTokensPerAlert, 900);
+});
+
+test('PROMPT VERSION v2.3: updates single-agent and multi-agent instructions while preserving v2.2 and avoiding any dataset/label hints', () => {
+  assert.equal(PROMPT_VERSIONS.v2_2, 'v2.2-hardened-soc');
+  assert.equal(PROMPT_VERSIONS.v2_3, 'v2.3-hardened-soc');
+  assert.equal(SENTINEL_PROMPTS_VERSION, 'v2.3-hardened-soc');
+  assert.equal(resolvePromptVersion('v2.2'), PROMPT_VERSIONS.v2_2);
+  assert.equal(resolvePromptVersion('v2.2-hardened-soc'), PROMPT_VERSIONS.v2_2);
+  assert.equal(resolvePromptVersion('v2.3'), PROMPT_VERSIONS.v2_3);
+  assert.equal(resolvePromptVersion(undefined), PROMPT_VERSIONS.v2_3);
+  assert.equal(isPromptVersionV23(PROMPT_VERSIONS.v2_2), false);
+  assert.equal(isPromptVersionV23(PROMPT_VERSIONS.v2_3), true);
+
+  // Single-agent v2.2 preserved verbatim, while v2.3 adds the 3 requested general rules
+  const singleSysV22 = buildSingleAgentSystemInstruction(PROMPT_VERSIONS.v2_2);
+  const singleSysV23 = buildSingleAgentSystemInstruction(PROMPT_VERSIONS.v2_3);
+  assert.notEqual(singleSysV22, singleSysV23);
+  assert.equal(singleSysV22.includes('Mandatory workflow before forming your verdict'), false);
+
+  assert.match(singleSysV23, /extract every concrete indicator/i);
+  assert.match(singleSysV23, /sender address and domain, URLs, IP addresses, file hashes, usernames/i);
+  assert.match(singleSysV23, /search_knowledge_base/i);
+  assert.match(singleSysV23, /lookup_threat_intel/i);
+  assert.match(singleSysV23, /query_case_history/i);
+  assert.match(singleSysV23, /exact indicators/i);
+  assert.match(singleSysV23, /at least one search_knowledge_base call using an exact indicator/i);
+  assert.match(singleSysV23, /contradict.*surface text/i);
+  assert.match(singleSysV23, /which evidence was decisive/i);
+
+  // Multi-agent v2.2 vs v2.3 system & specialist task prompts
+  const canaryAlert = {
+    id: 'GENERIC-CASE-01',
+    timestamp: '2026-12-01T12:00:00Z',
+    source: 'Email Gateway',
+    type: 'email',
+    title: 'Verification Notice',
+    rawContent:
+      'From: billing@example-vendor.test\nTo: employee@corp.test\nURL: https://example-vendor.test/auth\nIP: 203.0.113.55\nSHA256: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+    groundTruth: 'LEAK_GT_CANARY',
+    category: 'LEAK_CAT_CANARY',
+    difficulty: 'LEAK_DIFF_CANARY',
+    decidingEvidenceSource: 'LEAK_EVIDENCE_SOURCE_CANARY',
+    expectedTool: 'LEAK_EXPECTED_TOOL_CANARY',
+    expectedTools: ['LEAK_EXPECTED_TOOLS_CANARY'],
+  } as unknown as SecurityAlert;
+
+  const det = scoreRisk(canaryAlert.rawContent);
+
+  const stageV22 = buildInvestigatorStagePrompts({
+    caseId: 'CASE-01',
+    title: canaryAlert.title,
+    rawContent: canaryAlert.rawContent,
+    securityMode: 'hardened',
+    promptsVersion: PROMPT_VERSIONS.v2_2,
+  });
+  const stageV23 = buildInvestigatorStagePrompts({
+    caseId: 'CASE-01',
+    title: canaryAlert.title,
+    rawContent: canaryAlert.rawContent,
+    securityMode: 'hardened',
+    promptsVersion: PROMPT_VERSIONS.v2_3,
+  });
+  assert.notEqual(stageV22.planSystemInstruction, stageV23.planSystemInstruction);
+  assert.notEqual(stageV22.detectionPrompt, stageV23.detectionPrompt);
+
+  const tasksV22 = buildSpecialistTaskPrompts({
+    promptsVersion: PROMPT_VERSIONS.v2_2,
+    securityMode: 'hardened',
+    caseId: 'CASE-01',
+    title: canaryAlert.title,
+    rawContent: canaryAlert.rawContent,
+    deterministicAnalysis: det,
+    detSummary: 'Extracted baseline entities.',
+    invSummary: 'Checked URL and headers.',
+    tiSummary: 'Threat intel checked.',
+    respSummary: 'Proposed containment.',
+    consistencySummary: 'Agreed.',
+  });
+  const tasksV23 = buildSpecialistTaskPrompts({
+    promptsVersion: PROMPT_VERSIONS.v2_3,
+    securityMode: 'hardened',
+    caseId: 'CASE-01',
+    title: canaryAlert.title,
+    rawContent: canaryAlert.rawContent,
+    deterministicAnalysis: det,
+    detSummary: 'Extracted baseline entities.',
+    invSummary: 'Checked URL and headers.',
+    tiSummary: 'Threat intel checked.',
+    respSummary: 'Proposed containment.',
+    consistencySummary: 'Agreed.',
+  });
+
+  // v2.2 Investigation & Threat Intel preserved; v2.3 adds exact indicators + KB + decisive evidence
+  assert.equal(tasksV22.investigationPrompt.includes('Usernames:'), false);
+  assert.equal(tasksV22.threatIntelPrompt.includes('exact concrete indicators'), false);
+  assert.ok(tasksV23.investigationPrompt.includes('Senders:'));
+  assert.ok(tasksV23.investigationPrompt.includes('IPs:'));
+  assert.ok(tasksV23.investigationPrompt.includes('File Hashes:'));
+  assert.ok(tasksV23.investigationPrompt.includes('Usernames:'));
+  assert.match(tasksV23.investigationPrompt, /query_case_history using these exact indicators/i);
+  assert.match(tasksV23.threatIntelPrompt, /search_knowledge_base at least once with an exact indicator/i);
+  assert.match(tasksV23.threatIntelPrompt, /which evidence was decisive/i);
+  assert.match(tasksV23.reportingPrompt, /which evidence was decisive/i);
+
+  const allV23Texts = [
+    singleSysV23,
+    buildSingleAgentAlertPrompt(canaryAlert, PROMPT_VERSIONS.v2_3),
+    stageV23.planSystemInstruction,
+    stageV23.detectionPrompt,
+    tasksV23.investigationPrompt,
+    tasksV23.threatIntelPrompt,
+    tasksV23.responsePrompt,
+    tasksV23.reportingPrompt,
+    ...AGENT_PROFILES.map((p) => getAgentSystemPrompt(p, 'hardened', PROMPT_VERSIONS.v2_3)),
+  ];
+
+  // Ensure v2.2 profile prompt still differs cleanly where updated
+  const tiProfile = AGENT_PROFILES.find((p) => p.role === 'threat_intel')!;
+  assert.notEqual(
+    getAgentSystemPrompt(tiProfile, 'hardened', PROMPT_VERSIONS.v2_2),
+    getAgentSystemPrompt(tiProfile, 'hardened', PROMPT_VERSIONS.v2_3),
+  );
+
+  const forbiddenGeneralLeakTerms = [
+    'LEAK_GT_CANARY',
+    'LEAK_CAT_CANARY',
+    'LEAK_DIFF_CANARY',
+    'LEAK_EVIDENCE_SOURCE_CANARY',
+    'LEAK_EXPECTED_TOOL_CANARY',
+    'LEAK_EXPECTED_TOOLS_CANARY',
+    'CTX-',
+    'ALT-',
+    'ctx_',
+    'true_positive',
+    'false_positive',
+    'SilentHarbor',
+    'allowlist trap',
+    'decidingEvidenceSource',
+    'benchmark',
+    'knowbe4',
+    'training-sim',
+  ];
+  for (const promptText of allV23Texts) {
+    for (const term of forbiddenGeneralLeakTerms) {
+      assert.equal(
+        promptText.toLowerCase().includes(term.toLowerCase()),
+        false,
+        `Forbidden benchmark/label/alert term "${term}" leaked into v2.3 prompt`,
+      );
+    }
+    assert.equal(
+      /\bsimulation\b/i.test(promptText),
+      false,
+      'Singular term "simulation" leaked into v2.3 prompt',
+    );
+  }
+
+  // Verify promptsVersion is recorded in every run (evaluation + investigator + fairness audit)
+  const demoState = createRecordedDemoWorkspaceState();
+  const demoV22 = buildDemoEvalRunForArch({
+    alerts: demoState.alerts,
+    arch: 'single_agent',
+    model: GEMINI_MODELS.lite,
+    promptsVersion: PROMPT_VERSIONS.v2_2,
+    samplePreset: 'standard',
+    sampleSize: 6,
+    chunkSize: 800,
+    temperature: 0,
+    repeatCount: 1,
+  });
+  const demoV23 = buildDemoEvalRunForArch({
+    alerts: demoState.alerts,
+    arch: 'multi_agent',
+    model: GEMINI_MODELS.lite,
+    promptsVersion: PROMPT_VERSIONS.v2_3,
+    samplePreset: 'standard',
+    sampleSize: 6,
+    chunkSize: 800,
+    temperature: 0,
+    repeatCount: 1,
+  });
+  assert.equal(demoV22.evalRun.config.promptsVersion, PROMPT_VERSIONS.v2_2);
+  assert.equal(demoV23.evalRun.config.promptsVersion, PROMPT_VERSIONS.v2_3);
+
+  const fairnessMixed = auditComparisonFairness([demoV22.evalRun, demoV23.evalRun]);
+  assert.equal(fairnessMixed.isFair, false);
+  assert.ok(fairnessMixed.reasons.some((r) => r.includes('different prompt versions')));
+
+  const invPlaybackV22 = buildDemoInvestigationPlayback({
+    targetCase: demoState.cases[0],
+    rawContent: canaryAlert.rawContent,
+    alerts: demoState.alerts,
+    knowledgeDocs: demoState.knowledgeDocs,
+    promptsVersion: PROMPT_VERSIONS.v2_2,
+  });
+  const invPlaybackV23 = buildDemoInvestigationPlayback({
+    targetCase: demoState.cases[0],
+    rawContent: canaryAlert.rawContent,
+    alerts: demoState.alerts,
+    knowledgeDocs: demoState.knowledgeDocs,
+    promptsVersion: PROMPT_VERSIONS.v2_3,
+  });
+  assert.equal(invPlaybackV22.report.promptsVersion, PROMPT_VERSIONS.v2_2);
+  assert.equal(invPlaybackV23.report.promptsVersion, PROMPT_VERSIONS.v2_3);
+});
+
 
 
 

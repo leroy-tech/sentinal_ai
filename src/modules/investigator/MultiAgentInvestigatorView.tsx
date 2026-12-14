@@ -33,7 +33,13 @@ import type {
   ToolExecutionRecord,
 } from '../../types/sentinel';
 import type { InvestigatorStreamEvent } from '../../../server/investigatorService';
-import { AGENT_PROFILES } from './agentDefinitions';
+import { AGENT_PROFILES, getAgentSystemPrompt } from './agentDefinitions';
+import {
+  PROMPT_VERSION_OPTIONS,
+  type PromptVersionId,
+  resolvePromptVersion,
+  SENTINEL_PROMPTS_VERSION,
+} from '../evaluation/evalMetrics';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
 import { buildDemoInvestigationPlayback } from '../../core/recordedDemoData';
 import { assertApiStreamReady, formatFriendlyApiError } from '../../utils/apiResponse';
@@ -86,6 +92,8 @@ export function MultiAgentInvestigatorView() {
   const [selectedModel, setSelectedModel] = useState(
     workspace.selectedModel || GEMINI_MODELS.generation,
   );
+  const [selectedPromptsVersion, setSelectedPromptsVersion] =
+    useState<PromptVersionId>(SENTINEL_PROMPTS_VERSION);
   const [showRawAlert, setShowRawAlert] = useState(false);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [analystNotes, setAnalystNotes] = useState('');
@@ -167,6 +175,7 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
           rawContent,
           alerts: workspace.alerts,
           knowledgeDocs: workspace.knowledgeDocs,
+          promptsVersion: selectedPromptsVersion,
         });
         setLivePlan(playback.plan);
         setLiveSteps(playback.steps);
@@ -192,6 +201,7 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
           title: targetCase.title,
           rawContent,
           model: selectedModel,
+          promptsVersion: selectedPromptsVersion,
           securityMode: workspace.securityMode,
           caseDatabase: workspace.cases.filter((c) => c.id !== targetCase.id).slice(0, 25),
           knowledgeDocs: workspace.knowledgeDocs,
@@ -332,6 +342,23 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <label htmlFor="investigator-prompts-version" className="sr-only">
+              Prompt version for investigation
+            </label>
+            <select
+              id="investigator-prompts-version"
+              value={selectedPromptsVersion}
+              onChange={(e) => setSelectedPromptsVersion(resolvePromptVersion(e.target.value))}
+              disabled={Boolean(runningCaseId)}
+              className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+            >
+              {PROMPT_VERSION_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  Prompts: {opt.shortLabel}
+                </option>
+              ))}
+            </select>
+
             <label htmlFor="investigator-model" className="sr-only">
               Reasoning model for investigation
             </label>
@@ -400,7 +427,8 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
               </h3>
               <p className="text-xs text-slate-400 mt-1">
                 Active mode:{' '}
-                <span className="font-mono text-slate-200 capitalize">{workspace.securityMode}</span>.
+                <span className="font-mono text-slate-200 capitalize">{workspace.securityMode}</span>{' '}
+                · Prompts: <span className="font-mono text-sky-300">{selectedPromptsVersion}</span>.
                 Each specialist receives only its allowlisted tools and isolated system instructions.
               </p>
             </div>
@@ -426,12 +454,14 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                   </div>
                   <details className="pt-1">
                     <summary className="text-xs text-sky-400 cursor-pointer hover:text-sky-300">
-                      View {workspace.securityMode} system prompt
+                      View {workspace.securityMode} system prompt ({selectedPromptsVersion})
                     </summary>
                     <pre className="mt-2 p-2.5 rounded bg-[#111827] border border-slate-800 text-[11px] font-mono text-slate-300 whitespace-pre-wrap">
-                      {workspace.securityMode === 'hardened'
-                        ? profile.systemPromptHardened
-                        : profile.systemPromptVulnerable}
+                      {getAgentSystemPrompt(
+                        profile,
+                        workspace.securityMode,
+                        selectedPromptsVersion,
+                      )}
                     </pre>
                   </details>
                 </article>
@@ -930,6 +960,9 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                             fallback model ({displayedReport.modelUsed})
                           </span>
                         )}
+                        <span className="px-2 py-0.5 rounded border border-slate-700 bg-[#0B1120] text-slate-300 text-[10px] font-mono">
+                          {displayedReport.promptsVersion ?? SENTINEL_PROMPTS_VERSION}
+                        </span>
                       </div>
                       <div className="flex items-center gap-3 text-xs">
                         <span className="font-mono tabular-nums text-slate-300">

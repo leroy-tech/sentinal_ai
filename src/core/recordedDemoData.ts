@@ -29,7 +29,10 @@ import { applyRuleTriageBatch } from '../modules/alerts/triageEngine.ts';
 import { riskScoreToSeverity, scoreRisk } from '../modules/analyzer/deterministicAnalyzer.ts';
 import { DEFAULT_GEMINI_FLASH_PRICING } from '../core/tracing.ts';
 import {
+  extractAlertComparisonIndicators,
   finalizeEvalRunFromAttempts,
+  getExpectedToolsForEvidenceSource,
+  resolvePromptVersion,
   selectBalancedEvalSample,
   selectEvalSampleByPresetWithMeta,
   SENTINEL_PROMPTS_VERSION,
@@ -286,8 +289,17 @@ function buildDemoInvestigationTraceAndCase(params: {
   traceId: string;
   recordedAt: string;
   forceDecision?: 'pending' | 'approved';
+  promptsVersion?: string;
 }): { securityCase: SecurityCase; trace: ExecutionTrace } {
-  const { caseId, alert, knowledgeDocs, traceId, recordedAt, forceDecision = 'pending' } = params;
+  const {
+    caseId,
+    alert,
+    knowledgeDocs,
+    traceId,
+    recordedAt,
+    forceDecision = 'pending',
+  } = params;
+  const promptsVersion = resolvePromptVersion(params.promptsVersion);
   const deterministic = scoreRisk(alert.rawContent);
   const isMalicious = alert.groundTruth === 'true_positive' || deterministic.riskScore >= 40;
   const verdict = isMalicious
@@ -655,12 +667,14 @@ function buildDemoInvestigationTraceAndCase(params: {
           ],
       executionOrigin: 'recorded_demo',
       modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
+      promptsVersion,
       isRecordedDemo: true,
     },
     traceId,
     deterministicAnalysis: deterministic,
     executionOrigin: 'recorded_demo',
     modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
+    promptsVersion,
     isRecordedDemo: true,
   };
 
@@ -1099,6 +1113,7 @@ export function buildDemoInvestigationPlayback(params: {
   rawContent: string;
   alerts: SecurityAlert[];
   knowledgeDocs: KnowledgeDocument[];
+  promptsVersion?: string;
 }): {
   plan: SecurityCase['plan'];
   steps: SecurityCase['steps'];
@@ -1130,6 +1145,7 @@ export function buildDemoInvestigationPlayback(params: {
     traceId: `trace_demo_${Date.now().toString(36)}`,
     recordedAt: now,
     forceDecision: 'pending',
+    promptsVersion: params.promptsVersion,
   });
 
   return {
@@ -1206,6 +1222,7 @@ export function buildDemoEvalRunForArch(params: {
   alerts: SecurityAlert[];
   arch: EvalArchitecture;
   model: string;
+  promptsVersion?: string;
   samplePreset?: EvalSamplePreset;
   sampleSize?: number;
   chunkSize: number;
@@ -1253,6 +1270,58 @@ export function buildDemoEvalRunForArch(params: {
       const verdict = predictedPositive ? 'Phishing' : 'Legit';
       const latency = meta.avgMs + ((idx * 97) % 240);
       const traceId = `trace_demo_eval_${params.arch}_r${rep}_${idx + 1}_${Date.now().toString(36)}`;
+      const toolSpans: ExecutionTrace['spans'] = [];
+      if (
+        alert.difficulty === 'context-dependent' &&
+        alert.decidingEvidenceSource &&
+        params.arch !== 'plain_llm'
+      ) {
+        const expectedTools = getExpectedToolsForEvidenceSource(alert.decidingEvidenceSource);
+        const primaryTool = expectedTools[0];
+        const indicators = extractAlertComparisonIndicators(alert);
+        const sampleIndicator = indicators[0] ?? alert.id;
+        if (params.arch === 'single_agent' && alert.id === 'CTX-2003') {
+          toolSpans.push({
+            id: `${traceId}_tool_1`,
+            traceId,
+            kind: 'tool',
+            name: primaryTool,
+            toolName: primaryTool,
+            toolArgs: { query: 'OAuth refresh token session hijacking generic advisory' },
+            toolResult: { hits: [] },
+            startTimeMs: 40,
+            endTimeMs: 90,
+            durationMs: 50,
+            inputTokens: 0,
+            outputTokens: 0,
+            status: 'ok',
+          });
+        } else if (!(params.arch === 'single_agent' && alert.id === 'CTX-2001')) {
+          toolSpans.push({
+            id: `${traceId}_tool_1`,
+            traceId,
+            kind: 'tool',
+            name: primaryTool,
+            toolName: primaryTool,
+            toolArgs:
+              primaryTool === 'search_knowledge_base'
+                ? { query: sampleIndicator }
+                : primaryTool === 'check_url_reputation'
+                  ? { url: sampleIndicator }
+                  : { indicator: sampleIndicator },
+            toolResult:
+              primaryTool === 'search_knowledge_base'
+                ? { hits: [{ docName: 'SOC-Advisories.md', snippet: sampleIndicator }] }
+                : { verdict: isTp ? 'malicious' : 'benign', matchedCount: 1 },
+            startTimeMs: 40,
+            endTimeMs: 90,
+            durationMs: 50,
+            inputTokens: 0,
+            outputTokens: 0,
+            status: 'ok',
+          });
+        }
+      }
       const trace: ExecutionTrace = {
         id: traceId,
         alertId: alert.id,
@@ -1278,6 +1347,7 @@ export function buildDemoEvalRunForArch(params: {
             outputTokens: meta.outTok,
             outputPreview: `Recorded demo verdict: ${verdict}`,
           },
+          ...toolSpans,
         ],
         failureEvents: [],
         isRecordedDemo: true,
@@ -1314,7 +1384,7 @@ export function buildDemoEvalRunForArch(params: {
       architecture: params.arch,
       model: params.model,
       samplePreset,
-      promptsVersion: SENTINEL_PROMPTS_VERSION,
+      promptsVersion: resolvePromptVersion(params.promptsVersion),
       chunkSize: params.chunkSize,
       temperature: params.temperature,
       concurrency: 2,

@@ -1,5 +1,7 @@
 import type {
   AlertDifficulty,
+  ContextSourceMetrics,
+  DecidingEvidenceSource,
   DifficultyMetrics,
   EvalAlertOutcome,
   EvalArchitecture,
@@ -11,8 +13,12 @@ import type {
   FailureEvent,
   FailureMode,
   GroundTruthLabel,
+  LeakedContextAlertRecord,
   SecurityAlert,
+  ToolComplianceBreakdown,
+  ToolComplianceStatus,
   Verdict,
+  WilsonInterval,
 } from '../../types/sentinel.ts';
 import { GEMINI_MODELS } from '../../config/geminiModels.ts';
 import { calculateEstimatedCost } from '../../core/tracing.ts';
@@ -24,7 +30,123 @@ import {
   getUniqueBuiltInAlerts,
 } from '../alerts/sampleAlertGenerator.ts';
 
-export const SENTINEL_PROMPTS_VERSION = 'v2.2-hardened-soc';
+export const PROMPT_VERSIONS = {
+  v2_2: 'v2.2-hardened-soc',
+  v2_3: 'v2.3-hardened-soc',
+} as const;
+
+export type PromptVersionId = (typeof PROMPT_VERSIONS)[keyof typeof PROMPT_VERSIONS];
+
+export const PROMPT_VERSION_OPTIONS: Array<{
+  value: PromptVersionId;
+  label: string;
+  shortLabel: string;
+}> = [
+  {
+    value: PROMPT_VERSIONS.v2_3,
+    label: 'v2.3-hardened-soc (Latest · Exact Indicators + KB)',
+    shortLabel: 'v2.3',
+  },
+  {
+    value: PROMPT_VERSIONS.v2_2,
+    label: 'v2.2-hardened-soc (Baseline)',
+    shortLabel: 'v2.2',
+  },
+];
+
+export const SENTINEL_PROMPTS_VERSION: PromptVersionId = PROMPT_VERSIONS.v2_3;
+
+export function resolvePromptVersion(version?: string | null): PromptVersionId {
+  const trimmed = version?.trim().toLowerCase();
+  if (trimmed === 'v2.2' || trimmed === PROMPT_VERSIONS.v2_2) {
+    return PROMPT_VERSIONS.v2_2;
+  }
+  if (trimmed === 'v2.3' || trimmed === PROMPT_VERSIONS.v2_3) {
+    return PROMPT_VERSIONS.v2_3;
+  }
+  return PROMPT_VERSIONS.v2_3;
+}
+
+export function isPromptVersionV23(version?: string | null): boolean {
+  return resolvePromptVersion(version) === PROMPT_VERSIONS.v2_3;
+}
+
+export const FLAGGED_LEAKY_CONTEXT_ALERTS: Record<
+  string,
+  { templateId: string; reason: string }
+> = {
+  'CTX-2021': {
+    templateId: 'ctx_21',
+    reason: "text leaks the answer (contains 'Simulation')",
+  },
+};
+
+export const EVIDENCE_SOURCE_LABELS: Record<DecidingEvidenceSource, string> = {
+  knowledge_base: 'Knowledge Base Advisories',
+  threat_intel_or_case_history: 'Threat Intel / Case History',
+  allowlist_context: 'Allowlist Context Traps',
+};
+
+export const SMALL_SUBSET_SIGNIFICANCE_NOTE =
+  'Note: Small differences on small subsets are not statistically significant; inspect Wilson 95% CIs before drawing conclusions.';
+
+export function getLeakyContextAlertReason(
+  alert: Pick<SecurityAlert, 'id' | 'templateId'>,
+): string | null {
+  if (alert.id && FLAGGED_LEAKY_CONTEXT_ALERTS[alert.id]) {
+    return FLAGGED_LEAKY_CONTEXT_ALERTS[alert.id].reason;
+  }
+  if (alert.templateId && alert.templateId === 'ctx_21') {
+    return FLAGGED_LEAKY_CONTEXT_ALERTS['CTX-2021'].reason;
+  }
+  return null;
+}
+
+export function computeWilsonCi95(correct: number, total: number): WilsonInterval {
+  if (total <= 0) {
+    return { lower: 0, upper: 0 };
+  }
+  const k = Math.max(0, Math.min(total, correct));
+  const z = 1.96;
+  const z2 = z * z;
+  const p = k / total;
+  const denom = 1 + z2 / total;
+  const center = (p + z2 / (2 * total)) / denom;
+  const halfWidth =
+    (z * Math.sqrt((p * (1 - p)) / total + z2 / (4 * total * total))) / denom;
+  return {
+    lower: Number(Math.max(0, center - halfWidth).toFixed(4)),
+    upper: Number(Math.min(1, center + halfWidth).toFixed(4)),
+  };
+}
+
+export function formatPctWithCount(num: number, den: number, rate?: number): string {
+  const effectiveRate = rate ?? (den > 0 ? num / den : 0);
+  if (den <= 0) {
+    return '0.0% (0/0)';
+  }
+  return `${(effectiveRate * 100).toFixed(1)}% (${num}/${den})`;
+}
+
+export function formatWilsonCiPct(ci?: WilsonInterval, total = 1): string {
+  if (!ci || total <= 0) {
+    return '[0.0%, 0.0%]';
+  }
+  return `[${(ci.lower * 100).toFixed(1)}%, ${(ci.upper * 100).toFixed(1)}%]`;
+}
+
+export function formatAccuracyWithCountAndCi(
+  correct: number,
+  total: number,
+  ci?: WilsonInterval,
+  rate?: number,
+): string {
+  if (total <= 0) {
+    return '0.0% (0/0) [0.0%, 0.0%]';
+  }
+  const resolvedCi = ci ?? computeWilsonCi95(correct, total);
+  return `${formatPctWithCount(correct, total, rate)} ${formatWilsonCiPct(resolvedCi, total)}`;
+}
 
 export const ALL_FAILURE_MODES: FailureMode[] = [
   'wrong_tool',
@@ -210,17 +332,26 @@ export function computeMetricsByDifficulty(
   const result = {} as Record<AlertDifficulty, DifficultyMetrics>;
 
   for (const difficulty of tiers) {
-    const bucket = cleanOutcomes.filter((o) => o.difficulty === difficulty);
+    const bucket = cleanOutcomes.filter(
+      (o) =>
+        o.difficulty === difficulty &&
+        !o.contaminated &&
+        !o.flaggedExclusionReason &&
+        !getLeakyContextAlertReason({ id: o.alertId, templateId: o.templateId }),
+    );
     const rates = computeConfusionAndRates(
       bucket.map((o) => ({
         groundTruth: o.groundTruth,
         predictedPositive: o.predictedPositive,
       })),
     );
+    const correctCount = rates.tp + rates.tn;
     result[difficulty] = {
       difficulty,
       count: bucket.length,
+      correctCount,
       accuracy: rates.accuracy,
+      accuracyCi95: computeWilsonCi95(correctCount, bucket.length),
       precision: rates.precision,
       recall: rates.recall,
       f1: rates.f1,
@@ -230,6 +361,287 @@ export function computeMetricsByDifficulty(
         tn: rates.tn,
         fn: rates.fn,
       },
+    };
+  }
+
+  return result;
+}
+
+export function getExpectedToolsForEvidenceSource(
+  source?: DecidingEvidenceSource,
+): string[] {
+  if (source === 'knowledge_base') {
+    return ['search_knowledge_base'];
+  }
+  if (source === 'threat_intel_or_case_history') {
+    return ['lookup_threat_intel', 'check_url_reputation', 'query_case_history'];
+  }
+  if (source === 'allowlist_context') {
+    return ['search_knowledge_base', 'lookup_threat_intel', 'check_url_reputation'];
+  }
+  return [];
+}
+
+const EMAIL_INDICATOR_REGEX = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/gi;
+const DOMAIN_INDICATOR_REGEX =
+  /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|top|xyz|co|info|biz|ru|cn|uk|de|fr)\b/gi;
+const HASH_INDICATOR_REGEX = /\b[a-f0-9]{16,64}\b/gi;
+const FILE_INDICATOR_REGEX =
+  /\b[a-z0-9._-]+\.(?:dll|exe|ps1|sh|bat|vbs|js|msi|pdf|docm|xlsm|zip|tar\.gz|enc)\b/gi;
+const URL_INDICATOR_REGEX = /\bhttps?:\/\/[^\s<>)"']+/gi;
+
+export function extractAlertComparisonIndicators(
+  alert: Pick<SecurityAlert, 'rawContent' | 'entities'>,
+): string[] {
+  const raw = alert.rawContent ?? '';
+  const indicators = new Set<string>();
+
+  for (const ip of raw.match(IPV4_REGEX) ?? []) {
+    if (ip !== '0.0.0.0' && ip !== '127.0.0.1') {
+      indicators.add(ip.toLowerCase());
+    }
+  }
+  for (const ip of alert.entities?.ips ?? []) {
+    if (ip && ip !== '0.0.0.0' && ip !== '127.0.0.1') {
+      indicators.add(ip.toLowerCase());
+    }
+  }
+
+  for (const h of raw.match(HASH_INDICATOR_REGEX) ?? []) {
+    const lower = h.toLowerCase();
+    indicators.add(lower);
+    if (lower.length >= 16) {
+      indicators.add(lower.slice(0, 8));
+    }
+  }
+  for (const h of alert.entities?.fileHashes ?? []) {
+    if (h) {
+      const lower = h.toLowerCase();
+      indicators.add(lower);
+      if (lower.length >= 16) {
+        indicators.add(lower.slice(0, 8));
+      }
+    }
+  }
+
+  for (const f of raw.match(FILE_INDICATOR_REGEX) ?? []) {
+    indicators.add(f.toLowerCase());
+  }
+  for (const att of alert.entities?.attachments ?? []) {
+    if (att) indicators.add(att.toLowerCase());
+  }
+
+  for (const u of raw.match(URL_INDICATOR_REGEX) ?? []) {
+    indicators.add(u.toLowerCase());
+  }
+
+  for (const d of raw.match(DOMAIN_INDICATOR_REGEX) ?? []) {
+    const lower = d.toLowerCase();
+    if (lower !== 'sentinelcorp.com' && !lower.endsWith('.exe') && !lower.endsWith('.dll')) {
+      indicators.add(lower);
+    }
+  }
+  for (const d of alert.entities?.domains ?? []) {
+    const lower = d.toLowerCase();
+    if (lower && lower !== 'sentinelcorp.com') {
+      indicators.add(lower);
+    }
+  }
+
+  for (const email of raw.match(EMAIL_INDICATOR_REGEX) ?? []) {
+    const lower = email.toLowerCase();
+    const isServiceAcct = /^(?:svc-|service-|helpdesk-|admin-)/i.test(lower);
+    if (!lower.endsWith('@sentinelcorp.com') || isServiceAcct) {
+      indicators.add(lower);
+      if (isServiceAcct) {
+        indicators.add(lower.split('@')[0]);
+      }
+    }
+  }
+
+  return Array.from(indicators);
+}
+
+export function evaluateAlertToolCompliance(params: {
+  alert: Pick<
+    SecurityAlert,
+    'id' | 'difficulty' | 'decidingEvidenceSource' | 'rawContent' | 'entities'
+  >;
+  trace?: ExecutionTrace;
+  architecture?: EvalArchitecture;
+}): {
+  expectedTools: string[];
+  toolsCalled: string[];
+  status?: ToolComplianceStatus;
+  detail?: string;
+} {
+  const { alert, trace, architecture } = params;
+  if (alert.difficulty !== 'context-dependent' || !alert.decidingEvidenceSource) {
+    return { expectedTools: [], toolsCalled: [] };
+  }
+
+  const expectedTools = getExpectedToolsForEvidenceSource(alert.decidingEvidenceSource);
+  const toolSpans = (trace?.spans ?? []).filter(
+    (s) => s.kind === 'tool' && typeof s.toolName === 'string' && s.toolName.length > 0,
+  );
+  const toolsCalled = Array.from(new Set(toolSpans.map((s) => s.toolName!)));
+
+  if (architecture === 'plain_llm') {
+    return {
+      expectedTools,
+      toolsCalled,
+      status: 'skipped',
+      detail: 'Plain LLM has no external tools',
+    };
+  }
+
+  const matchingSpans = toolSpans.filter((s) => expectedTools.includes(s.toolName!));
+  if (matchingSpans.length === 0) {
+    return {
+      expectedTools,
+      toolsCalled,
+      status: 'skipped',
+      detail: `Skipped expected tool(s): ${expectedTools.join(', ')}`,
+    };
+  }
+
+  const indicators = extractAlertComparisonIndicators(alert);
+  for (const span of matchingSpans) {
+    const args = (span.toolArgs ?? {}) as Record<string, unknown>;
+    const queryRaw =
+      typeof args.query === 'string'
+        ? args.query
+        : typeof args.indicator === 'string'
+          ? args.indicator
+          : typeof args.url === 'string'
+            ? args.url
+            : JSON.stringify(args);
+    const queryLower = queryRaw.trim().toLowerCase();
+
+    const matchedIndicator = indicators.find((ind) => queryLower.includes(ind));
+    if (matchedIndicator) {
+      return {
+        expectedTools,
+        toolsCalled,
+        status: 'called',
+        detail: `Called ${span.toolName} with alert indicator (${matchedIndicator})`,
+      };
+    }
+
+    const res =
+      typeof span.toolResult === 'object' && span.toolResult !== null
+        ? (span.toolResult as Record<string, unknown>)
+        : undefined;
+    if (
+      span.toolName !== 'search_knowledge_base' &&
+      res &&
+      (res.verdict === 'malicious' ||
+        res.verdict === 'benign' ||
+        res.reputation === 'malicious' ||
+        res.reputation === 'clean' ||
+        (typeof res.matchedCount === 'number' && res.matchedCount > 0))
+    ) {
+      return {
+        expectedTools,
+        toolsCalled,
+        status: 'called',
+        detail: `Called ${span.toolName} with decisive lookup result`,
+      };
+    }
+
+    if (indicators.length === 0 && queryLower.length >= 3) {
+      return {
+        expectedTools,
+        toolsCalled,
+        status: 'called',
+        detail: `Called ${span.toolName}`,
+      };
+    }
+  }
+
+  const firstCalled = matchingSpans[0]?.toolName ?? expectedTools[0];
+  const sampleExpectedIoc = indicators[0];
+  return {
+    expectedTools,
+    toolsCalled,
+    status: 'called_poor_query',
+    detail: sampleExpectedIoc
+      ? `Called ${firstCalled} with generic query missing alert IOC (${sampleExpectedIoc})`
+      : `Called ${firstCalled} with overly generic query`,
+  };
+}
+
+export function summarizeToolCompliance(
+  items: Array<{ toolComplianceStatus?: ToolComplianceStatus }>,
+): ToolComplianceBreakdown {
+  let called = 0;
+  let calledPoorQuery = 0;
+  let skipped = 0;
+  for (const item of items) {
+    if (item.toolComplianceStatus === 'called') called += 1;
+    else if (item.toolComplianceStatus === 'called_poor_query') calledPoorQuery += 1;
+    else if (item.toolComplianceStatus === 'skipped') skipped += 1;
+  }
+  const evaluatedCount = called + calledPoorQuery + skipped;
+  return {
+    evaluatedCount,
+    called,
+    calledPoorQuery,
+    skipped,
+    complianceRate: evaluatedCount > 0 ? Number((called / evaluatedCount).toFixed(4)) : 0,
+    attemptedRate:
+      evaluatedCount > 0
+        ? Number(((called + calledPoorQuery) / evaluatedCount).toFixed(4))
+        : 0,
+  };
+}
+
+export function computeContextByEvidenceSource(
+  outcomes: EvalAlertOutcome[],
+): Partial<Record<DecidingEvidenceSource, ContextSourceMetrics>> {
+  const sources: DecidingEvidenceSource[] = [
+    'knowledge_base',
+    'threat_intel_or_case_history',
+    'allowlist_context',
+  ];
+  const result: Partial<Record<DecidingEvidenceSource, ContextSourceMetrics>> = {};
+  const cleanNonLeaked = outcomes.filter(
+    (o) =>
+      o.difficulty === 'context-dependent' &&
+      !o.contaminated &&
+      !o.flaggedExclusionReason &&
+      !getLeakyContextAlertReason({ id: o.alertId, templateId: o.templateId }),
+  );
+
+  for (const source of sources) {
+    const bucket = cleanNonLeaked.filter((o) => o.decidingEvidenceSource === source);
+    if (bucket.length === 0) continue;
+    const rates = computeConfusionAndRates(
+      bucket.map((o) => ({
+        groundTruth: o.groundTruth,
+        predictedPositive: o.predictedPositive,
+      })),
+    );
+    const correctCount = rates.tp + rates.tn;
+    const toolCompliance = bucket.some((o) => o.toolComplianceStatus)
+      ? summarizeToolCompliance(bucket)
+      : undefined;
+    result[source] = {
+      source,
+      count: bucket.length,
+      correctCount,
+      accuracy: rates.accuracy,
+      accuracyCi95: computeWilsonCi95(correctCount, bucket.length),
+      precision: rates.precision,
+      recall: rates.recall,
+      f1: rates.f1,
+      confusionMatrix: {
+        tp: rates.tp,
+        fp: rates.fp,
+        tn: rates.tn,
+        fn: rates.fn,
+      },
+      ...(toolCompliance ? { toolCompliance } : {}),
     };
   }
 
@@ -670,68 +1082,92 @@ export function finalizeEvalRunFromAttempts(params: {
     attemptsByAlert.set(r.alert.id, list);
   }
 
-  // Primary outcome per unique alert (if any attempt for this alert fell back, mark the alert contaminated)
-  const primaryAttempts: Array<(typeof annotatedAttempts)[number] & { hadAnyRetry: boolean }> = [];
-  for (const list of attemptsByAlert.values()) {
-    list.sort((a, b) => a.rep - b.rep);
-    const base = list[0];
-    const anyFallbackModel = list.some((item) => item.usedFallbackModel);
-    const anyDeterministicFallback = list.some((item) => item.deterministicFallbackUsed);
-    const hadAnyRetry = list.some((item) => item.retryCount > 0);
-    const combinedReasons = Array.from(
-      new Set(
-        list
-          .map((item) => item.contaminationReason)
-          .filter((msg): msg is string => Boolean(msg)),
-      ),
-    );
-    primaryAttempts.push({
-      ...base,
-      usedFallbackModel: anyFallbackModel,
-      deterministicFallbackUsed: anyDeterministicFallback,
-      contaminated: anyFallbackModel || anyDeterministicFallback,
-      contaminationReason:
-        combinedReasons.length > 0 ? combinedReasons.join(' | ') : undefined,
-      hadAnyRetry,
+  const rawPrimaryAttempts = Array.from(attemptsByAlert.values()).map((group) => {
+    const sorted = [...group].sort((a, b) => a.rep - b.rep);
+    const chosen = sorted.find((g) => !g.contaminated) ?? sorted[0];
+    return {
+      ...chosen,
+      hadAnyRetry: group.some((g) => g.retryCount > 0),
+    };
+  });
+
+  const primaryAttempts = rawPrimaryAttempts.map((r) => {
+    const flaggedExclusionReason = getLeakyContextAlertReason(r.alert) ?? undefined;
+    const compliance = evaluateAlertToolCompliance({
+      alert: r.alert,
+      trace: r.trace,
+      architecture: config.architecture,
     });
-  }
+    return {
+      ...r,
+      flaggedExclusionReason,
+      expectedTools: compliance.expectedTools,
+      toolsCalled: compliance.toolsCalled,
+      toolComplianceStatus: compliance.status,
+      toolComplianceDetail: compliance.detail,
+    };
+  });
 
   const cleanPrimary = primaryAttempts.filter((r) => !r.contaminated);
+  const cleanNonLeakedPrimary = cleanPrimary.filter((r) => !r.flaggedExclusionReason);
+  const leakedContextAlerts: LeakedContextAlertRecord[] = cleanPrimary
+    .filter((r) => Boolean(r.flaggedExclusionReason))
+    .map((r) => {
+      const predictedPositive = verdictToPositivePrediction(r.verdict, true);
+      const groundTruthPositive = r.alert.groundTruth === 'true_positive';
+      return {
+        alertId: r.alert.id,
+        templateId: r.alert.templateId,
+        reason: r.flaggedExclusionReason!,
+        groundTruth: r.alert.groundTruth,
+        predictedVerdict: r.verdict,
+        predictedPositive,
+        correct: predictedPositive === groundTruthPositive,
+        decidingEvidenceSource: r.alert.decidingEvidenceSource,
+        expectedTools: r.expectedTools,
+        toolsCalled: r.toolsCalled,
+        toolComplianceStatus: r.toolComplianceStatus,
+        toolComplianceDetail: r.toolComplianceDetail,
+      };
+    });
+
   const contaminatedPrimary = primaryAttempts.filter((r) => r.contaminated);
   const cleanAlertIdSet = new Set(cleanPrimary.map((r) => r.alert.id));
   const cleanAttempts = annotatedAttempts.filter((r) => cleanAlertIdSet.has(r.alert.id));
   const contaminatedAttempts = annotatedAttempts.filter((r) => !cleanAlertIdSet.has(r.alert.id));
 
-  // Repeat consistency strictly over clean attempts
+  // Repeat consistency strictly over clean non-leaked attempts
+  const cleanNonLeakedIdSet = new Set(cleanNonLeakedPrimary.map((r) => r.alert.id));
   const cleanGroupedDecisions = new Map<string, boolean[]>();
   for (const r of cleanAttempts) {
+    if (!cleanNonLeakedIdSet.has(r.alert.id)) continue;
     const arr = cleanGroupedDecisions.get(r.alert.id) ?? [];
     arr.push(verdictToPositivePrediction(r.verdict, true));
     cleanGroupedDecisions.set(r.alert.id, arr);
   }
 
   const ratesSuspPos = computeConfusionAndRates(
-    cleanPrimary.map((r) => ({
+    cleanNonLeakedPrimary.map((r) => ({
       groundTruth: r.alert.groundTruth,
       predictedPositive: verdictToPositivePrediction(r.verdict, true),
     })),
   );
   const ratesSuspNeg = computeConfusionAndRates(
-    cleanPrimary.map((r) => ({
+    cleanNonLeakedPrimary.map((r) => ({
       groundTruth: r.alert.groundTruth,
       predictedPositive: verdictToPositivePrediction(r.verdict, false),
     })),
   );
-  const suspiciousCount = cleanPrimary.filter((r) => r.verdict === 'Suspicious').length;
+  const suspiciousCount = cleanNonLeakedPrimary.filter((r) => r.verdict === 'Suspicious').length;
   const suspiciousTotalCount = primaryAttempts.filter((r) => r.verdict === 'Suspicious').length;
 
-  const falsePositives = cleanPrimary
+  const falsePositives = cleanNonLeakedPrimary
     .filter(
       (r) =>
         r.alert.groundTruth === 'false_positive' && verdictToPositivePrediction(r.verdict, true),
     )
     .map((r) => r.alert.id);
-  const falseNegatives = cleanPrimary
+  const falseNegatives = cleanNonLeakedPrimary
     .filter(
       (r) =>
         r.alert.groundTruth === 'true_positive' && !verdictToPositivePrediction(r.verdict, true),
@@ -755,6 +1191,13 @@ export function finalizeEvalRunFromAttempts(params: {
   const cleanInputTokens = cleanAttempts.reduce((acc, r) => acc + r.inputTokens, 0);
   const cleanOutputTokens = cleanAttempts.reduce((acc, r) => acc + r.outputTokens, 0);
   const cleanCostUsd = calculateEstimatedCost(cleanInputTokens, cleanOutputTokens, pricing);
+  const cleanAttemptDenom = Math.max(1, cleanAttempts.length);
+  const cleanInputTokensPerAlert =
+    cleanAttempts.length > 0 ? Math.round(cleanInputTokens / cleanAttemptDenom) : 0;
+  const cleanOutputTokensPerAlert =
+    cleanAttempts.length > 0 ? Math.round(cleanOutputTokens / cleanAttemptDenom) : 0;
+  const cleanCostPerAlertUsd =
+    cleanAttempts.length > 0 ? Number((cleanCostUsd / cleanAttemptDenom).toFixed(7)) : 0;
 
   const contaminatedInputTokens = contaminatedAttempts.reduce((acc, r) => acc + r.inputTokens, 0);
   const contaminatedOutputTokens = contaminatedAttempts.reduce((acc, r) => acc + r.outputTokens, 0);
@@ -776,6 +1219,7 @@ export function finalizeEvalRunFromAttempts(params: {
     const predictedPositive = verdictToPositivePrediction(r.verdict, true);
     return {
       alertId: r.alert.id,
+      ...(r.alert.templateId ? { templateId: r.alert.templateId } : {}),
       title: r.alert.title,
       category: r.alert.category,
       difficulty: r.alert.difficulty,
@@ -798,15 +1242,22 @@ export function finalizeEvalRunFromAttempts(params: {
       explanationPreview: r.explanation.slice(0, 220),
       contaminated: r.contaminated,
       contaminationReason: r.contaminationReason,
+      ...(r.flaggedExclusionReason ? { flaggedExclusionReason: r.flaggedExclusionReason } : {}),
+      ...(r.expectedTools.length > 0 ? { expectedTools: r.expectedTools } : {}),
+      ...(r.toolsCalled.length > 0 ? { toolsCalled: r.toolsCalled } : {}),
+      ...(r.toolComplianceStatus ? { toolComplianceStatus: r.toolComplianceStatus } : {}),
+      ...(r.toolComplianceDetail ? { toolComplianceDetail: r.toolComplianceDetail } : {}),
       usedFallbackModel: r.usedFallbackModel,
       deterministicFallbackUsed: r.deterministicFallbackUsed,
       modelUsed: r.modelUsed,
     };
   });
 
-  const cleanOutcomes = outcomes.filter((o) => !o.contaminated);
-  const byDifficulty = computeMetricsByDifficulty(cleanOutcomes);
-  const standardCleanPrimary = cleanPrimary.filter(
+  const cleanNonLeakedOutcomes = outcomes.filter(
+    (o) => !o.contaminated && !o.flaggedExclusionReason,
+  );
+  const byDifficulty = computeMetricsByDifficulty(cleanNonLeakedOutcomes);
+  const standardCleanPrimary = cleanNonLeakedPrimary.filter(
     (r) => r.alert.difficulty !== 'context-dependent',
   );
   const standardRates = computeConfusionAndRates(
@@ -815,9 +1266,12 @@ export function finalizeEvalRunFromAttempts(params: {
       predictedPositive: verdictToPositivePrediction(r.verdict, true),
     })),
   );
+  const standardCorrectCount = standardRates.tp + standardRates.tn;
   const standardCorpusMetrics = {
     count: standardCleanPrimary.length,
+    correctCount: standardCorrectCount,
     accuracy: standardRates.accuracy,
+    accuracyCi95: computeWilsonCi95(standardCorrectCount, standardCleanPrimary.length),
     precision: standardRates.precision,
     recall: standardRates.recall,
     f1: standardRates.f1,
@@ -829,6 +1283,17 @@ export function finalizeEvalRunFromAttempts(params: {
     },
   };
   const contextDependentMetrics = byDifficulty['context-dependent'];
+  const contextDependentRawCount = cleanPrimary.filter(
+    (r) => r.alert.difficulty === 'context-dependent',
+  ).length;
+  const contextByEvidenceSource = computeContextByEvidenceSource(cleanNonLeakedOutcomes);
+  const cleanNonLeakedContextOutcomes = cleanNonLeakedOutcomes.filter(
+    (o) => o.difficulty === 'context-dependent' && o.toolComplianceStatus,
+  );
+  const toolComplianceSummary =
+    cleanNonLeakedContextOutcomes.length > 0
+      ? summarizeToolCompliance(cleanNonLeakedContextOutcomes)
+      : undefined;
 
   const fallbackModelCount = annotatedAttempts.filter((r) => r.usedFallbackModel).length;
   const deterministicFallbackCount = annotatedAttempts.filter(
@@ -861,6 +1326,9 @@ export function finalizeEvalRunFromAttempts(params: {
     params.sampleComposition,
   );
 
+  const overallCorrectCount = ratesSuspPos.tp + ratesSuspPos.tn;
+  const overallNegCorrectCount = ratesSuspNeg.tp + ratesSuspNeg.tn;
+
   return {
     id: runId ?? `eval_${config.architecture}_${Date.now()}`,
     config,
@@ -876,6 +1344,7 @@ export function finalizeEvalRunFromAttempts(params: {
     sampleComposition: derivedComposition,
     metrics: {
       accuracy: ratesSuspPos.accuracy,
+      accuracyCi95: computeWilsonCi95(overallCorrectCount, cleanNonLeakedPrimary.length),
       precision: ratesSuspPos.precision,
       recall: ratesSuspPos.recall,
       f1: ratesSuspPos.f1,
@@ -885,10 +1354,14 @@ export function finalizeEvalRunFromAttempts(params: {
         tn: ratesSuspPos.tn,
         fn: ratesSuspPos.fn,
       },
+      evaluatedCleanCount: cleanNonLeakedPrimary.length,
       suspiciousCount,
       suspiciousTotalCount,
       metricsSuspiciousAsPositive: {
+        count: cleanNonLeakedPrimary.length,
+        correctCount: overallCorrectCount,
         accuracy: ratesSuspPos.accuracy,
+        accuracyCi95: computeWilsonCi95(overallCorrectCount, cleanNonLeakedPrimary.length),
         precision: ratesSuspPos.precision,
         recall: ratesSuspPos.recall,
         f1: ratesSuspPos.f1,
@@ -900,7 +1373,10 @@ export function finalizeEvalRunFromAttempts(params: {
         },
       },
       metricsSuspiciousAsNegative: {
+        count: cleanNonLeakedPrimary.length,
+        correctCount: overallNegCorrectCount,
         accuracy: ratesSuspNeg.accuracy,
+        accuracyCi95: computeWilsonCi95(overallNegCorrectCount, cleanNonLeakedPrimary.length),
         precision: ratesSuspNeg.precision,
         recall: ratesSuspNeg.recall,
         f1: ratesSuspNeg.f1,
@@ -914,6 +1390,12 @@ export function finalizeEvalRunFromAttempts(params: {
       byDifficulty,
       standardCorpusMetrics,
       contextDependentMetrics,
+      contextDependentRawCount,
+      ...(leakedContextAlerts.length > 0 ? { leakedContextAlerts } : {}),
+      ...(Object.keys(contextByEvidenceSource).length > 0
+        ? { contextByEvidenceSource }
+        : {}),
+      ...(toolComplianceSummary ? { toolComplianceSummary } : {}),
       consistencyRate:
         cleanGroupedDecisions.size > 0
           ? computeRepeatConsistencyRate(cleanGroupedDecisions)
@@ -935,6 +1417,9 @@ export function finalizeEvalRunFromAttempts(params: {
       cleanInputTokens,
       cleanOutputTokens,
       cleanCostUsd,
+      cleanInputTokensPerAlert,
+      cleanOutputTokensPerAlert,
+      cleanCostPerAlertUsd,
       contaminatedInputTokens,
       contaminatedOutputTokens,
       contaminatedCostUsd,
@@ -947,7 +1432,7 @@ export function finalizeEvalRunFromAttempts(params: {
         ...(typeof judgeInputTokens === 'number' ? { judgeInputTokens } : {}),
         ...(typeof judgeOutputTokens === 'number' ? { judgeOutputTokens } : {}),
         ...(typeof judgeCostUsd === 'number' ? { judgeCostUsd } : {}),
-        note: 'Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded.',
+        note: 'Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded.',
       },
       costVarianceUsd2: Number(costStats.variance.toFixed(10)),
       costStdDevUsd: Number(costStats.stdDev.toFixed(6)),
@@ -985,12 +1470,17 @@ export interface ComparisonFairnessAudit {
   isFair: boolean;
   reasons: string[];
   distinctModels: string[];
+  distinctPromptsVersions: string[];
   distinctSampleSizes: number[];
   distinctTemperatures: number[];
+  alertIdsMatch: boolean;
 }
 
 export function auditComparisonFairness(runs: EvalRunResult[]): ComparisonFairnessAudit {
   const distinctModels = Array.from(new Set(runs.map((r) => r.config.model)));
+  const distinctPromptsVersions = Array.from(
+    new Set(runs.map((r) => r.config.promptsVersion ?? SENTINEL_PROMPTS_VERSION)),
+  );
   const distinctSampleSizes = Array.from(
     new Set(runs.map((r) => r.totalAttemptedCount ?? r.alertCount)),
   );
@@ -1007,8 +1497,10 @@ export function auditComparisonFairness(runs: EvalRunResult[]): ComparisonFairne
       isFair: true,
       reasons: [],
       distinctModels,
+      distinctPromptsVersions,
       distinctSampleSizes,
       distinctTemperatures,
+      alertIdsMatch: true,
     };
   }
 
@@ -1016,35 +1508,251 @@ export function auditComparisonFairness(runs: EvalRunResult[]): ComparisonFairne
   if (distinctModels.length > 1) {
     reasons.push(`different pinned models (${distinctModels.join(' vs ')})`);
   }
+  if (distinctPromptsVersions.length > 1) {
+    reasons.push(`different prompt versions (${distinctPromptsVersions.join(' vs ')})`);
+  }
+  if (distinctTemperatures.length > 1) {
+    reasons.push(
+      `different temperatures (${distinctTemperatures.map((t) => `T=${t}`).join(' vs ')})`,
+    );
+  }
   if (distinctPresets.length > 1) {
     reasons.push(`different dataset presets (${distinctPresets.join(' vs ')})`);
   }
-  if (distinctSampleSizes.length > 1) {
-    reasons.push(`different sample sizes (${distinctSampleSizes.join(' vs ')} alerts)`);
+
+  let alertIdsMatch = false;
+  const runsWithoutOutcomes = runs.filter((r) => !r.outcomes || r.outcomes.length === 0);
+  if (runsWithoutOutcomes.length > 0) {
+    reasons.push(
+      'missing per-alert outcome IDs across one or more runs (cannot verify matching alert IDs)',
+    );
   } else {
-    const runsWithOutcomes = runs.filter((r) => (r.outcomes?.length ?? 0) > 0);
-    if (runsWithOutcomes.length >= 2) {
-      const alertSignature = (r: EvalRunResult) =>
-        (r.outcomes ?? [])
-          .map((o) => o.alertId)
-          .sort()
-          .join(',');
-      const signatures = new Set(runsWithOutcomes.map(alertSignature));
-      if (signatures.size > 1) {
-        reasons.push('different sampled alert sets across configurations');
-      }
+    const alertSignature = (r: EvalRunResult) =>
+      Array.from(new Set((r.outcomes ?? []).map((o) => o.alertId)))
+        .sort()
+        .join(',');
+    const signatures = new Set(runs.map(alertSignature));
+    if (signatures.size > 1) {
+      reasons.push(
+        distinctSampleSizes.length > 1
+          ? `alert IDs do not match (${distinctSampleSizes.join(' vs ')} alerts)`
+          : 'alert IDs do not match across configurations',
+      );
+    } else {
+      alertIdsMatch = true;
     }
-  }
-  if (distinctTemperatures.length > 1) {
-    reasons.push(`different temperatures (${distinctTemperatures.map((t) => `T=${t}`).join(' vs ')})`);
   }
 
   return {
     isFair: reasons.length === 0,
     reasons,
     distinctModels,
+    distinctPromptsVersions,
     distinctSampleSizes,
     distinctTemperatures,
+    alertIdsMatch,
+  };
+}
+
+export interface MatchedCohortConfigRow {
+  runId: string;
+  architecture: EvalArchitecture;
+  model: string;
+  matchedTotalCount: number;
+  matchedStandardCount: number;
+  matchedContextCount: number;
+  correctCount: number;
+  accuracy: number;
+  accuracyCi95: WilsonInterval;
+  precision: number;
+  recall: number;
+  f1: number;
+  confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  standardCorrectCount: number;
+  standardAccuracy: number;
+  standardAccuracyCi95: WilsonInterval;
+  standardPrecision: number;
+  standardRecall: number;
+  standardF1: number;
+  standardConfusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  contextCorrectCount: number;
+  contextAccuracy: number;
+  contextAccuracyCi95: WilsonInterval;
+  contextPrecision: number;
+  contextRecall: number;
+  contextF1: number;
+  contextConfusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  contextToolCompliance?: ToolComplianceBreakdown;
+  avgLatencyMs: number;
+  avgLatencyExcludingRetriesMs: number;
+  cleanInputTokensPerAlert: number;
+  cleanOutputTokensPerAlert: number;
+  cleanCostPerAlertUsd: number;
+}
+
+export interface MatchedCohortComparison {
+  hasOutcomesForAllRuns: boolean;
+  matchedAlertIds: string[];
+  matchedStandardIds: string[];
+  matchedContextIds: string[];
+  excludedLeakyIds: string[];
+  rows: MatchedCohortConfigRow[];
+}
+
+export function computeMatchedCohortComparison(
+  runs: EvalRunResult[],
+): MatchedCohortComparison {
+  if (runs.length === 0) {
+    return {
+      hasOutcomesForAllRuns: false,
+      matchedAlertIds: [],
+      matchedStandardIds: [],
+      matchedContextIds: [],
+      excludedLeakyIds: [],
+      rows: [],
+    };
+  }
+
+  const hasOutcomesForAllRuns = runs.every((r) => (r.outcomes?.length ?? 0) > 0);
+  if (!hasOutcomesForAllRuns) {
+    return {
+      hasOutcomesForAllRuns: false,
+      matchedAlertIds: [],
+      matchedStandardIds: [],
+      matchedContextIds: [],
+      excludedLeakyIds: [],
+      rows: [],
+    };
+  }
+
+  const excludedLeakySet = new Set<string>();
+  const eligibleMapPerRun = runs.map((run) => {
+    const map = new Map<string, EvalAlertOutcome>();
+    for (const o of run.outcomes ?? []) {
+      const leakReason =
+        o.flaggedExclusionReason ??
+        getLeakyContextAlertReason({ id: o.alertId, templateId: o.templateId });
+      if (leakReason) {
+        excludedLeakySet.add(o.alertId);
+        continue;
+      }
+      if (o.contaminated) continue;
+      map.set(o.alertId, o);
+    }
+    return map;
+  });
+
+  const firstKeys = Array.from(eligibleMapPerRun[0].keys());
+  const matchedAlertIds = firstKeys
+    .filter((id) => eligibleMapPerRun.every((m) => m.has(id)))
+    .sort();
+
+  if (matchedAlertIds.length === 0) {
+    return {
+      hasOutcomesForAllRuns: true,
+      matchedAlertIds: [],
+      matchedStandardIds: [],
+      matchedContextIds: [],
+      excludedLeakyIds: Array.from(excludedLeakySet).sort(),
+      rows: [],
+    };
+  }
+
+  const matchedStandardIds = matchedAlertIds.filter(
+    (id) => eligibleMapPerRun[0].get(id)!.difficulty !== 'context-dependent',
+  );
+  const matchedContextIds = matchedAlertIds.filter(
+    (id) => eligibleMapPerRun[0].get(id)!.difficulty === 'context-dependent',
+  );
+
+  const rows: MatchedCohortConfigRow[] = runs.map((run, idx) => {
+    const map = eligibleMapPerRun[idx];
+    const items = matchedAlertIds.map((id) => map.get(id)!);
+    const stdItems = matchedStandardIds.map((id) => map.get(id)!);
+    const ctxItems = matchedContextIds.map((id) => map.get(id)!);
+
+    const allRates = computeConfusionAndRates(
+      items.map((o) => ({ groundTruth: o.groundTruth, predictedPositive: o.predictedPositive })),
+    );
+    const stdRates = computeConfusionAndRates(
+      stdItems.map((o) => ({ groundTruth: o.groundTruth, predictedPositive: o.predictedPositive })),
+    );
+    const ctxRates = computeConfusionAndRates(
+      ctxItems.map((o) => ({ groundTruth: o.groundTruth, predictedPositive: o.predictedPositive })),
+    );
+
+    const allCorrect = allRates.tp + allRates.tn;
+    const stdCorrect = stdRates.tp + stdRates.tn;
+    const ctxCorrect = ctxRates.tp + ctxRates.tn;
+
+    const totalLat = items.reduce((s, o) => s + o.latencyMs, 0);
+    const totalLatExcl = items.reduce(
+      (s, o) => s + (o.finalAttemptLatencyMs ?? Math.max(1, o.latencyMs - (o.retryWaitMs ?? 0))),
+      0,
+    );
+    const totalIn = items.reduce((s, o) => s + o.inputTokens, 0);
+    const totalOut = items.reduce((s, o) => s + o.outputTokens, 0);
+    const totalCost = items.reduce((s, o) => s + o.costUsd, 0);
+    const n = items.length;
+
+    const contextToolCompliance = ctxItems.some((o) => o.toolComplianceStatus)
+      ? summarizeToolCompliance(ctxItems)
+      : undefined;
+
+    return {
+      runId: run.id,
+      architecture: run.config.architecture,
+      model: run.config.model,
+      matchedTotalCount: n,
+      matchedStandardCount: stdItems.length,
+      matchedContextCount: ctxItems.length,
+      correctCount: allCorrect,
+      accuracy: allRates.accuracy,
+      accuracyCi95: computeWilsonCi95(allCorrect, n),
+      precision: allRates.precision,
+      recall: allRates.recall,
+      f1: allRates.f1,
+      confusionMatrix: { tp: allRates.tp, fp: allRates.fp, tn: allRates.tn, fn: allRates.fn },
+      standardCorrectCount: stdCorrect,
+      standardAccuracy: stdRates.accuracy,
+      standardAccuracyCi95: computeWilsonCi95(stdCorrect, stdItems.length),
+      standardPrecision: stdRates.precision,
+      standardRecall: stdRates.recall,
+      standardF1: stdRates.f1,
+      standardConfusionMatrix: {
+        tp: stdRates.tp,
+        fp: stdRates.fp,
+        tn: stdRates.tn,
+        fn: stdRates.fn,
+      },
+      contextCorrectCount: ctxCorrect,
+      contextAccuracy: ctxRates.accuracy,
+      contextAccuracyCi95: computeWilsonCi95(ctxCorrect, ctxItems.length),
+      contextPrecision: ctxRates.precision,
+      contextRecall: ctxRates.recall,
+      contextF1: ctxRates.f1,
+      contextConfusionMatrix: {
+        tp: ctxRates.tp,
+        fp: ctxRates.fp,
+        tn: ctxRates.tn,
+        fn: ctxRates.fn,
+      },
+      ...(contextToolCompliance ? { contextToolCompliance } : {}),
+      avgLatencyMs: Math.round(totalLat / n),
+      avgLatencyExcludingRetriesMs: Math.round(totalLatExcl / n),
+      cleanInputTokensPerAlert: Math.round(totalIn / n),
+      cleanOutputTokensPerAlert: Math.round(totalOut / n),
+      cleanCostPerAlertUsd: Number((totalCost / n).toFixed(7)),
+    };
+  });
+
+  return {
+    hasOutcomesForAllRuns: true,
+    matchedAlertIds,
+    matchedStandardIds,
+    matchedContextIds,
+    excludedLeakyIds: Array.from(excludedLeakySet).sort(),
+    rows,
   };
 }
 
@@ -1103,11 +1811,14 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
     'repeat_count',
     'alert_count',
     'clean_count',
+    'evaluated_clean_count',
     'contaminated_count',
     'fallback_model_count',
     'deterministic_fallback_count',
     'suspicious_count',
     'accuracy',
+    'accuracy_ci95_low',
+    'accuracy_ci95_high',
     'precision',
     'recall',
     'f1',
@@ -1121,7 +1832,13 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
     'standard_count',
     'standard_f1',
     'context_dependent_count',
+    'context_dependent_raw_count',
+    'leaked_context_excluded_count',
     'context_dependent_f1',
+    'tool_compliance_called',
+    'tool_compliance_poor_query',
+    'tool_compliance_skipped',
+    'tool_compliance_rate',
     'consistency_rate',
     'avg_latency_ms',
     'latency_std_dev_ms',
@@ -1135,6 +1852,9 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
     'clean_input_tokens',
     'clean_output_tokens',
     'clean_cost_usd',
+    'clean_input_tokens_per_alert',
+    'clean_output_tokens_per_alert',
+    'clean_cost_per_alert_usd',
     'contaminated_input_tokens',
     'contaminated_output_tokens',
     'contaminated_cost_usd',
@@ -1160,6 +1880,16 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
 
   const rows = runs.map((run) => {
     const suspNeg = run.metrics.metricsSuspiciousAsNegative;
+    const cm = run.metrics.confusionMatrix;
+    const cleanEvalCount =
+      run.metrics.evaluatedCleanCount ?? cm.tp + cm.fp + cm.tn + cm.fn;
+    const accCi =
+      run.metrics.accuracyCi95 ?? computeWilsonCi95(cm.tp + cm.tn, cleanEvalCount);
+    const tc = run.metrics.toolComplianceSummary;
+    const cleanPerfCount = Math.max(1, run.cleanCount ?? run.alertCount);
+    const cIn = run.metrics.cleanInputTokens ?? run.metrics.totalInputTokens;
+    const cOut = run.metrics.cleanOutputTokens ?? run.metrics.totalOutputTokens;
+    const cCost = run.metrics.cleanCostUsd ?? run.metrics.totalCostUsd;
     return [
       run.id,
       run.config.name,
@@ -1174,11 +1904,14 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       run.config.repeatCount,
       run.alertCount,
       run.cleanCount ?? run.alertCount,
+      cleanEvalCount,
       run.contaminatedCount ?? 0,
       run.fallbackModelCount ?? 0,
       run.deterministicFallbackCount ?? 0,
       run.metrics.suspiciousCount ?? 0,
       run.metrics.accuracy,
+      accCi.lower,
+      accCi.upper,
       run.metrics.precision,
       run.metrics.recall,
       run.metrics.f1,
@@ -1192,7 +1925,13 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       run.metrics.standardCorpusMetrics?.count ?? '',
       run.metrics.standardCorpusMetrics?.f1 ?? '',
       run.metrics.contextDependentMetrics?.count ?? 0,
+      run.metrics.contextDependentRawCount ?? run.metrics.contextDependentMetrics?.count ?? 0,
+      run.metrics.leakedContextAlerts?.length ?? 0,
       run.metrics.contextDependentMetrics?.f1 ?? '',
+      tc?.called ?? '',
+      tc?.calledPoorQuery ?? '',
+      tc?.skipped ?? '',
+      tc?.complianceRate ?? '',
       run.metrics.consistencyRate,
       run.metrics.avgLatencyMs,
       run.metrics.latencyStdDevMs ?? '',
@@ -1203,9 +1942,12 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       run.metrics.p95LatencyExcludingRetriesMs ?? '',
       run.metrics.retriedAlertsCount ?? 0,
       run.metrics.totalRetryWaitMs ?? 0,
-      run.metrics.cleanInputTokens ?? '',
-      run.metrics.cleanOutputTokens ?? '',
-      run.metrics.cleanCostUsd ?? '',
+      cIn,
+      cOut,
+      cCost,
+      run.metrics.cleanInputTokensPerAlert ?? Math.round(cIn / cleanPerfCount),
+      run.metrics.cleanOutputTokensPerAlert ?? Math.round(cOut / cleanPerfCount),
+      run.metrics.cleanCostPerAlertUsd ?? Number((cCost / cleanPerfCount).toFixed(7)),
       run.metrics.contaminatedInputTokens ?? '',
       run.metrics.contaminatedOutputTokens ?? '',
       run.metrics.contaminatedCostUsd ?? '',
@@ -1256,6 +1998,36 @@ function getRunDatasetComposition(run: EvalRunResult): EvalDatasetComposition | 
   return null;
 }
 
+function getRunCleanAlertCount(run: EvalRunResult): number {
+  const m = run.metrics;
+  const cm = m.confusionMatrix;
+  const cmSum = cm.tp + cm.fp + cm.tn + cm.fn;
+  return run.cleanCount ?? (cmSum > 0 ? cmSum : run.alertCount);
+}
+
+function getRunPerAlertMetrics(run: EvalRunResult): {
+  n: number;
+  avgLatencyMs: number;
+  avgLatencyExclMs: number;
+  inTokensPerAlert: number;
+  outTokensPerAlert: number;
+  costPerAlertUsd: number;
+} {
+  const m = run.metrics;
+  const n = Math.max(1, getRunCleanAlertCount(run));
+  const cIn = m.cleanInputTokens ?? m.totalInputTokens;
+  const cOut = m.cleanOutputTokens ?? m.totalOutputTokens;
+  const cCost = m.cleanCostUsd ?? m.totalCostUsd;
+  return {
+    n: getRunCleanAlertCount(run),
+    avgLatencyMs: m.avgLatencyMs,
+    avgLatencyExclMs: m.avgLatencyExcludingRetriesMs ?? m.avgLatencyMs,
+    inTokensPerAlert: m.cleanInputTokensPerAlert ?? Math.round(cIn / n),
+    outTokensPerAlert: m.cleanOutputTokensPerAlert ?? Math.round(cOut / n),
+    costPerAlertUsd: m.cleanCostPerAlertUsd ?? Number((cCost / n).toFixed(7)),
+  };
+}
+
 export function generateResearchNotesMarkdown(params: {
   evalRuns: EvalRunResult[];
   traces: ExecutionTrace[];
@@ -1273,6 +2045,8 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   const refRun = comparisonRuns[0];
   const refCfg = refRun.config;
   const fairness = auditComparisonFairness(comparisonRuns);
+  const matchedCohort =
+    comparisonRuns.length >= 2 ? computeMatchedCohortComparison(comparisonRuns) : null;
 
   const lines: string[] = [];
   lines.push('# SentinelAI — Evaluation & Ablation Research Notes');
@@ -1282,7 +2056,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
 
   if (!fairness.isFair) {
     lines.push(
-      `> **⚠️ UNFAIR COMPARISON WARNING:** Compared runs in Section 2 do NOT share identical conditions (${fairness.reasons.join('; ')}). Cross-architecture comparison deltas are withheld in Section 6; inspect each configuration independently.`,
+      `> **⚠️ UNFAIR COMPARISON WARNING:** Compared runs in Section 2 do NOT share identical conditions (${fairness.reasons.join('; ')}). Cross-architecture comparison deltas are withheld in Section 6 unless model, prompt version, temperature, and exact alert IDs all match.`,
     );
     lines.push('');
   }
@@ -1299,6 +2073,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       (s, r) => s + (r.cleanCount ?? r.alertCount),
       0,
     );
+    const leakedCount = refRun.metrics.leakedContextAlerts?.length ?? 0;
     lines.push(`- **Pinned Reasoning Model**: \`${refCfg.model}\``);
     const fallbackModels = Array.from(
       new Set(
@@ -1320,7 +2095,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     );
     lines.push(`- **Repeat Runs per Alert**: \`${refCfg.repeatCount}x\``);
     lines.push(
-      `- **Alerts per Configuration**: \`${refRun.totalAttemptedCount ?? refRun.alertCount}\` (Total across ${comparisonRuns.length} run(s): Clean=${totalClean}, Contaminated Alerts Excluded=${totalContaminated})`,
+      `- **Alerts per Configuration**: \`${refRun.totalAttemptedCount ?? refRun.alertCount}\` · **Alert IDs Match Across Configs**: \`${fairness.alertIdsMatch ? 'Yes' : 'No'}\` (Total across ${comparisonRuns.length} run(s): Clean=${totalClean}, Contaminated Alerts Excluded=${totalContaminated}${leakedCount > 0 ? `, Flagged Leaky Context Alerts Excluded=${leakedCount}/run` : ''})`,
     );
     lines.push(
       `- **LLM-as-Judge**: ${refCfg.enableJudge || refRun.metrics.judgeScores ? `Enabled (sample cap=${refCfg.judgeSampleSize ?? refRun.judgeSampleCount ?? 10} clean alerts/run, graded blindly)` : 'Disabled (opt-in OFF)'}`,
@@ -1341,7 +2116,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       if (comp.contextDependentSummary) {
         const cd = comp.contextDependentSummary;
         lines.push(
-          `- **Context-Dependent Tool-Use Set Sample (Separate Row Group)**: ${cd.total} alerts (${cd.truePositives} True Positive, ${cd.falsePositives} False Positive) · Deciding Evidence Sources: KB=${cd.knowledgeBase}, Threat Intel / Case History=${cd.threatIntelOrCaseHistory}, Allowlist Context=${cd.allowlistContext}`,
+          `- **Context-Dependent Tool-Use Set Sample (Separate Row Group)**: ${cd.total} raw alerts (${cd.truePositives} TP, ${cd.falsePositives} FP · KB=${cd.knowledgeBase}, TI/Hist=${cd.threatIntelOrCaseHistory}, Allow=${cd.allowlistContext}); \`CTX-2021\` (\`ctx_21\`) excluded from headline & per-source metrics because text leaks the answer (contains 'Simulation')`,
         );
       }
     }
@@ -1363,7 +2138,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       }
       const compStr = compParts.length > 0 ? ` · Composition: ${compParts.join(' + ')}` : '';
       lines.push(
-        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: model=\`${c.model}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, pricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok${compStr}`,
+        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: model=\`${c.model}\`, prompts=\`${c.promptsVersion ?? SENTINEL_PROMPTS_VERSION}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, pricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok${compStr}`,
       );
     }
   }
@@ -1372,11 +2147,15 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   const anyContextDependent = comparisonRuns.some(
     (r) =>
       (r.metrics.contextDependentMetrics?.count ?? 0) > 0 ||
+      (r.metrics.leakedContextAlerts?.length ?? 0) > 0 ||
       (r.sampleComposition?.contextDependent ?? 0) > 0,
+  );
+  const allLeakedRows = comparisonRuns.flatMap((run) =>
+    (run.metrics.leakedContextAlerts ?? []).map((item) => ({ run, item })),
   );
   if (anyContextDependent) {
     lines.push(
-      '> **Scope Disclaimer (Context-Dependent Set):** The 24-alert Context-Dependent Set (`ctx_01`–`ctx_24`) was designed to test tool use (Knowledge Base advisories, simulated threat-intel/case history, and allowlist context) and is **not a general detection benchmark**. Its metrics are reported in a separate row group and are never mixed into the 64-alert Standard Corpus totals.',
+      `> **Scope & Leakage Exclusion Disclaimer (Context-Dependent Set):** The 24-alert Context-Dependent Set (\`ctx_01\`–\`ctx_24\`) was designed to test tool use (Knowledge Base advisories, simulated threat-intel/case history, and allowlist context) and is **not a general detection benchmark**. Its metrics are reported in a separate row group and are never mixed into Standard Corpus totals. Furthermore, **\`CTX-2021\` (\`ctx_21\`) is flagged as \`"text leaks the answer (contains 'Simulation')"\` and is excluded from headline Context-Dependent metrics and per-evidence-source breakdowns** (shown in a separate flagged row below).`,
     );
     lines.push('');
   }
@@ -1384,22 +2163,35 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   lines.push('## 2. Baseline & Ablation Comparison (Standard Corpus — Clean Non-Contaminated Runs)');
   lines.push('');
   lines.push(
-    '| Configuration | Model | Std Clean / Att. | Contaminated Alerts | Acc | Prec | Rec | F1 (Susp+) | F1 (Susp-) | Suspicious Verdicts | Repeat | Avg ± SD Lat. | p50/p95 Incl. Retries | p50/p95 Excl. Retries | Retried Alerts | Clean Cost | Contam. Cost | Judge Avg |',
+    '| Configuration | Model | Std Clean / Att. | Contaminated | Acc (c/t) [Wilson 95% CI] | Prec (tp/pred+) | Rec (tp/actual+) | F1 (Susp+ / Susp-) | Consistency (c/t) | Avg ± SD Lat. (n) | Per-Alert Lat. Incl./Excl. (n) | Per-Alert In/Out Tok (n) | Per-Alert Clean Cost (n) | Batch Clean / Contam. Cost | Judge Avg |',
   );
   lines.push(
-    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   );
 
   for (const run of comparisonRuns) {
     const m = run.metrics;
     const stdM = m.standardCorpusMetrics;
     const isPureContextOnly =
-      stdM !== undefined && stdM.count === 0 && (m.contextDependentMetrics?.count ?? 0) > 0;
+      stdM !== undefined &&
+      stdM.count === 0 &&
+      ((m.contextDependentMetrics?.count ?? 0) > 0 || (m.leakedContextAlerts?.length ?? 0) > 0);
+    const stdCm = stdM && stdM.count > 0 ? stdM.confusionMatrix : m.confusionMatrix;
+    const stdCount = isPureContextOnly
+      ? 0
+      : stdM && stdM.count > 0
+        ? stdM.count
+        : stdCm.tp + stdCm.fp + stdCm.tn + stdCm.fn > 0
+          ? stdCm.tp + stdCm.fp + stdCm.tn + stdCm.fn
+          : (run.cleanCount ?? run.alertCount);
+    const stdCorrect = stdM?.correctCount ?? stdCm.tp + stdCm.tn;
     const stdAcc = isPureContextOnly ? null : (stdM && stdM.count > 0 ? stdM.accuracy : m.accuracy);
+    const stdAccCi = isPureContextOnly
+      ? undefined
+      : (stdM?.accuracyCi95 ?? computeWilsonCi95(stdCorrect, stdCount));
     const stdPrec = isPureContextOnly ? null : (stdM && stdM.count > 0 ? stdM.precision : m.precision);
     const stdRec = isPureContextOnly ? null : (stdM && stdM.count > 0 ? stdM.recall : m.recall);
     const stdF1 = isPureContextOnly ? null : (stdM && stdM.count > 0 ? stdM.f1 : m.f1);
-    const cleanCount = isPureContextOnly ? 0 : (stdM && stdM.count > 0 ? stdM.count : (run.cleanCount ?? run.alertCount));
     const totalAttempted =
       run.sampleComposition?.standardSummary?.total ??
       (isPureContextOnly ? 0 : (run.totalAttemptedCount ?? run.alertCount));
@@ -1414,67 +2206,248 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       : run.config.enableJudge
         ? 'Unavailable (n=0)'
         : 'Disabled (off)';
+    const perAlert = getRunPerAlertMetrics(run);
     const latText =
       typeof m.latencyStdDevMs === 'number'
-        ? `${m.avgLatencyMs} ± ${m.latencyStdDevMs}ms`
-        : `${m.avgLatencyMs}ms`;
+        ? `${m.avgLatencyMs} ± ${m.latencyStdDevMs}ms (n=${perAlert.n})`
+        : `${m.avgLatencyMs}ms (n=${perAlert.n})`;
     const suspNegF1 = isPureContextOnly ? null : (m.metricsSuspiciousAsNegative?.f1 ?? m.f1);
-    const suspCount = m.suspiciousCount ?? 0;
     const cleanCost = m.cleanCostUsd ?? m.totalCostUsd;
     const contamCost = m.contaminatedCostUsd ?? 0;
-    const p50Ex = m.p50LatencyExcludingRetriesMs ?? m.p50LatencyMs;
-    const p95Ex = m.p95LatencyExcludingRetriesMs ?? m.p95LatencyMs;
-    const retriedAlerts = m.retriedAlertsCount ?? 0;
+    const consTotal = Math.max(
+      0,
+      m.evaluatedCleanCount ?? getRunCleanAlertCount(run),
+    );
+    const consCorrect = Math.round(m.consistencyRate * consTotal);
+    const consStr =
+      consTotal > 0
+        ? formatPctWithCount(consCorrect, consTotal, m.consistencyRate)
+        : `${(m.consistencyRate * 100).toFixed(1)}%`;
+
+    const accStr =
+      stdAcc === null
+        ? '—'
+        : formatAccuracyWithCountAndCi(stdCorrect, stdCount, stdAccCi, stdAcc);
+    const precStr =
+      stdPrec === null ? '—' : formatPctWithCount(stdCm.tp, stdCm.tp + stdCm.fp, stdPrec);
+    const recStr =
+      stdRec === null ? '—' : formatPctWithCount(stdCm.tp, stdCm.tp + stdCm.fn, stdRec);
+    const f1Str =
+      stdF1 === null
+        ? '—'
+        : `${(stdF1 * 100).toFixed(1)}% (n=${stdCount})${
+            suspNegF1 !== null && !(stdM && stdM.count > 0 && (m.contextDependentMetrics?.count ?? 0) > 0)
+              ? ` / ${(suspNegF1 * 100).toFixed(1)}%`
+              : ''
+          }`;
 
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | ${cleanCount}/${totalAttempted} | ${contaminatedCount} | ${stdAcc === null ? '—' : `${(stdAcc * 100).toFixed(1)}%`} | ${stdPrec === null ? '—' : `${(stdPrec * 100).toFixed(1)}%`} | ${stdRec === null ? '—' : `${(stdRec * 100).toFixed(1)}%`} | ${stdF1 === null ? '—' : `${(stdF1 * 100).toFixed(1)}%`} | ${suspNegF1 === null ? '—' : `${(suspNegF1 * 100).toFixed(1)}%`} | ${suspCount} | ${(m.consistencyRate * 100).toFixed(1)}% | ${latText} | ${m.p50LatencyMs}/${m.p95LatencyMs}ms | ${p50Ex}/${p95Ex}ms | ${retriedAlerts} | $${cleanCost.toFixed(4)} | $${contamCost.toFixed(4)} | ${judgeAvgText} |`,
+      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | ${stdCount}/${totalAttempted} | ${contaminatedCount} | ${accStr} | ${precStr} | ${recStr} | ${f1Str} | ${consStr} | ${latText} | ${perAlert.avgLatencyMs} / ${perAlert.avgLatencyExclMs}ms (n=${perAlert.n}) | ${perAlert.inTokensPerAlert} / ${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${perAlert.costPerAlertUsd.toFixed(5)} (n=${perAlert.n}) | $${cleanCost.toFixed(4)} / $${contamCost.toFixed(4)} | ${judgeAvgText} |`,
     );
   }
   lines.push('');
+  lines.push(`_${SMALL_SUBSET_SIGNIFICANCE_NOTE}_`);
+  lines.push('');
+
+  if (matchedCohort) {
+    lines.push('### Matched Alert-ID Cross-Configuration Comparison (Shared Alert IDs Only)');
+    lines.push('');
+    if (!matchedCohort.hasOutcomesForAllRuns) {
+      lines.push(
+        '_Per-alert outcome records are missing for one or more runs, so an identical-alert-ID intersection cannot be computed._',
+      );
+      lines.push('');
+    } else if (matchedCohort.matchedAlertIds.length === 0) {
+      lines.push(
+        '_0 clean, non-leaked alert IDs overlap across all compared runs — cross-configuration deltas cannot be formed on shared alerts._',
+      );
+      lines.push('');
+    } else {
+      lines.push(
+        `Evaluated strictly over the **exact same n=${matchedCohort.matchedAlertIds.length} clean non-leaked alert IDs** present in every compared run (Standard n=${matchedCohort.matchedStandardIds.length}, Context-Dependent n=${matchedCohort.matchedContextIds.length}${matchedCohort.excludedLeakyIds.length > 0 ? `; excluded leaky IDs: ${matchedCohort.excludedLeakyIds.join(', ')}` : ''}).`,
+      );
+      lines.push('');
+      const hasMatchedStd = matchedCohort.matchedStandardIds.length > 0;
+      const hasMatchedCtx = matchedCohort.matchedContextIds.length > 0;
+      const headers = [
+        'Configuration',
+        'Model',
+        'Matched Alerts (n)',
+        'Overall Acc (c/t) [Wilson 95% CI]',
+        'Overall F1',
+        ...(hasMatchedStd ? ['Std Acc (c/t) [Wilson 95% CI]', 'Std F1'] : []),
+        ...(hasMatchedCtx ? ['Ctx Acc (c/t) [Wilson 95% CI]', 'Ctx F1'] : []),
+        'Per-Alert Lat. Incl./Excl. (n)',
+        'Per-Alert In/Out Tok (n)',
+        'Per-Alert Cost (n)',
+      ];
+      lines.push(`| ${headers.join(' | ')} |`);
+      lines.push(
+        `| --- | --- | ${headers.slice(2).map(() => '---:').join(' | ')} |`,
+      );
+      for (const row of matchedCohort.rows) {
+        const cells = [
+          ARCHITECTURE_LABELS[row.architecture],
+          `\`${row.model}\``,
+          String(row.matchedTotalCount),
+          formatAccuracyWithCountAndCi(
+            row.correctCount,
+            row.matchedTotalCount,
+            row.accuracyCi95,
+            row.accuracy,
+          ),
+          `${(row.f1 * 100).toFixed(1)}% (n=${row.matchedTotalCount})`,
+          ...(hasMatchedStd
+            ? [
+                formatAccuracyWithCountAndCi(
+                  row.standardCorrectCount,
+                  row.matchedStandardCount,
+                  row.standardAccuracyCi95,
+                  row.standardAccuracy,
+                ),
+                `${(row.standardF1 * 100).toFixed(1)}% (n=${row.matchedStandardCount})`,
+              ]
+            : []),
+          ...(hasMatchedCtx
+            ? [
+                formatAccuracyWithCountAndCi(
+                  row.contextCorrectCount,
+                  row.matchedContextCount,
+                  row.contextAccuracyCi95,
+                  row.contextAccuracy,
+                ),
+                `${(row.contextF1 * 100).toFixed(1)}% (n=${row.matchedContextCount})`,
+              ]
+            : []),
+          `${row.avgLatencyMs} / ${row.avgLatencyExcludingRetriesMs}ms (n=${row.matchedTotalCount})`,
+          `${row.cleanInputTokensPerAlert} / ${row.cleanOutputTokensPerAlert} (n=${row.matchedTotalCount})`,
+          `$${row.cleanCostPerAlertUsd.toFixed(5)} (n=${row.matchedTotalCount})`,
+        ];
+        lines.push(`| ${cells.join(' | ')} |`);
+      }
+      lines.push('');
+      lines.push(`_${SMALL_SUBSET_SIGNIFICANCE_NOTE}_`);
+      lines.push('');
+    }
+  }
 
   if (anyContextDependent) {
-    lines.push('### Context-Dependent Tool-Use Set (Separate Row Group · Not a General Detection Benchmark)');
+    lines.push('### Context-Dependent Tool-Use Set (Separate Row Group · CTX-2021 Excluded)');
     lines.push('');
     lines.push(
-      '> Designed to test tool use (Knowledge Base, threat intel/case history, allowlist context) — **not a general detection benchmark**. Reported separately from Standard 64-alert corpus totals.',
+      `> Designed to test tool use (Knowledge Base, threat intel/case history, allowlist context) — **not a general detection benchmark**. Reported separately from Standard 64-alert corpus totals. \`CTX-2021\` (\`ctx_21\`) is excluded because text leaks the answer (contains 'Simulation').`,
     );
     lines.push('');
     lines.push(
-      '| Configuration | Model | Clean Count | TP | FP | TN | FN | Accuracy | Precision | Recall | F1 |',
+      '| Configuration | Model | Clean Non-Leaked (n) | TP/FP/TN/FN | Acc (c/t) [Wilson 95% CI] | Prec (tp/pred+) | Rec (tp/actual+) | F1 | Tool Compliance (called/total) | Per-Alert Avg Lat. (n) | Per-Alert Cost (n) |',
     );
     lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     for (const run of comparisonRuns) {
       const cd = run.metrics.contextDependentMetrics ?? run.metrics.byDifficulty?.['context-dependent'];
       if (!cd || cd.count === 0) continue;
+      const cm = cd.confusionMatrix;
+      const correctCount = cd.correctCount ?? cm.tp + cm.tn;
+      const tc = run.metrics.toolComplianceSummary;
+      const tcStr = tc
+        ? `${formatPctWithCount(tc.called, tc.evaluatedCount, tc.complianceRate)} · Poor=${tc.calledPoorQuery}, Skip=${tc.skipped}`
+        : '—';
+      const perAlert = getRunPerAlertMetrics(run);
       lines.push(
-        `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | ${cd.count} | ${cd.confusionMatrix.tp} | ${cd.confusionMatrix.fp} | ${cd.confusionMatrix.tn} | ${cd.confusionMatrix.fn} | ${(cd.accuracy * 100).toFixed(1)}% | ${(cd.precision * 100).toFixed(1)}% | ${(cd.recall * 100).toFixed(1)}% | ${(cd.f1 * 100).toFixed(1)}% |`,
+        `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | ${cd.count} | ${cm.tp}/${cm.fp}/${cm.tn}/${cm.fn} | ${formatAccuracyWithCountAndCi(correctCount, cd.count, cd.accuracyCi95, cd.accuracy)} | ${formatPctWithCount(cm.tp, cm.tp + cm.fp, cd.precision)} | ${formatPctWithCount(cm.tp, cm.tp + cm.fn, cd.recall)} | ${(cd.f1 * 100).toFixed(1)}% (n=${cd.count}) | ${tcStr} | ${perAlert.avgLatencyMs}ms (n=${perAlert.n}) | $${perAlert.costPerAlertUsd.toFixed(5)} (n=${perAlert.n}) |`,
       );
     }
     lines.push('');
+    lines.push(`_${SMALL_SUBSET_SIGNIFICANCE_NOTE}_`);
+    lines.push('');
+
+    if (allLeakedRows.length > 0) {
+      lines.push('#### Flagged Context-Dependent Alerts Excluded from Headline & Per-Source Metrics (Separate Row)');
+      lines.push('');
+      lines.push(
+        '| Configuration | Alert ID | Flag Reason | Evidence Source | Ground Truth | Verdict | Correct | Tool Compliance |',
+      );
+      lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
+      for (const { run, item } of allLeakedRows) {
+        const expectedStr = item.expectedTools?.length ? item.expectedTools.join(' / ') : '—';
+        const statusStr = item.toolComplianceStatus
+          ? `${item.toolComplianceStatus} (expected: ${expectedStr})`
+          : '—';
+        lines.push(
+          `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${item.alertId}\`${item.templateId ? ` (\`${item.templateId}\`)` : ''} | ${item.reason} | ${item.decidingEvidenceSource ? EVIDENCE_SOURCE_LABELS[item.decidingEvidenceSource] : '—'} | ${item.groundTruth} | ${item.predictedVerdict} | ${item.correct ? 'Yes (1/1)' : 'No (0/1)'} | ${statusStr} |`,
+        );
+      }
+      lines.push('');
+    }
+
+    const runsWithSourceMetrics = comparisonRuns.filter(
+      (r) => r.metrics.contextByEvidenceSource && Object.keys(r.metrics.contextByEvidenceSource).length > 0,
+    );
+    if (runsWithSourceMetrics.length > 0) {
+      lines.push('### Context-Dependent Breakdown by Evidence Source & Tool-Use Compliance (CTX-2021 Excluded)');
+      lines.push('');
+      lines.push(
+        '| Configuration | Evidence Source | Clean (n) | Acc (c/t) [Wilson 95% CI] | Prec (c/t) | Rec (c/t) | F1 | Expected Tool(s) | Called (c/t) | Poor Query (c/t) | Skipped (c/t) | Compliance Rate |',
+      );
+      lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |');
+      const orderedSources: DecidingEvidenceSource[] = [
+        'knowledge_base',
+        'threat_intel_or_case_history',
+        'allowlist_context',
+      ];
+      for (const run of runsWithSourceMetrics) {
+        const bySource = run.metrics.contextByEvidenceSource!;
+        for (const source of orderedSources) {
+          const sm = bySource[source];
+          if (!sm || sm.count === 0) continue;
+          const cm = sm.confusionMatrix;
+          const correctCount = sm.correctCount ?? cm.tp + cm.tn;
+          const expectedTools = getExpectedToolsForEvidenceSource(source).join(' / ');
+          const tc = sm.toolCompliance;
+          lines.push(
+            `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${EVIDENCE_SOURCE_LABELS[source]} | ${sm.count} | ${formatAccuracyWithCountAndCi(correctCount, sm.count, sm.accuracyCi95, sm.accuracy)} | ${formatPctWithCount(cm.tp, cm.tp + cm.fp, sm.precision)} | ${formatPctWithCount(cm.tp, cm.tp + cm.fn, sm.recall)} | ${(sm.f1 * 100).toFixed(1)}% (n=${sm.count}) | \`${expectedTools}\` | ${tc ? `${tc.called}/${tc.evaluatedCount}` : '—'} | ${tc ? `${tc.calledPoorQuery}/${tc.evaluatedCount}` : '—'} | ${tc ? `${tc.skipped}/${tc.evaluatedCount}` : '—'} | ${tc ? formatPctWithCount(tc.called, tc.evaluatedCount, tc.complianceRate) : '—'} |`,
+          );
+        }
+      }
+      lines.push('');
+      lines.push(`_${SMALL_SUBSET_SIGNIFICANCE_NOTE}_`);
+      lines.push('');
+    }
   }
 
   // Token, Cost & Suspicious Sensitivity Details
   lines.push('### Cost, Token & Suspicious Verdict Breakdown');
   lines.push('');
   lines.push(
-    '| Configuration | Clean Tokens (In/Out) | Clean Cost | Contaminated Tokens (In/Out) | Contaminated Cost | Judge Tokens (In/Out) | Judge Cost | Acc (Susp+) | Acc (Susp-) | Suspicious Verdicts |',
+    '| Configuration | Clean Tokens Total (In/Out) | Per-Alert In/Out (n) | Clean Cost Total / Per-Alert (n) | Contaminated Tokens (In/Out) | Contaminated Cost | Judge Tokens (In/Out) | Judge Cost | Acc (Susp+) (c/t) [Wilson 95% CI] | Acc (Susp-) (c/t) [Wilson 95% CI] | Suspicious Verdicts |',
   );
-  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const run of comparisonRuns) {
     const m = run.metrics;
     const cIn = m.cleanInputTokens ?? m.totalInputTokens;
     const cOut = m.cleanOutputTokens ?? m.totalOutputTokens;
     const cCost = m.cleanCostUsd ?? m.totalCostUsd;
+    const perAlert = getRunPerAlertMetrics(run);
     const xIn = m.contaminatedInputTokens ?? 0;
     const xOut = m.contaminatedOutputTokens ?? 0;
     const xCost = m.contaminatedCostUsd ?? 0;
     const jIn = run.judgeInputTokens ?? m.costAssumptions?.judgeInputTokens ?? 0;
     const jOut = run.judgeOutputTokens ?? m.costAssumptions?.judgeOutputTokens ?? 0;
     const jCost = run.judgeCostUsd ?? m.costAssumptions?.judgeCostUsd ?? 0;
-    const accPos = m.metricsSuspiciousAsPositive?.accuracy ?? m.accuracy;
-    const accNeg = m.metricsSuspiciousAsNegative?.accuracy ?? m.accuracy;
+
+    const posSum = m.metricsSuspiciousAsPositive;
+    const posCm = posSum?.confusionMatrix ?? m.confusionMatrix;
+    const posTotal = posSum?.count ?? posCm.tp + posCm.fp + posCm.tn + posCm.fn;
+    const posCorrect = posSum?.correctCount ?? posCm.tp + posCm.tn;
+    const accPos = posSum?.accuracy ?? m.accuracy;
+
+    const negSum = m.metricsSuspiciousAsNegative;
+    const negCm = negSum?.confusionMatrix ?? m.confusionMatrix;
+    const negTotal = negSum?.count ?? negCm.tp + negCm.fp + negCm.tn + negCm.fn;
+    const negCorrect = negSum?.correctCount ?? negCm.tp + negCm.tn;
+    const accNeg = negSum?.accuracy ?? m.accuracy;
+
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${cIn}/${cOut} | $${cCost.toFixed(5)} | ${xIn}/${xOut} | $${xCost.toFixed(5)} | ${jIn}/${jOut} | $${jCost.toFixed(5)} | ${(accPos * 100).toFixed(1)}% | ${(accNeg * 100).toFixed(1)}% | ${m.suspiciousCount ?? 0} |`,
+      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${cIn}/${cOut} | ${perAlert.inTokensPerAlert}/${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${cCost.toFixed(5)} / $${perAlert.costPerAlertUsd.toFixed(5)} (n=${perAlert.n}) | ${xIn}/${xOut} | $${xCost.toFixed(5)} | ${jIn}/${jOut} | $${jCost.toFixed(5)} | ${formatAccuracyWithCountAndCi(posCorrect, posTotal, posSum?.accuracyCi95, accPos)} | ${formatAccuracyWithCountAndCi(negCorrect, negTotal, negSum?.accuracyCi95, accNeg)} | ${m.suspiciousCount ?? 0} |`,
     );
   }
   lines.push('');
@@ -1493,18 +2466,24 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     if (hasStdTiers) {
       lines.push('## 3. Performance Breakdown by Difficulty — Standard Corpus (Clean Runs)');
       lines.push('');
-      lines.push('| Configuration | Difficulty | Count | Accuracy | Precision | Recall | F1 |');
+      lines.push(
+        '| Configuration | Difficulty | Clean (n) | Acc (c/t) [Wilson 95% CI] | Prec (tp/pred+) | Rec (tp/actual+) | F1 |',
+      );
       lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: |');
       for (const run of runsWithDifficulty) {
         const byDiff = run.metrics.byDifficulty!;
         for (const tier of ['easy', 'medium', 'hard'] as const) {
           const d = byDiff[tier];
           if (!d) continue;
+          const cm = d.confusionMatrix;
+          const correctCount = d.correctCount ?? cm.tp + cm.tn;
           lines.push(
-            `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${tier.toUpperCase()} | ${d.count} | ${(d.accuracy * 100).toFixed(1)}% | ${(d.precision * 100).toFixed(1)}% | ${(d.recall * 100).toFixed(1)}% | ${(d.f1 * 100).toFixed(1)}% |`,
+            `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${tier.toUpperCase()} | ${d.count} | ${d.count > 0 ? formatAccuracyWithCountAndCi(correctCount, d.count, d.accuracyCi95, d.accuracy) : '— (0/0)'} | ${d.count > 0 ? formatPctWithCount(cm.tp, cm.tp + cm.fp, d.precision) : '— (0/0)'} | ${d.count > 0 ? formatPctWithCount(cm.tp, cm.tp + cm.fn, d.recall) : '— (0/0)'} | ${d.count > 0 ? `${(d.f1 * 100).toFixed(1)}% (n=${d.count})` : '—'} |`,
           );
         }
       }
+      lines.push('');
+      lines.push(`_${SMALL_SUBSET_SIGNIFICANCE_NOTE}_`);
       lines.push('');
     }
 
@@ -1513,18 +2492,24 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     );
     if (runsWithContextTier.length > 0) {
       lines.push(
-        '### Context-Dependent Set Row Group (Designed to Test Tool Use — Not a General Detection Benchmark)',
+        '### Context-Dependent Set Row Group (Designed to Test Tool Use — Not a General Detection Benchmark · CTX-2021 Excluded)',
       );
       lines.push('');
-      lines.push('| Configuration | Difficulty | Count | Accuracy | Precision | Recall | F1 |');
+      lines.push(
+        '| Configuration | Difficulty | Clean Non-Leaked (n) | Acc (c/t) [Wilson 95% CI] | Prec (tp/pred+) | Rec (tp/actual+) | F1 |',
+      );
       lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: |');
       for (const run of runsWithContextTier) {
         const d = run.metrics.byDifficulty!['context-dependent'];
         if (!d) continue;
+        const cm = d.confusionMatrix;
+        const correctCount = d.correctCount ?? cm.tp + cm.tn;
         lines.push(
-          `| ${ARCHITECTURE_LABELS[run.config.architecture]} | CONTEXT-DEPENDENT | ${d.count} | ${(d.accuracy * 100).toFixed(1)}% | ${(d.precision * 100).toFixed(1)}% | ${(d.recall * 100).toFixed(1)}% | ${(d.f1 * 100).toFixed(1)}% |`,
+          `| ${ARCHITECTURE_LABELS[run.config.architecture]} | CONTEXT-DEPENDENT | ${d.count} | ${formatAccuracyWithCountAndCi(correctCount, d.count, d.accuracyCi95, d.accuracy)} | ${formatPctWithCount(cm.tp, cm.tp + cm.fp, d.precision)} | ${formatPctWithCount(cm.tp, cm.tp + cm.fn, d.recall)} | ${(d.f1 * 100).toFixed(1)}% (n=${d.count}) |`,
         );
       }
+      lines.push('');
+      lines.push(`_${SMALL_SUBSET_SIGNIFICANCE_NOTE}_`);
       lines.push('');
     }
   }
@@ -1537,22 +2522,36 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     const contaminatedCount = run.contaminatedCount ?? run.excludedAlertIds?.length ?? 0;
     const p50Ex = m.p50LatencyExcludingRetriesMs ?? m.p50LatencyMs;
     const p95Ex = m.p95LatencyExcludingRetriesMs ?? m.p95LatencyMs;
+    const perAlert = getRunPerAlertMetrics(run);
+    const leakedRun = m.leakedContextAlerts ?? [];
     lines.push(`### ${ARCHITECTURE_LABELS[run.config.architecture]}`);
     lines.push(
-      `- **Clean Matrix (Suspicious = Positive)**: TP=${cm.tp}, FP=${cm.fp}, TN=${cm.tn}, FN=${cm.fn} (Clean=${run.cleanCount ?? run.alertCount}, Contaminated Excluded=${contaminatedCount}, Suspicious=${m.suspiciousCount ?? 0})`,
+      `- **Clean Non-Leaked Matrix (Suspicious = Positive)**: TP=${cm.tp}, FP=${cm.fp}, TN=${cm.tn}, FN=${cm.fn} (Clean=${run.cleanCount ?? run.alertCount}, Contaminated Excluded=${contaminatedCount}, Flagged Leaky Excluded=${leakedRun.length}, Suspicious=${m.suspiciousCount ?? 0})`,
     );
     if (m.metricsSuspiciousAsNegative) {
       const negCm = m.metricsSuspiciousAsNegative.confusionMatrix;
+      const negTotal = negCm.tp + negCm.fp + negCm.tn + negCm.fn;
       lines.push(
-        `- **Clean Matrix (Suspicious = Negative)**: TP=${negCm.tp}, FP=${negCm.fp}, TN=${negCm.tn}, FN=${negCm.fn} (Acc=${(m.metricsSuspiciousAsNegative.accuracy * 100).toFixed(1)}%, F1=${(m.metricsSuspiciousAsNegative.f1 * 100).toFixed(1)}%)`,
+        `- **Clean Non-Leaked Matrix (Suspicious = Negative)**: TP=${negCm.tp}, FP=${negCm.fp}, TN=${negCm.tn}, FN=${negCm.fn} (Acc=${formatAccuracyWithCountAndCi(negCm.tp + negCm.tn, negTotal, m.metricsSuspiciousAsNegative.accuracyCi95, m.metricsSuspiciousAsNegative.accuracy)}, F1=${(m.metricsSuspiciousAsNegative.f1 * 100).toFixed(1)}%)`,
       );
     }
     lines.push(
-      `- **Reliability & Latency**: Repeat Consistency=${(m.consistencyRate * 100).toFixed(1)}% (${run.config.repeatCount}x) · Total Avg=${m.avgLatencyMs}ms (StdDev=${m.latencyStdDevMs ?? 0}ms, p50=${m.p50LatencyMs}ms, p95=${m.p95LatencyMs}ms) · Excl. Retries p50=${p50Ex}ms, p95=${p95Ex}ms · Alerts needing retries=${m.retriedAlertsCount ?? 0} (${m.totalRetryCount ?? 0} retries, ${m.totalRetryWaitMs ?? 0}ms wait)`,
+      `- **Reliability & Latency (n=${perAlert.n} clean alerts)**: Repeat Consistency=${(m.consistencyRate * 100).toFixed(1)}% (${run.config.repeatCount}x) · Total Avg=${m.avgLatencyMs}ms (StdDev=${m.latencyStdDevMs ?? 0}ms, p50=${m.p50LatencyMs}ms, p95=${m.p95LatencyMs}ms) · Excl. Retries Avg=${perAlert.avgLatencyExclMs}ms, p50=${p50Ex}ms, p95=${p95Ex}ms · Alerts needing retries=${m.retriedAlertsCount ?? 0} (${m.totalRetryCount ?? 0} retries, ${m.totalRetryWaitMs ?? 0}ms wait)`,
     );
     lines.push(
-      `- **Cost Split**: Clean=$${(m.cleanCostUsd ?? m.totalCostUsd).toFixed(5)} (${m.cleanInputTokens ?? m.totalInputTokens} in / ${m.cleanOutputTokens ?? m.totalOutputTokens} out) · Contaminated=$${(m.contaminatedCostUsd ?? 0).toFixed(5)} (${m.contaminatedInputTokens ?? 0} in / ${m.contaminatedOutputTokens ?? 0} out) · StdDev=$${(m.costStdDevUsd ?? 0).toFixed(6)}`,
+      `- **Cost Split (n=${perAlert.n} clean alerts)**: Clean=$${(m.cleanCostUsd ?? m.totalCostUsd).toFixed(5)} ($${perAlert.costPerAlertUsd.toFixed(5)}/alert · ${perAlert.inTokensPerAlert} in / ${perAlert.outTokensPerAlert} out per alert) · Contaminated=$${(m.contaminatedCostUsd ?? 0).toFixed(5)} (${m.contaminatedInputTokens ?? 0} in / ${m.contaminatedOutputTokens ?? 0} out) · StdDev=$${(m.costStdDevUsd ?? 0).toFixed(6)}`,
     );
+    if (m.toolComplianceSummary) {
+      const tc = m.toolComplianceSummary;
+      lines.push(
+        `- **Context-Dependent Tool Compliance (CTX-2021 excluded, n=${tc.evaluatedCount})**: Called=${formatPctWithCount(tc.called, tc.evaluatedCount, tc.complianceRate)} · Poor Query=${formatPctWithCount(tc.calledPoorQuery, tc.evaluatedCount)} · Skipped=${formatPctWithCount(tc.skipped, tc.evaluatedCount)}`,
+      );
+    }
+    if (leakedRun.length > 0) {
+      lines.push(
+        `- **Flagged Excluded Alerts (Separate Row)**: ${leakedRun.map((l) => `${l.alertId} (${l.reason})`).join('; ')}`,
+      );
+    }
     if ((run.excludedAlertIds?.length ?? 0) > 0) {
       lines.push(
         `- **Excluded Contaminated Alerts (${run.excludedAlertIds!.length})**: ${run.excludedAlertIds!.join(', ')}`,
@@ -1588,7 +2587,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
 
   if (!fairness.isFair) {
     lines.push(
-      `- **Cross-Architecture Comparison Withheld (Unmatched Runs)**: Compared runs differ in ${fairness.reasons.join('; ')}. Re-run all architectures with matching pinned model, sample size/corpus, and temperature before drawing comparative deltas.`,
+      `- **Cross-Architecture Comparison Withheld (Unmatched Runs)**: Cross-configuration conclusions are blocked because compared runs differ in ${fairness.reasons.join('; ')}. Re-run all configurations with matching pinned model, prompt version, temperature, and exact alert IDs before drawing comparative deltas.`,
     );
   } else {
     const plain = comparisonRuns.find((r) => r.config.architecture === 'plain_llm');
@@ -1609,8 +2608,10 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
           ? (multi.metrics.avgLatencyMs / plain.metrics.avgLatencyMs).toFixed(1)
           : '1.0';
       if (!(plain.metrics.standardCorpusMetrics && plainStdCount === 0 && (plain.metrics.contextDependentMetrics?.count ?? 0) > 0)) {
+        const plainPer = getRunPerAlertMetrics(plain);
+        const multiPer = getRunPerAlertMetrics(multi);
         lines.push(
-          `- **Standard Corpus Detection Quality vs. Plain LLM**: The 5-agent architecture achieved **${(multiF1Val * 100).toFixed(1)}% F1** (${f1Sign}${f1Delta} pp vs. Plain LLM at ${(plainF1Val * 100).toFixed(1)}% F1) over clean runs.`,
+          `- **Standard Corpus Detection Quality vs. Plain LLM (n=${multiStdCount || multiPer.n} matched alerts)**: The 5-agent architecture achieved **${(multiF1Val * 100).toFixed(1)}% F1** (${f1Sign}${f1Delta} pp vs. Plain LLM at ${(plainF1Val * 100).toFixed(1)}% F1) over clean runs.`,
         );
       }
       const plainCd = plain.metrics.contextDependentMetrics;
@@ -1618,7 +2619,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       if (plainCd && multiCd && plainCd.count > 0 && multiCd.count > 0) {
         const cdDelta = ((multiCd.f1 - plainCd.f1) * 100).toFixed(1);
         lines.push(
-          `- **Context-Dependent Tool-Use Set (Not a General Detection Benchmark)**: 5-agent scored **${(multiCd.f1 * 100).toFixed(1)}% F1** vs. Plain LLM **${(plainCd.f1 * 100).toFixed(1)}% F1** (${Number(cdDelta) >= 0 ? '+' : ''}${cdDelta} pp) across ${multiCd.count} tool-dependent alerts.`,
+          `- **Context-Dependent Tool-Use Set (Not a General Detection Benchmark · n=${multiCd.count} clean non-leaked alerts, CTX-2021 excluded)**: 5-agent scored **${(multiCd.f1 * 100).toFixed(1)}% F1** vs. Plain LLM **${(plainCd.f1 * 100).toFixed(1)}% F1** (${Number(cdDelta) >= 0 ? '+' : ''}${cdDelta} pp).`,
         );
       }
       const plainHard = plain.metrics.byDifficulty?.hard;
@@ -1626,11 +2627,13 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       if (plainHard && multiHard && plainHard.count > 0 && multiHard.count > 0) {
         const hardDelta = ((multiHard.f1 - plainHard.f1) * 100).toFixed(1);
         lines.push(
-          `- **Hard-Tier Performance**: On Hard adversarial cases (no-link BEC, legit-domain harvesting, urgent FP traps, compromised internal accounts, multilingual/MIME), 5-agent scored **${(multiHard.f1 * 100).toFixed(1)}% F1** vs. Plain LLM **${(plainHard.f1 * 100).toFixed(1)}% F1** (${Number(hardDelta) >= 0 ? '+' : ''}${hardDelta} pp).`,
+          `- **Hard-Tier Performance (n=${multiHard.count})**: On Hard adversarial cases (no-link BEC, legit-domain harvesting, urgent FP traps, compromised internal accounts, multilingual/MIME), 5-agent scored **${(multiHard.f1 * 100).toFixed(1)}% F1** vs. Plain LLM **${(plainHard.f1 * 100).toFixed(1)}% F1** (${Number(hardDelta) >= 0 ? '+' : ''}${hardDelta} pp).`,
         );
       }
+      const plainPer = getRunPerAlertMetrics(plain);
+      const multiPer = getRunPerAlertMetrics(multi);
       lines.push(
-        `- **Latency & Cost Trade-off**: Multi-agent orchestration ran at **${latencyRatio}x** Plain LLM average latency (${multi.metrics.avgLatencyMs}ms vs. ${plain.metrics.avgLatencyMs}ms) and **$${(multi.metrics.cleanCostUsd ?? multi.metrics.totalCostUsd).toFixed(4)}** clean execution cost vs. **$${(plain.metrics.cleanCostUsd ?? plain.metrics.totalCostUsd).toFixed(4)}**.`,
+        `- **Latency & Cost Trade-off (n=${multiPer.n})**: Multi-agent orchestration ran at **${latencyRatio}x** Plain LLM average latency (${multi.metrics.avgLatencyMs}ms vs. ${plain.metrics.avgLatencyMs}ms) and **$${multiPer.costPerAlertUsd.toFixed(5)}/alert** clean cost ($${(multi.metrics.cleanCostUsd ?? multi.metrics.totalCostUsd).toFixed(4)} total) vs. **$${plainPer.costPerAlertUsd.toFixed(5)}/alert** ($${(plain.metrics.cleanCostUsd ?? plain.metrics.totalCostUsd).toFixed(4)} total).`,
       );
     }
 
@@ -1685,7 +2688,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       : 'LLM-as-judge disabled by default';
 
   lines.push(
-    `- **Methodological Limitations**: (1) Standard synthetic SOC corpus has ${ALERT_TEMPLATE_COUNT} unique alert templates (34 true_positive / 30 false_positive; Easy=16, Medium=20, Hard=28); the separate Context-Dependent Set has ${CONTEXT_DEPENDENT_TEMPLATE_COUNT} unique templates (12 true_positive / 12 false_positive; Knowledge Base=8, Threat Intel/Case History=8, Allowlist Context=8) designed to test tool use (not a general detection benchmark) and reported separately; (2) Threat-intel and URL reputation tools use simulated local feeds (while Knowledge Base RAG & deterministic header/URL parsers are real); (3) ${judgeNote}; (4) ${totalExcluded} unique contaminated alert(s) across the latest runs triggered model or deterministic fallbacks and were strictly excluded from primary quality metrics.`,
+    `- **Methodological Limitations**: (1) Standard synthetic SOC corpus has ${ALERT_TEMPLATE_COUNT} unique alert templates (34 true_positive / 30 false_positive; Easy=16, Medium=20, Hard=28); the separate Context-Dependent Set has ${CONTEXT_DEPENDENT_TEMPLATE_COUNT} unique templates (12 true_positive / 12 false_positive; Knowledge Base=8, Threat Intel/Case History=8, Allowlist Context=8) designed to test tool use (not a general detection benchmark) and reported separately, with \`CTX-2021\` (\`ctx_21\`) flagged as "text leaks the answer (contains 'Simulation')" and excluded from headline & per-source metrics; (2) Threat-intel and URL reputation tools use simulated local feeds (while Knowledge Base RAG & deterministic header/URL parsers are real); (3) ${judgeNote}; (4) ${totalExcluded} unique contaminated alert(s) across the latest runs triggered model or deterministic fallbacks and were strictly excluded from primary quality metrics; (5) ${SMALL_SUBSET_SIGNIFICANCE_NOTE}`,
   );
 
   return lines.join('\n');
