@@ -212,6 +212,21 @@ function renderMarkdownLines(lines: string[]) {
           {line.slice(4)}
         </h5>,
       );
+    } else if (line.startsWith('> ')) {
+      const content = line.slice(2).replace(/\*\*/g, '').replace(/`/g, '');
+      const isWarn = content.toLowerCase().includes('warning') || content.toLowerCase().includes('unfair');
+      nodes.push(
+        <blockquote
+          key={`bq_${i}`}
+          className={`px-3 py-2 rounded-lg border text-xs ${
+            isWarn
+              ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+              : 'bg-slate-900/70 border-slate-700 text-slate-300'
+          }`}
+        >
+          {content}
+        </blockquote>,
+      );
     } else if (line.startsWith('- ')) {
       const content = line.slice(2).replace(/\*\*/g, '').replace(/`/g, '');
       nodes.push(

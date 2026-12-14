@@ -7,6 +7,7 @@ import {
   generateFunctionCallingTurn,
   generateStructuredJson,
   isInvalidKeyOrMissingKeyError,
+  type RetryTelemetryRef,
   sleep,
   ThinkingLevel,
   Type,
@@ -17,6 +18,7 @@ import {
   resolveApiModelId,
 } from '../src/config/geminiModels.ts';
 import {
+  calculateEstimatedCost,
   DEFAULT_GEMINI_FLASH_PRICING,
   TraceRecorder,
 } from '../src/core/tracing.ts';
@@ -29,16 +31,20 @@ import { searchKnowledgeBaseWithRag } from './knowledgeService.ts';
 import { runMultiAgentInvestigation } from './investigatorService.ts';
 import {
   ARCHITECTURE_LABELS,
+  classifyApiFailureMode,
   detectHallucinatedIndicators,
   type EvalAttemptRecord,
   finalizeEvalRunFromAttempts,
   SENTINEL_PROMPTS_VERSION,
   verdictToPositivePrediction,
 } from '../src/modules/evaluation/evalMetrics.ts';
+import { buildLocalKnowledgeChunks } from '../src/modules/knowledge/ragEngine.ts';
+import { SEED_KNOWLEDGE_DOCUMENTS } from '../src/modules/knowledge/seedKnowledge.ts';
 import type {
   EvalArchitecture,
   EvalConfig,
   EvalRunResult,
+  EvalSamplePreset,
   ExecutionTrace,
   FailureEvent,
   FailureMode,
@@ -51,6 +57,7 @@ import type {
 export interface EvaluationRunRequest {
   alerts: SecurityAlert[];
   architectures: EvalArchitecture[];
+  samplePreset?: EvalSamplePreset;
   model?: string;
   promptsVersion?: string;
   chunkSize?: number;
@@ -59,6 +66,8 @@ export interface EvaluationRunRequest {
   callDelayMs?: number;
   freeTierMode?: boolean;
   repeatCount?: number;
+  enableJudge?: boolean;
+  judgeSampleSize?: number;
   skipJudge?: boolean;
   caseDatabase?: SecurityCase[];
   knowledgeDocs?: KnowledgeDocument[];
@@ -171,19 +180,8 @@ function isFatalConfigOrAuthError(err: unknown): boolean {
   return msg.includes('PERMISSION_DENIED') || msg.includes('NOT_FOUND');
 }
 
-function classifyEvalFailureMode(err: unknown): 'timeout' | 'malformed_output' {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  if (
-    (err instanceof GeminiClientError && err.statusCode === 504) ||
-    msg.includes('timed out') ||
-    msg.includes('429') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('503') ||
-    msg.includes('unavailable')
-  ) {
-    return 'timeout';
-  }
-  return 'malformed_output';
+function classifyEvalFailureMode(err: unknown): FailureMode {
+  return classifyApiFailureMode(err);
 }
 
 function toGeminiType(t: string): Type {
@@ -334,6 +332,9 @@ async function runPlainLlmAlertEval(params: {
   verdict: Verdict;
   explanation: string;
   latencyMs: number;
+  finalAttemptLatencyMs: number;
+  retryCount: number;
+  retryWaitMs: number;
   inputTokens: number;
   outputTokens: number;
   trace: ExecutionTrace;
@@ -370,6 +371,13 @@ async function runPlainLlmAlertEval(params: {
   let usedFallbackModel = false;
   let deterministicFallbackUsed = false;
   let fallbackError: string | undefined;
+  const telemetry: RetryTelemetryRef = {
+    retryCount: 0,
+    retryWaitMs: 0,
+    failedAttemptDurationMs: 0,
+    lastAttemptDurationMs: 0,
+  };
+  let finalAttemptLatencyMs = 0;
 
   try {
     const schema = {
@@ -416,13 +424,17 @@ async function runPlainLlmAlertEval(params: {
       maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
       responseSchema: schema,
       validate: validateFn,
+      telemetryRef: telemetry,
     });
 
     modelUsed = res.model;
     usedFallbackModel = res.usedFallbackModel;
     fallbackError = res.fallbackError;
+    finalAttemptLatencyMs = res.finalAttemptLatencyMs;
     if (res.usedFallbackModel && res.fallbackError) {
-      failureEvents.push(makeFailureEvent('timeout', res.fallbackError, true));
+      failureEvents.push(
+        makeFailureEvent(classifyEvalFailureMode(res.fallbackError), res.fallbackError, true),
+      );
     }
 
     verdict = res.data.verdict;
@@ -465,10 +477,19 @@ async function runPlainLlmAlertEval(params: {
   const finishedTrace = recorder.finishTrace(trace.id);
   finishedTrace.failureEvents = failureEvents;
 
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+  const resolvedFinalAttemptMs =
+    finalAttemptLatencyMs > 0
+      ? finalAttemptLatencyMs
+      : Math.max(1, latencyMs - telemetry.retryWaitMs - telemetry.failedAttemptDurationMs);
+
   return {
     verdict,
     explanation,
-    latencyMs: Math.max(1, Date.now() - startedAt),
+    latencyMs,
+    finalAttemptLatencyMs: resolvedFinalAttemptMs,
+    retryCount: telemetry.retryCount,
+    retryWaitMs: telemetry.retryWaitMs,
     inputTokens,
     outputTokens,
     trace: finishedTrace,
@@ -491,6 +512,9 @@ async function runSingleAgentAlertEval(params: {
   verdict: Verdict;
   explanation: string;
   latencyMs: number;
+  finalAttemptLatencyMs: number;
+  retryCount: number;
+  retryWaitMs: number;
   inputTokens: number;
   outputTokens: number;
   trace: ExecutionTrace;
@@ -553,6 +577,9 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
   const toolOutputsCollector: string[] = [];
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let totalRetryCount = 0;
+  let totalRetryWaitMs = 0;
+  let totalFailedAttemptDurationMs = 0;
   let finalText = '';
   const maxTurns = 4;
   const startedAt = Date.now();
@@ -572,23 +599,44 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
       });
 
       const allowToolsThisTurn = turn < maxTurns - 1;
-      const turnRes = await generateFunctionCallingTurn({
-        model: effectiveToolModel,
-        systemInstruction,
-        contents,
-        functionDeclarations: allowToolsThisTurn ? functionDeclarations : [],
-        temperature,
-        thinkingLevel: ThinkingLevel.LOW,
-        timeoutMs: 14000,
-        maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
-      });
+      const turnTelemetry: RetryTelemetryRef = {
+        retryCount: 0,
+        retryWaitMs: 0,
+        failedAttemptDurationMs: 0,
+        lastAttemptDurationMs: 0,
+      };
+      let turnRes;
+      try {
+        turnRes = await generateFunctionCallingTurn({
+          model: effectiveToolModel,
+          systemInstruction,
+          contents,
+          functionDeclarations: allowToolsThisTurn ? functionDeclarations : [],
+          temperature,
+          thinkingLevel: ThinkingLevel.LOW,
+          timeoutMs: 14000,
+          maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+          telemetryRef: turnTelemetry,
+        });
+      } finally {
+        totalRetryCount += turnTelemetry.retryCount;
+        totalRetryWaitMs += turnTelemetry.retryWaitMs;
+        totalFailedAttemptDurationMs += turnTelemetry.failedAttemptDurationMs;
+      }
 
       modelUsed = turnRes.model;
       if (turnRes.usedFallbackModel) {
         usedFallbackModel = true;
         if (turnRes.fallbackError) {
           fallbackErrors.push(turnRes.fallbackError);
-          failureEvents.push(makeFailureEvent('timeout', turnRes.fallbackError, true, 'investigation'));
+          failureEvents.push(
+            makeFailureEvent(
+              classifyEvalFailureMode(turnRes.fallbackError),
+              turnRes.fallbackError,
+              true,
+              'investigation',
+            ),
+          );
         }
       }
 
@@ -736,10 +784,19 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
   const finishedTrace = recorder.finishTrace(trace.id);
   finishedTrace.failureEvents = failureEvents;
 
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+  const finalAttemptLatencyMs = Math.max(
+    1,
+    latencyMs - totalRetryWaitMs - totalFailedAttemptDurationMs,
+  );
+
   return {
     verdict,
     explanation,
-    latencyMs: Math.max(1, Date.now() - startedAt),
+    latencyMs,
+    finalAttemptLatencyMs,
+    retryCount: totalRetryCount,
+    retryWaitMs: totalRetryWaitMs,
     inputTokens: totalInputTokens,
     outputTokens: totalOutputTokens,
     trace: finishedTrace,
@@ -751,28 +808,62 @@ Call the most relevant inspection tools (e.g., score_risk, analyze_email_headers
   };
 }
 
-async function scoreOutputsWithJudge(params: {
+export async function scoreOutputsWithJudge(params: {
   outcomes: Array<{
     alert: SecurityAlert;
     verdict: Verdict;
     explanation: string;
+    contaminated?: boolean;
   }>;
   temperature: number;
   callDelayMs: number;
+  sampleSize?: number;
+  inputCostPerMillion?: number;
+  outputCostPerMillion?: number;
 }): Promise<{
   scores?: { evidenceSupport: number; completeness: number; clarity: number };
   sampleCount: number;
   judgeModel: string;
   judgeFallbackError?: string;
+  judgeInputTokens: number;
+  judgeOutputTokens: number;
+  judgeCostUsd: number;
 }> {
   const judgeModel = DEFAULT_LITE_MODEL;
-  const sample = params.outcomes.slice(0, 4);
-  if (sample.length === 0) {
-    return { scores: undefined, sampleCount: 0, judgeModel };
+  const eligible = params.outcomes.filter((o) => !o.contaminated);
+  const targetN = Math.max(1, Math.min(eligible.length, Math.round(params.sampleSize ?? 10)));
+  if (eligible.length === 0) {
+    return {
+      scores: undefined,
+      sampleCount: 0,
+      judgeModel,
+      judgeInputTokens: 0,
+      judgeOutputTokens: 0,
+      judgeCostUsd: 0,
+    };
+  }
+
+  // Spread clean judge samples uniformly across all chunks (inclusive of first and last chunks)
+  const sample: typeof eligible = [];
+  if (eligible.length <= targetN) {
+    sample.push(...eligible);
+  } else if (targetN === 1) {
+    sample.push(eligible[0]);
+  } else {
+    for (let i = 0; i < targetN; i += 1) {
+      const idx = Math.min(
+        eligible.length - 1,
+        Math.round((i * (eligible.length - 1)) / (targetN - 1)),
+      );
+      sample.push(eligible[idx]);
+    }
   }
 
   const valid: Array<{ evidenceSupport: number; completeness: number; clarity: number }> = [];
   let judgeFallbackError: string | undefined;
+  let judgeInputTokens = 0;
+  let judgeOutputTokens = 0;
+
   for (let i = 0; i < sample.length; i += 1) {
     const item = sample[i];
     try {
@@ -798,6 +889,8 @@ async function scoreOutputsWithJudge(params: {
           required: ['evidenceSupport', 'completeness', 'clarity'],
         },
       });
+      judgeInputTokens += res.usage.inputTokens;
+      judgeOutputTokens += res.usage.outputTokens;
       if (res.usedFallbackModel && res.fallbackError && !judgeFallbackError) {
         judgeFallbackError = res.fallbackError;
       }
@@ -818,8 +911,21 @@ async function scoreOutputsWithJudge(params: {
     }
   }
 
+  const judgeCostUsd = calculateEstimatedCost(judgeInputTokens, judgeOutputTokens, {
+    inputCostPerMillion: params.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
+    outputCostPerMillion: params.outputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion,
+  });
+
   if (valid.length === 0) {
-    return { scores: undefined, sampleCount: 0, judgeModel, judgeFallbackError };
+    return {
+      scores: undefined,
+      sampleCount: 0,
+      judgeModel,
+      judgeFallbackError,
+      judgeInputTokens,
+      judgeOutputTokens,
+      judgeCostUsd,
+    };
   }
 
   const avg = (fn: (r: (typeof valid)[number]) => number) =>
@@ -834,6 +940,9 @@ async function scoreOutputsWithJudge(params: {
     sampleCount: valid.length,
     judgeModel,
     judgeFallbackError,
+    judgeInputTokens,
+    judgeOutputTokens,
+    judgeCostUsd,
   };
 }
 
@@ -862,10 +971,30 @@ export async function runEvaluationSuite(
   const requestedModel = request.model?.trim() || DEFAULT_REASONING_MODEL;
   const promptsVersion = request.promptsVersion?.trim() || SENTINEL_PROMPTS_VERSION;
   const chunkSize = request.chunkSize ?? 800;
+  const overlap = Math.min(100, Math.floor(chunkSize * 0.2));
+  const effectiveKnowledgeDocs: KnowledgeDocument[] =
+    request.knowledgeDocs && request.knowledgeDocs.length > 0
+      ? request.knowledgeDocs
+      : SEED_KNOWLEDGE_DOCUMENTS.map((doc) => {
+          const chunks = buildLocalKnowledgeChunks(doc.id, doc.name, doc.content, chunkSize, overlap);
+          return {
+            id: doc.id,
+            name: doc.name,
+            mimeType: doc.mimeType,
+            uploadedAt: '2026-12-01T00:00:00.000Z',
+            charCount: doc.content.length,
+            chunkCount: chunks.length,
+            chunkSize,
+            rawText: doc.content,
+            chunks,
+          };
+        });
   const temperature = request.temperature ?? 0;
   const concurrency = bounds.concurrency;
   const repeatCount = bounds.repeatCount;
   const callDelayMs = bounds.callDelayMs;
+  const enableJudge = Boolean(request.enableJudge) && !request.skipJudge;
+  const judgeSampleSize = Math.max(1, Math.min(64, Math.round(request.judgeSampleSize ?? 10)));
   const pricing = {
     inputCostPerMillion:
       request.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
@@ -893,6 +1022,7 @@ export async function runEvaluationSuite(
       name: ARCHITECTURE_LABELS[architecture],
       architecture,
       model: requestedModel,
+      samplePreset: request.samplePreset ?? 'standard',
       promptsVersion,
       chunkSize,
       temperature,
@@ -900,6 +1030,8 @@ export async function runEvaluationSuite(
       callDelayMs,
       freeTierMode: bounds.freeTierMode,
       repeatCount,
+      enableJudge,
+      judgeSampleSize,
       inputCostPerMillion: pricing.inputCostPerMillion,
       outputCostPerMillion: pricing.outputCostPerMillion,
     };
@@ -941,6 +1073,9 @@ export async function runEvaluationSuite(
           verdict: Verdict;
           explanation: string;
           latencyMs: number;
+          finalAttemptLatencyMs: number;
+          retryCount: number;
+          retryWaitMs: number;
           inputTokens: number;
           outputTokens: number;
           trace: ExecutionTrace;
@@ -964,7 +1099,7 @@ export async function runEvaluationSuite(
             model: requestedModel,
             temperature,
             caseDatabase: request.caseDatabase ?? [],
-            knowledgeDocs: request.knowledgeDocs ?? [],
+            knowledgeDocs: effectiveKnowledgeDocs,
             pricing,
           });
         } else {
@@ -979,7 +1114,7 @@ export async function runEvaluationSuite(
             temperature,
             securityMode: 'hardened',
             caseDatabase: request.caseDatabase ?? [],
-            knowledgeDocs: request.knowledgeDocs ?? [],
+            knowledgeDocs: effectiveKnowledgeDocs,
             maxToolTurnsPerAgent: 4,
             agentTimeoutMs: 14000,
           });
@@ -1002,10 +1137,22 @@ export async function runEvaluationSuite(
             res.trace.failureEvents = extraFailures;
           }
 
+          const totalLatencyMs = Math.max(1, Date.now() - startedAt);
+          const retryCount = res.retrySummary?.retryCount ?? 0;
+          const retryWaitMs = res.retrySummary?.retryWaitMs ?? 0;
+          const failedAttemptMs = res.retrySummary?.failedAttemptDurationMs ?? 0;
+          const finalAttemptLatencyMs = Math.max(
+            1,
+            totalLatencyMs - retryWaitMs - failedAttemptMs,
+          );
+
           outcome = {
             verdict: res.report.verdict,
             explanation: res.report.executiveSummary,
-            latencyMs: Math.max(1, Date.now() - startedAt),
+            latencyMs: totalLatencyMs,
+            finalAttemptLatencyMs,
+            retryCount,
+            retryWaitMs,
             inputTokens: res.trace.totalInputTokens,
             outputTokens: res.trace.totalOutputTokens,
             trace: res.trace,
@@ -1050,24 +1197,31 @@ export async function runEvaluationSuite(
     const configTraces = attemptResults.map((r) => r.trace);
     allTraces.push(...configTraces);
 
+    // Strictly sample judge ONLY from clean outcomes (never fall back to contaminated runs)
     const primaryNonContaminated = attemptResults.filter(
       (r) => r.rep === 1 && !r.usedFallbackModel && !r.deterministicFallbackUsed,
     );
-    const judgeInputPool =
-      primaryNonContaminated.length > 0
-        ? primaryNonContaminated
-        : attemptResults.filter((r) => r.rep === 1);
 
-    const judgeResult = request.skipJudge
-      ? { scores: undefined, sampleCount: 0, judgeModel: DEFAULT_LITE_MODEL }
+    const judgeResult = !enableJudge
+      ? {
+          scores: undefined,
+          sampleCount: 0,
+          judgeModel: DEFAULT_LITE_MODEL,
+          judgeInputTokens: 0,
+          judgeOutputTokens: 0,
+          judgeCostUsd: 0,
+        }
       : await scoreOutputsWithJudge({
-          outcomes: judgeInputPool.map((r) => ({
+          outcomes: primaryNonContaminated.map((r) => ({
             alert: r.alert,
             verdict: r.verdict,
             explanation: r.explanation,
           })),
           temperature,
           callDelayMs,
+          sampleSize: judgeSampleSize,
+          inputCostPerMillion: pricing.inputCostPerMillion,
+          outputCostPerMillion: pricing.outputCostPerMillion,
         });
 
     const evalRun = finalizeEvalRunFromAttempts({
@@ -1080,6 +1234,9 @@ export async function runEvaluationSuite(
       judgeSampleCount: judgeResult.sampleCount,
       judgeModel: judgeResult.judgeModel,
       judgeFallbackError: judgeResult.judgeFallbackError,
+      judgeInputTokens: judgeResult.judgeInputTokens,
+      judgeOutputTokens: judgeResult.judgeOutputTokens,
+      judgeCostUsd: judgeResult.judgeCostUsd,
       freeTierMode: bounds.freeTierMode,
     });
 

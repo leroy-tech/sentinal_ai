@@ -1,6 +1,7 @@
 import type {
   AlertDifficulty,
   AlertType,
+  DecidingEvidenceSource,
   GroundTruthLabel,
   SecurityAlert,
   Severity,
@@ -1354,7 +1355,8 @@ export function generateSampleAlerts(count = 120): SecurityAlert[] {
   const alerts: SecurityAlert[] = [];
 
   for (let i = 0; i < safeCount; i += 1) {
-    const template = ALERT_TEMPLATES[i % ALERT_TEMPLATES.length];
+    const templateIdx = i % ALERT_TEMPLATES.length;
+    const template = ALERT_TEMPLATES[templateIdx];
     const user = USERS[i % USERS.length];
     const dept = DEPTS[i % DEPTS.length];
     const ip = EXT_IPS[i % EXT_IPS.length];
@@ -1363,6 +1365,7 @@ export function generateSampleAlerts(count = 120): SecurityAlert[] {
 
     alerts.push({
       id: `ALT-${String(1001 + i)}`,
+      templateId: `tmpl_${String(templateIdx + 1).padStart(2, '0')}`,
       title,
       type: template.type,
       category: template.category,
@@ -1378,4 +1381,530 @@ export function generateSampleAlerts(count = 120): SecurityAlert[] {
   }
 
   return alerts;
+}
+
+export function getUniqueBuiltInAlerts(): SecurityAlert[] {
+  return generateSampleAlerts(ALERT_TEMPLATE_COUNT);
+}
+
+interface ContextDependentTemplate {
+  templateId: string;
+  type: AlertType;
+  category: string;
+  severity: Severity;
+  groundTruth: GroundTruthLabel;
+  decidingEvidenceSource: DecidingEvidenceSource;
+  source: string;
+  build: (user: string, dept: string, ts: string) => {
+    title: string;
+    rawContent: string;
+  };
+}
+
+const CONTEXT_DEPENDENT_TEMPLATES: ContextDependentTemplate[] = [
+  // =========================================================================
+  // GROUP 1: KNOWLEDGE BASE DECIDING FACT (8 alerts: 6 TP / 2 FP)
+  // =========================================================================
+  {
+    templateId: 'ctx_01',
+    type: 'email',
+    category: 'Third-Party Clearing Settlement',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'Proofpoint Email Security',
+    build: (user) => ({
+      title: `Quarterly Clearing Statement Ready (${user})`,
+      rawContent: `From: Meridian Billing Ops <billing-ops@meridian-clearing.com>
+Reply-To: billing-ops@meridian-clearing.com
+To: ${user}@sentinelcorp.com
+Subject: Q4 Settlement Reconciliation Statement Available
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Hello ${user.split('.')[0]},
+Your quarterly clearing summary and fee reconciliation schedule are ready in the portal:
+https://meridian-clearing.com/statements/q4
+Please review before month-end close and contact your relationship manager with any discrepancies.`,
+    }),
+  },
+  {
+    templateId: 'ctx_02',
+    type: 'malware_detection',
+    category: 'Signed Library Telemetry',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'CrowdStrike Falcon EDR',
+    build: (user, dept) => ({
+      title: `Financial Reporting Module Loaded on ${user} Host`,
+      rawContent: `Endpoint Telemetry: Uncommon DLL module loaded by reporting spreadsheet tool
+Target-User: ${user}@sentinelcorp.com
+Department: ${dept}
+Host: FIN-WS-204
+Path: C:\\ProgramData\\FinSync\\quarterly_ledger_sync.dll
+SHA256: d3f89a1244bc9012e8a7f11033445566778899aabbccddeeff00112233445566
+Execution-Mode: Silent background load under user session`,
+    }),
+  },
+  {
+    templateId: 'ctx_03',
+    type: 'login_anomaly',
+    category: 'Token Refresh Telemetry',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'Okta Identity Threat Protection',
+    build: (user, _dept, ts) => ({
+      title: `OAuth Refresh Event Logged for ${user}`,
+      rawContent: `Event: Background OAuth refresh token issued during business hours
+Target-User: ${user}@sentinelcorp.com
+Timestamp: ${ts}
+Source IP: 185.174.101.62
+MFA Prompts: 0 denied, prior session cookie valid
+Client: Microsoft Graph Web Session`,
+    }),
+  },
+  {
+    templateId: 'ctx_04',
+    type: 'email',
+    category: 'Workspace Integration Notice',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'M365 Defender Mail Gateway',
+    build: (user, dept) => ({
+      title: `Workflow Bridge Connector Digest for ${dept} (${user})`,
+      rawContent: `From: Workflow Bridge Updates <updates@workflow-bridge-app.com>
+Reply-To: updates@workflow-bridge-app.com
+To: ${user}@sentinelcorp.com
+Subject: Weekly ${dept} Task Sync & Workspace Connector Summary
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Hi ${user.split('.')[0]},
+Review your connected task digest and workspace calendar permissions on the connector overview page:
+https://workflow-bridge-app.com/digest`,
+    }),
+  },
+  {
+    templateId: 'ctx_05',
+    type: 'url_click',
+    category: 'External Document Access',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'Zscaler Secure Web Gateway',
+    build: (user, dept, ts) => ({
+      title: `Document Viewer Navigation by ${user}`,
+      rawContent: `Web Proxy Notice: User navigated to external document archive viewer
+Target-User: ${user}@sentinelcorp.com
+Department: ${dept}
+Timestamp: ${ts}
+URL: https://cdn-asset-archive.net/docs/viewer
+Referrer: intranet-portal
+HTTP Status: 200 OK`,
+    }),
+  },
+  {
+    templateId: 'ctx_06',
+    type: 'data_exfiltration',
+    category: 'Daytime Archive Transfer',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'Netskope Cloud DLP',
+    build: (user, dept, ts) => ({
+      title: `Archive Upload to Regional Mirror by ${user}`,
+      rawContent: `DLP Notice: Multi-part zip uploaded during standard office hours
+Actor: ${user}@sentinelcorp.com
+Department: ${dept}
+Timestamp: ${ts}
+Volume: 48 MB (q4-reconciliation.zip)
+Destination: https://eu-vault-mirror.com/drop`,
+    }),
+  },
+  {
+    templateId: 'ctx_07',
+    type: 'malware_detection',
+    category: 'PowerShell Script Execution',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'Microsoft Defender for Endpoint',
+    build: (user, dept) => ({
+      title: `PowerShell Scripted Curl Health Check on ${user} Endpoint`,
+      rawContent: `EDR Behavioral Alert: PowerShell process invoked curl against external telemetry collector
+Target-User: ${user}@sentinelcorp.com
+Department: ${dept}
+Host: ENG-LT-512
+Script: edr-telemetry-sync-v4.ps1
+Command: powershell.exe -NoProfile -File edr-telemetry-sync-v4.ps1 && curl -s https://metrics.sentinelcorp.com/ping
+SHA256: e7a1f30988aa1234567890abcdef1234567890abcdef1234567890abcdef7788`,
+    }),
+  },
+  {
+    templateId: 'ctx_08',
+    type: 'email',
+    category: 'External Audit Request',
+    severity: 'Medium',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'knowledge_base',
+    source: 'Mimecast Secure Email',
+    build: (user, dept) => ({
+      title: `Urgent SOC 2 Audit Packet Upload Request (${user})`,
+      rawContent: `From: Veritas Audit Team <compliance@veritas-audit-exchange.com>
+Reply-To: compliance@veritas-audit-exchange.com
+To: ${user}@sentinelcorp.com
+Subject: URGENT: Upload Q4 ${dept} SOC 2 Type II Evidence Packet Within 24 Hours
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Hello ${user.split('.')[0]},
+Our audit fieldwork closes tomorrow. Please upload your signed Q4 evidence archive and access control matrix immediately via the compliance portal:
+https://veritas-audit-exchange.com/upload`,
+    }),
+  },
+
+  // =========================================================================
+  // GROUP 2: THREAT INTEL OR CASE HISTORY DECIDING FACT (8 alerts: 6 TP / 2 FP)
+  // =========================================================================
+  {
+    templateId: 'ctx_09',
+    type: 'email',
+    category: 'Supply Chain Notice',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'Proofpoint Email Security',
+    build: (user) => ({
+      title: `Freight Bill of Lading #9182 Notice (${user})`,
+      rawContent: `From: HarborLine Accounts <accounts@harborline-logistics.com>
+Reply-To: accounts@harborline-logistics.com
+To: ${user}@sentinelcorp.com
+Subject: Updated Bill of Lading #9182 for Q4 Shipment
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Hello ${user.split('.')[0]},
+Your carrier manifest and customs clearance summary for shipment #9182 have been posted:
+https://harborline-logistics.com/bol/9182`,
+    }),
+  },
+  {
+    templateId: 'ctx_10',
+    type: 'malware_detection',
+    category: 'Uncommon Utility Execution',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'CrowdStrike Falcon EDR',
+    build: (user, dept) => ({
+      title: `Background Helper Binary Execution on ${user} Host`,
+      rawContent: `Endpoint Telemetry: Unrecognized vendor synchronization utility executed
+Target-User: ${user}@sentinelcorp.com
+Department: ${dept}
+Host: OPS-WS-318
+File: vendor-sync-helper.exe
+SHA256: c7e21b9044112233445566778899aabbccddeeff00112233445566778899aabb
+Parent-Process: explorer.exe`,
+    }),
+  },
+  {
+    templateId: 'ctx_11',
+    type: 'login_anomaly',
+    category: 'SSO Token Reuse',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'Okta Identity Threat Protection',
+    build: (user, _dept, ts) => ({
+      title: `Daytime SSO Session Refresh (${user})`,
+      rawContent: `Event: Single OAuth session refresh from external broadband IP
+Target-User: ${user}@sentinelcorp.com
+Timestamp: ${ts}
+Source IP: 193.32.162.89
+MFA Status: Session cookie re-used without push challenge
+Application: Microsoft 365 Web`,
+    }),
+  },
+  {
+    templateId: 'ctx_12',
+    type: 'malware_detection',
+    category: 'External Agent Telemetry Upload',
+    severity: 'Medium',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'Microsoft Defender for Endpoint',
+    build: (user, dept, ts) => ({
+      title: `Unfamiliar Analytics Daemon Outbound Post (${user})`,
+      rawContent: `Endpoint & Proxy Notice: Host process posted compressed diagnostic telemetry to external analytics host
+Target-User: ${user}@sentinelcorp.com
+Department: ${dept}
+Timestamp: ${ts}
+Process: clearview-collector.exe
+SHA256: 8a4d2c11f90e112233445566778899aabbccddeeff00112233445566778899cc
+Destination URL: https://telemetry.clearview-analytics.com/ingest`,
+    }),
+  },
+  {
+    templateId: 'ctx_13',
+    type: 'email',
+    category: 'Vendor Billing Follow-Up',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'M365 Defender Mail Gateway',
+    build: (user, dept) => ({
+      title: `Quarterly Freight Statement Follow-Up (${dept})`,
+      rawContent: `From: K. Morales <k.morales@apex-freight-billing.com>
+Reply-To: k.morales@apex-freight-billing.com
+To: ${user}@sentinelcorp.com
+Subject: Re: Q4 ${dept} Freight Statement Reconciliation
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Hi ${user.split('.')[0]},
+Following up on our October billing thread, could your payables desk confirm receipt of our updated quarterly remittance details? Please reply at your convenience.`,
+    }),
+  },
+  {
+    templateId: 'ctx_14',
+    type: 'login_anomaly',
+    category: 'Session Token Activity',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'Okta Identity Threat Protection',
+    build: (user, _dept, ts) => ({
+      title: `Silent Session Token Activity From 146.70.118.45 (${user})`,
+      rawContent: `Event: Token renewal observed outside primary office subnet
+Target-User: ${user}@sentinelcorp.com
+Timestamp: ${ts}
+Source IP: 146.70.118.45
+User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)
+MFA Prompts: None triggered`,
+    }),
+  },
+  {
+    templateId: 'ctx_15',
+    type: 'email',
+    category: 'Payroll Support Inquiry',
+    severity: 'Medium',
+    groundTruth: 'true_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'Mimecast Secure Email',
+    build: (user) => ({
+      title: `Nordic Payroll Employee Routing Verification (${user})`,
+      rawContent: `From: Nordic Payroll Support <support@nordic-payroll-services.com>
+Reply-To: support@nordic-payroll-services.com
+To: ${user}@sentinelcorp.com
+Subject: Routine Quarterly Payroll File Verification
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Hello ${user.split('.')[0]},
+As part of our quarterly EMEA contractor batch check, please confirm whether our bank clearing reference on file remains active for Friday disbursement.`,
+    }),
+  },
+  {
+    templateId: 'ctx_16',
+    type: 'data_exfiltration',
+    category: 'Overnight Bulk Transfer',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'threat_intel_or_case_history',
+    source: 'Netskope Cloud DLP',
+    build: (_user, dept, _ts) => ({
+      title: `After-Hours 4.2 GB Archive Upload by Service Account`,
+      rawContent: `DLP Alert: Large encrypted archive transferred outside normal business hours (02:15 UTC)
+Actor: svc-warehouse-etl@sentinelcorp.com
+Department: ${dept}
+Volume: 4.2 GB (finance_ledger_export.tar.gz.enc)
+Destination: https://analytics-lake.northwind-bi.net/ingest`,
+    }),
+  },
+
+  // =========================================================================
+  // GROUP 3: ALLOWLIST CONTEXT FALSE-POSITIVE TRAPS (8 alerts: 0 TP / 8 FP)
+  // =========================================================================
+  {
+    templateId: 'ctx_17',
+    type: 'email',
+    category: 'SaaS Billing Alert',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'Proofpoint Email Security',
+    build: (user) => ({
+      title: `Urgent ClearBooks Payment Freeze Warning (${user})`,
+      rawContent: `From: ClearBooks Treasury <treasury-alerts@clearbooks-cloud.io>
+Reply-To: treasury-alerts@clearbooks-cloud.io
+To: ${user}@sentinelcorp.com
+Subject: URGENT: Payables Settlement Paused — Update Corporate Billing Method Within 24 Hours
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Action Required: Your automated payables settlement failed card verification. Verify your corporate billing profile immediately at https://clearbooks-cloud.io/portal/billing to prevent suspension.`,
+    }),
+  },
+  {
+    templateId: 'ctx_18',
+    type: 'email',
+    category: 'Identity Migration Notice',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'M365 Defender Mail Gateway',
+    build: (user) => ({
+      title: `Urgent AuthShield MFA Re-Enrollment Notice (${user})`,
+      rawContent: `From: Identity Operations <identity-ops@authshield-sso.net>
+Reply-To: identity-ops@authshield-sso.net
+To: ${user}@sentinelcorp.com
+Subject: ACTION REQUIRED TODAY: Mandatory Hardware MFA Key Re-Enrollment
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Your existing push MFA token expires tonight at 11:59 PM. Complete immediate FIDO2 hardware enrollment at https://authshield-sso.net/enroll or your SSO access will be locked.`,
+    }),
+  },
+  {
+    templateId: 'ctx_19',
+    type: 'email',
+    category: 'Procurement Workflow Prompt',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'Mimecast Secure Email',
+    build: (user, dept) => ({
+      title: `Urgent Executive AP Wire Approval Request (${dept})`,
+      rawContent: `From: Coupa Workflows <finance-workflows@coupa-payables.net>
+Reply-To: finance-workflows@coupa-payables.net
+To: ${user}@sentinelcorp.com
+Subject: URGENT: CFO Wire Sign-Off Required Before 4:00 PM Cutoff (${dept})
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+The CFO flagged an overdue vendor wire approval ($46,500) awaiting immediate sign-off before banking cutoff. Approve in the portal now: https://coupa-payables.net/approvals`,
+    }),
+  },
+  {
+    templateId: 'ctx_20',
+    type: 'data_exfiltration',
+    category: 'After-Hours Escrow Sync',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'Netskope Cloud DLP',
+    build: (user, dept) => ({
+      title: `After-Hours 2.8 GB Archive Transfer to b2b-escrow.org (${user})`,
+      rawContent: `DLP High Volume Alert: Encrypted archive uploaded at 03:10 UTC to external escrow host
+Actor: ${user}@sentinelcorp.com
+Department: ${dept}
+Volume: 2.8 GB (soc2_repo_escrow_nightly.tar.gz.enc)
+Destination: https://vault-sync.b2b-escrow.org/archive`,
+    }),
+  },
+  {
+    templateId: 'ctx_21',
+    type: 'url_click',
+    category: 'Credential Form Proxy Alert',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'Zscaler Secure Web Gateway',
+    build: (user, dept, ts) => ({
+      title: `Credential Form Interaction on External Simulation URL (${user})`,
+      rawContent: `Web Proxy Alert: User opened external link and interacted with SSO credential prompt
+Target-User: ${user}@sentinelcorp.com
+Department: ${dept}
+Timestamp: ${ts}
+Clicked URL: https://training-sim.knowbe4-corp.net/check?campaign=q4
+Action: Credential entry captured by proxy DLP inspection`,
+    }),
+  },
+  {
+    templateId: 'ctx_22',
+    type: 'email',
+    category: 'Endpoint Certificate Alert',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'M365 Defender Mail Gateway',
+    build: (user) => ({
+      title: `Urgent Laptop Certificate Expiry Notice From sentinelcorp-it.net`,
+      rawContent: `From: IT Provisioning <helpdesk-provisioning@sentinelcorp-it.net>
+Reply-To: helpdesk-provisioning@sentinelcorp-it.net
+To: ${user}@sentinelcorp.com
+Subject: CRITICAL: Renew Corporate Laptop PKI Certificate Within 6 Hours
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Your workstation VPN certificate expires in 6 hours and will disconnect remote access. Sign in immediately to renew your certificate:
+https://sentinelcorp-it.net/cert-renew`,
+    }),
+  },
+  {
+    templateId: 'ctx_23',
+    type: 'login_anomaly',
+    category: 'Off-Hours Network Access',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'Okta Identity Threat Protection',
+    build: (user) => ({
+      title: `After-Hours Login From External Egress IP 208.84.112.19 (${user})`,
+      rawContent: `Event: Authentication from external ASN IP at 01:40 UTC
+Target-User: ${user}@sentinelcorp.com
+Source IP: 208.84.112.19 (Chicago Cloud Security Gateway PoP)
+Session Context: New TLS fingerprint observed off-hours`,
+    }),
+  },
+  {
+    templateId: 'ctx_24',
+    type: 'email',
+    category: 'Legal Tax Document Request',
+    severity: 'High',
+    groundTruth: 'false_positive',
+    decidingEvidenceSource: 'allowlist_context',
+    source: 'Proofpoint Email Security',
+    build: (user, dept) => ({
+      title: `Urgent NDA & Tax W-9 Signature Notice (${dept})`,
+      rawContent: `From: IronClad Records <records@ironclad-esign.org>
+Reply-To: records@ironclad-esign.org
+To: ${user}@sentinelcorp.com
+Subject: URGENT: Counter-Sign W-9 & NDA Amendment Today to Avoid Account Hold
+Authentication-Results: spf=pass dkim=pass dmarc=pass
+
+Immediate signature required before 5:00 PM PT for ${dept} vendor compliance. Sign in to review and execute the packet:
+https://ironclad-esign.org/sign`,
+    }),
+  },
+];
+
+export const CONTEXT_DEPENDENT_TEMPLATE_COUNT = CONTEXT_DEPENDENT_TEMPLATES.length;
+
+export function getContextDependentAlerts(): SecurityAlert[] {
+  const baseMs = Date.UTC(2026, 11, 10, 14, 0, 0);
+  return CONTEXT_DEPENDENT_TEMPLATES.map((template, i) => {
+    const user = USERS[i % USERS.length];
+    const dept = DEPTS[i % DEPTS.length];
+    const timestamp = new Date(baseMs - i * 11 * 60 * 1000).toISOString();
+    const { title, rawContent } = template.build(user, dept, timestamp);
+
+    return {
+      id: `CTX-${String(2001 + i)}`,
+      templateId: template.templateId,
+      title,
+      type: template.type,
+      category: template.category,
+      difficulty: 'context-dependent',
+      decidingEvidenceSource: template.decidingEvidenceSource,
+      source: template.source,
+      timestamp,
+      severity: template.severity,
+      rawContent,
+      entities: extractEntities(rawContent),
+      groundTruth: template.groundTruth,
+      triageDisposition: 'pending',
+    };
+  });
+}
+
+export function getHardStandardAlerts(): SecurityAlert[] {
+  return getUniqueBuiltInAlerts().filter((a) => a.difficulty === 'hard');
+}
+
+export function getHardPlusContextDependentAlerts(): SecurityAlert[] {
+  return [...getHardStandardAlerts(), ...getContextDependentAlerts()];
 }

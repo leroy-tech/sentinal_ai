@@ -23,7 +23,7 @@ import {
   Type,
   withRetry,
 } from '../../../server/geminiClient';
-import { applyFreeTierEvalBounds } from '../../../server/evaluationService';
+import { applyFreeTierEvalBounds, scoreOutputsWithJudge } from '../../../server/evaluationService';
 import {
   GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
@@ -56,6 +56,7 @@ import {
   estimateTotalSuiteLiveCalls,
   SYSTEM_CHECK_QUOTA_META,
 } from './systemCheckRunner';
+import { createEmptyFailureRecord } from '../evaluation/evalMetrics';
 import type { EvalRunResult, ExecutionTrace } from '../../types/sentinel';
 
 const TEST_QUOTA_FILE = path.join(os.tmpdir(), `sentinelai-quota-test-${process.pid}.json`);
@@ -347,14 +348,7 @@ test('Check #5 audit marks DEGRADED (never PASS) when any config uses fallback o
       totalOutputTokens: 200,
       totalCostUsd: 0.001,
       throughputPerMin: 60,
-      failuresByMode: {
-        wrong_tool: 0,
-        looping_agent: 0,
-        timeout: 0,
-        malformed_output: 0,
-        contradictory_agents: 0,
-        hallucinated_evidence: 0,
-      },
+      failuresByMode: createEmptyFailureRecord(),
     },
     falsePositives: [],
     falseNegatives: [],
@@ -571,13 +565,23 @@ test('shouldWarnOver80Percent and live call estimators flag runs >80% of remaini
   assert.equal(shouldWarnOver80Percent(5, 0), true);
   assert.equal(shouldWarnOver80Percent(0, 0), false);
 
-  const eval3Way = estimateEvaluationLiveCalls({
+  const eval3WayDefaultOff = estimateEvaluationLiveCalls({
     alertCount: 10,
     architectures: ['plain_llm', 'single_agent', 'multi_agent'],
     repeatCount: 1,
   });
-  // 10*1 + 10*2 + 10*6 + 3*4 judge = 102 calls
-  assert.equal(eval3Way, 102);
+  // Opt-in judge defaults OFF: 10*1 + 10*2 + 10*6 = 90 calls
+  assert.equal(eval3WayDefaultOff, 90);
+
+  const eval3WayWithJudge = estimateEvaluationLiveCalls({
+    alertCount: 10,
+    architectures: ['plain_llm', 'single_agent', 'multi_agent'],
+    repeatCount: 1,
+    enableJudge: true,
+    judgeSampleSize: 10,
+  });
+  // 90 + 3*min(10,10) judge = 120 calls
+  assert.equal(eval3WayWithJudge, 120);
 
   assert.equal(
     estimateSecurityLabLiveCalls({ action: 'live16', executionMode: 'live_gemini' }),
@@ -791,6 +795,80 @@ test('generateFunctionCallingTurn blocks exhausted models and global daily budge
     clearServerQuotaExhaustionForTests();
   }
 });
+
+test('JUDGE: scoreOutputsWithJudge samples cleanly across all chunks (skipping contaminated) with configurable n', async () => {
+  clearServerQuotaExhaustionForTests();
+  const judgedAlertIds: string[] = [];
+  const mockAi = {
+    models: {
+      generateContent: async (params: { contents?: unknown }) => {
+        const promptText = JSON.stringify(params.contents ?? '');
+        const match = promptText.match(/Alert (ALT-J-\d+)/);
+        if (match) judgedAlertIds.push(match[1]);
+        return {
+          text: JSON.stringify({ evidenceSupport: 4, completeness: 4, clarity: 5 }),
+          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30 },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  setGeminiClientForTests(mockAi);
+  try {
+    const emptyEntities = {
+      senders: [],
+      replyTo: [],
+      urls: [],
+      domains: [],
+      ips: [],
+      users: [],
+      fileHashes: [],
+      attachments: [],
+    };
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      alert: {
+        id: `ALT-J-${i}`,
+        timestamp: '2026-12-01T00:00:00Z',
+        source: 'Email Gateway',
+        type: 'email' as const,
+        severity: 'Medium' as const,
+        entities: emptyEntities,
+        triageDisposition: 'pending' as const,
+        title: `Alert ALT-J-${i}`,
+        rawContent: `Body for Alert ALT-J-${i}`,
+        groundTruth: i % 2 === 0 ? ('true_positive' as const) : ('false_positive' as const),
+        category: 'credential_phishing' as const,
+        difficulty: 'medium' as const,
+      },
+      verdict: 'Phishing' as const,
+      explanation: `Explanation for ALT-J-${i}`,
+      // Mark first 5 alerts (chunk 0) contaminated so judge MUST exclude them and pull across remaining chunks
+      contaminated: i < 5,
+    }));
+
+    const res = await scoreOutputsWithJudge({
+      outcomes: items,
+      temperature: 0,
+      callDelayMs: 0,
+      sampleSize: 10,
+    });
+    assert.ok(res.scores);
+    assert.equal(res.sampleCount, 10);
+    assert.equal(res.judgeInputTokens, 1200);
+    assert.equal(res.judgeOutputTokens, 300);
+    assert.ok(res.judgeCostUsd > 0);
+    // Must never pick contaminated alerts ALT-J-0..4, and must reach into later chunks (e.g. ALT-J-19)
+    assert.equal(
+      judgedAlertIds.some((id) => ['ALT-J-0', 'ALT-J-1', 'ALT-J-2', 'ALT-J-3', 'ALT-J-4'].includes(id)),
+      false,
+    );
+    assert.ok(judgedAlertIds.includes('ALT-J-19'));
+  } finally {
+    setGeminiClientForTests(null);
+    clearServerQuotaExhaustionForTests();
+  }
+});
+
 
 
 

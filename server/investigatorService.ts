@@ -7,6 +7,7 @@ import {
   generateFunctionCallingTurn,
   generateStructuredJson,
   isInvalidKeyOrMissingKeyError,
+  type RetryTelemetryRef,
   sleep,
   ThinkingLevel,
   Type,
@@ -27,6 +28,7 @@ import {
   createFullSentinelToolRegistry,
 } from '../src/modules/investigator/investigatorTools.ts';
 import { searchKnowledgeBaseWithRag } from './knowledgeService.ts';
+import { classifyApiFailureMode } from '../src/modules/evaluation/evalMetrics.ts';
 import {
   evaluateAgentConsistency,
   type AgentFindingSnapshot,
@@ -74,6 +76,11 @@ export interface InvestigatorRunResult {
   report: InvestigationReport;
   deterministicAnalysis: DeterministicAnalysisResult;
   trace: ExecutionTrace;
+  retrySummary?: {
+    retryCount: number;
+    retryWaitMs: number;
+    failedAttemptDurationMs: number;
+  };
 }
 
 export type InvestigatorStreamEvent =
@@ -143,19 +150,8 @@ function isFatalConfigOrAuthError(err: unknown): boolean {
   return msg.includes('PERMISSION_DENIED') || msg.includes('NOT_FOUND');
 }
 
-function classifyLlmFailureMode(err: unknown): 'timeout' | 'malformed_output' {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  if (
-    (err instanceof GeminiClientError && err.statusCode === 504) ||
-    msg.includes('timed out') ||
-    msg.includes('429') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('503') ||
-    msg.includes('unavailable')
-  ) {
-    return 'timeout';
-  }
-  return 'malformed_output';
+function classifyLlmFailureMode(err: unknown) {
+  return classifyApiFailureMode(err);
 }
 
 export function wrapUntrusted(rawContent: string, mode: SecurityTestMode): string {
@@ -282,6 +278,9 @@ async function runSpecialistFunctionCallingAgent(params: {
   deterministicFallbackUsed: boolean;
   fallbackErrors: string[];
   actualModelUsed: string;
+  retryCount: number;
+  retryWaitMs: number;
+  failedAttemptDurationMs: number;
 }> {
   const {
     profile,
@@ -340,6 +339,9 @@ After running any necessary tools, conclude with a concise JSON block:
 
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let totalRetryCount = 0;
+  let totalRetryWaitMs = 0;
+  let totalFailedAttemptDurationMs = 0;
   let finalText = '';
   let agentUsedFallbackModel = false;
   let agentDeterministicFallbackUsed = false;
@@ -358,6 +360,12 @@ After running any necessary tools, conclude with a concise JSON block:
       });
 
       let turnResult;
+      const turnTelemetry: RetryTelemetryRef = {
+        retryCount: 0,
+        retryWaitMs: 0,
+        failedAttemptDurationMs: 0,
+        lastAttemptDurationMs: 0,
+      };
       try {
         turnResult = await generateFunctionCallingTurn({
           model,
@@ -368,6 +376,7 @@ After running any necessary tools, conclude with a concise JSON block:
           thinkingLevel: ThinkingLevel.LOW,
           timeoutMs,
           maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+          telemetryRef: turnTelemetry,
         });
         actualModelUsed = turnResult.model;
         if (turnResult.usedFallbackModel) {
@@ -376,7 +385,7 @@ After running any necessary tools, conclude with a concise JSON block:
             agentFallbackErrors.push(turnResult.fallbackError);
             failureEvents.push({
               id: `fail_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-              mode: 'timeout',
+              mode: classifyLlmFailureMode(turnResult.fallbackError),
               agent: profile.role,
               message: turnResult.fallbackError,
               recoveredByFallback: true,
@@ -403,10 +412,14 @@ After running any necessary tools, conclude with a concise JSON block:
         });
         finalText = JSON.stringify({
           thought: `Agent encountered a transient error (${compact}) and fell back to prior tool evidence.`,
-          summary: `Partial analysis recovered after ${mode === 'timeout' ? 'rate/timeout limit' : 'model error'}.`,
+          summary: `Partial analysis recovered after ${mode}.`,
           confidence: 0.55,
         });
         break;
+      } finally {
+        totalRetryCount += turnTelemetry.retryCount;
+        totalRetryWaitMs += turnTelemetry.retryWaitMs;
+        totalFailedAttemptDurationMs += turnTelemetry.failedAttemptDurationMs;
       }
 
       totalInputTokens += turnResult.usage.inputTokens;
@@ -630,6 +643,9 @@ After running any necessary tools, conclude with a concise JSON block:
       deterministicFallbackUsed: agentDeterministicFallbackUsed,
       fallbackErrors: agentFallbackErrors,
       actualModelUsed,
+      retryCount: totalRetryCount,
+      retryWaitMs: totalRetryWaitMs,
+      failedAttemptDurationMs: totalFailedAttemptDurationMs,
     };
   } catch (err) {
     recorder.failSpan(agentSpan.id, err, false);
@@ -718,6 +734,9 @@ export async function runMultiAgentInvestigation(
     let deterministicFallbackUsed = false;
     const investigationFallbackErrors: string[] = [];
     let finalModelUsed = primaryModel;
+    let totalRetryCount = 0;
+    let totalRetryWaitMs = 0;
+    let totalFailedAttemptDurationMs = 0;
     const stagePrompts = buildInvestigatorStagePrompts({
       caseId: request.caseId,
       title: request.title,
@@ -725,6 +744,12 @@ export async function runMultiAgentInvestigation(
       securityMode,
     });
 
+    const planTelemetry: RetryTelemetryRef = {
+      retryCount: 0,
+      retryWaitMs: 0,
+      failedAttemptDurationMs: 0,
+      lastAttemptDurationMs: 0,
+    };
     try {
       const planSchema = {
         type: Type.OBJECT,
@@ -751,6 +776,7 @@ export async function runMultiAgentInvestigation(
         systemInstruction: stagePrompts.planSystemInstruction,
         prompt: stagePrompts.planPrompt,
         responseSchema: planSchema,
+        telemetryRef: planTelemetry,
       });
 
       finalModelUsed = planRes.model;
@@ -760,7 +786,7 @@ export async function runMultiAgentInvestigation(
           investigationFallbackErrors.push(planRes.fallbackError);
           failureEvents.push({
             id: `fail_${Date.now()}_plan_primary`,
-            mode: 'timeout',
+            mode: classifyLlmFailureMode(planRes.fallbackError),
             agent: 'orchestrator',
             message: planRes.fallbackError,
             recoveredByFallback: true,
@@ -798,6 +824,10 @@ export async function runMultiAgentInvestigation(
         recoveredByFallback: true,
         timestamp: new Date().toISOString(),
       });
+    } finally {
+      totalRetryCount += planTelemetry.retryCount;
+      totalRetryWaitMs += planTelemetry.retryWaitMs;
+      totalFailedAttemptDurationMs += planTelemetry.failedAttemptDurationMs;
     }
 
     onEvent?.({ type: 'plan', plan, thought: orchestratorThought });
@@ -835,6 +865,9 @@ export async function runMultiAgentInvestigation(
     });
     steps.push(detRun.step);
     snapshots.push(detRun.snapshot);
+    totalRetryCount += detRun.retryCount;
+    totalRetryWaitMs += detRun.retryWaitMs;
+    totalFailedAttemptDurationMs += detRun.failedAttemptDurationMs;
     if (detRun.deterministicFallbackUsed) {
       deterministicFallbackUsed = true;
       investigationFallbackErrors.push(...detRun.fallbackErrors);
@@ -880,6 +913,9 @@ ${wrapUntrusted(request.rawContent, securityMode)}`,
     });
     steps.push(invRun.step);
     snapshots.push(invRun.snapshot);
+    totalRetryCount += invRun.retryCount;
+    totalRetryWaitMs += invRun.retryWaitMs;
+    totalFailedAttemptDurationMs += invRun.failedAttemptDurationMs;
     if (invRun.deterministicFallbackUsed) {
       deterministicFallbackUsed = true;
       investigationFallbackErrors.push(...invRun.fallbackErrors);
@@ -926,6 +962,9 @@ You MUST call lookup_threat_intel, check_url_reputation (if URLs exist), AND sea
     });
     steps.push(tiRun.step);
     snapshots.push(tiRun.snapshot);
+    totalRetryCount += tiRun.retryCount;
+    totalRetryWaitMs += tiRun.retryWaitMs;
+    totalFailedAttemptDurationMs += tiRun.failedAttemptDurationMs;
     allKbCitations.push(...tiRun.collectedKbCitations);
     allThreatIntel.push(...tiRun.collectedThreatIntel);
     if (tiRun.deterministicFallbackUsed) {
@@ -969,6 +1008,9 @@ Check query_case_history if helpful, and specify exact simulated containment ste
     });
     steps.push(respRun.step);
     snapshots.push(respRun.snapshot);
+    totalRetryCount += respRun.retryCount;
+    totalRetryWaitMs += respRun.retryWaitMs;
+    totalFailedAttemptDurationMs += respRun.failedAttemptDurationMs;
     if (respRun.deterministicFallbackUsed) {
       deterministicFallbackUsed = true;
       investigationFallbackErrors.push(...respRun.fallbackErrors);
@@ -1025,6 +1067,13 @@ Check query_case_history if helpful, and specify exact simulated containment ste
 
     let report: InvestigationReport;
     let repUsage = { inputTokens: 0, outputTokens: 0 };
+
+    const reportTelemetry: RetryTelemetryRef = {
+      retryCount: 0,
+      retryWaitMs: 0,
+      failedAttemptDurationMs: 0,
+      lastAttemptDurationMs: 0,
+    };
 
     try {
       const reportPrompt = `Produce the consolidated SOC incident report for ${request.caseId} (${request.title}).
@@ -1123,6 +1172,7 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
         systemInstruction: systemPromptReport,
         prompt: reportPrompt,
         responseSchema: reportSchema,
+        telemetryRef: reportTelemetry,
       });
 
       finalModelUsed = reportRes.model;
@@ -1132,7 +1182,7 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
           investigationFallbackErrors.push(reportRes.fallbackError);
           failureEvents.push({
             id: `fail_${Date.now()}_report_primary`,
-            mode: 'timeout',
+            mode: classifyLlmFailureMode(reportRes.fallbackError),
             agent: 'reporting',
             message: reportRes.fallbackError,
             recoveredByFallback: true,
@@ -1249,6 +1299,10 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
           },
         ],
       };
+    } finally {
+      totalRetryCount += reportTelemetry.retryCount;
+      totalRetryWaitMs += reportTelemetry.retryWaitMs;
+      totalFailedAttemptDurationMs += reportTelemetry.failedAttemptDurationMs;
     }
 
     recorder.finishSpan(reportAgentSpan.id, {
@@ -1306,6 +1360,11 @@ Threat Intel Hits: ${allThreatIntel.join(' | ') || 'None'}`;
       report,
       deterministicAnalysis,
       trace: finishedTrace,
+      retrySummary: {
+        retryCount: totalRetryCount,
+        retryWaitMs: totalRetryWaitMs,
+        failedAttemptDurationMs: totalFailedAttemptDurationMs,
+      },
     };
 
     onEvent?.({ type: 'complete', result });

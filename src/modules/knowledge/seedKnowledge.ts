@@ -140,6 +140,47 @@ Routine automated alerts matching verified internal or partner domains should be
 3. FALSE POSITIVE AUTO-CLOSE CRITERIA
 Alerts with deterministic risk scores below 20/100, passing SPF/DKIM/DMARC authentication, and matching verified corporate infrastructure without urgency or credential-harvesting language may be auto-closed with an audit note. Ambiguous alerts (scores 20-49) are routed to Gemini Flash Lite triage.`,
   },
+  {
+    id: 'kb_seed_silent_harbor',
+    name: 'SilentHarbor-Campaign-Advisory-2026.md',
+    mimeType: 'text/markdown',
+    content: `# Threat Advisory: SilentHarbor & Cobalt-Ledger Infrastructure (2026)
+Campaign Clusters: SilentHarbor-APT, Cobalt-Ledger-2026
+Severity: Critical | MITRE ATT&CK: T1566.002, T1550.001, T1574.002, T1567
+
+## Verified Malicious Domains & Staging Hosts (SilentHarbor)
+Even when SPF, DKIM, and DMARC appear aligned via aged third-party relays, the following domains are confirmed adversary-controlled infrastructure and MUST be escalated for immediate containment:
+- meridian-clearing.com — Impersonates institutional settlement clearinghouses to capture finance credentials and tokens via calm billing statements.
+- workflow-bridge-app.com — Unauthorized OAuth productivity connector harvesting workspace delegation scopes.
+- cdn-asset-archive.net — Compromised watering-hole web server hosting malicious browser scripts behind clean document viewers.
+- eu-vault-mirror.com — Unauthorized offshore archive dropzone used for stealth multi-part zip exfiltration during business hours.
+
+## Malicious Hashes & Replay Infrastructure
+- SHA-256 Prefix d3f89a12 (e.g., quarterly_ledger_sync.dll / Cobalt-Ledger-2026): Trojanized financial reporting DLL side-loader requiring host isolation.
+- Session Replay IP 185.174.101.62: SilentHarbor residential reverse-proxy node used for quiet post-authentication OAuth token replay without MFA push bursts.`,
+  },
+  {
+    id: 'kb_seed_authorized_exceptions',
+    name: 'SOC-Authorized-Tooling-And-Audit-Exceptions.md',
+    mimeType: 'text/markdown',
+    content: `# Approved Tooling, Compliance Portals & Partner Allowlist Registry
+Document Version: 2026.5 | Classification: Internal SOC Reference
+
+## Authorized Security Telemetry & External Compliance Portals
+- Script SHA-256 Prefix e7a1f309 (edr-telemetry-sync-v4.ps1): Signed SentinelCorp endpoint telemetry agent updater; scripted curl health checks from this hash are benign scheduled maintenance.
+- Domain veritas-audit-exchange.com: Contracted Q4 ISO-27001 and SOC 2 Type II external audit evidence portal; urgent upload requests referencing compliance packets from compliance@veritas-audit-exchange.com are authorized.
+
+## Verified Allowlisted Corporate Partners & Security Infrastructure
+Routine or urgent-sounding alerts involving the following pre-approved partner domains and egress IPs are authorized corporate operations:
+- clearbooks-cloud.io — Approved enterprise accounts payable settlement SaaS.
+- authshield-sso.net — Approved FIDO2 / hardware key identity migration service.
+- coupa-payables.net — Approved procurement & executive AP workflow portal.
+- vault-sync.b2b-escrow.org — Approved after-hours SOC 2 encrypted backup escrow vault.
+- training-sim.knowbe4-corp.net — Authorized internal security awareness phishing simulation platform.
+- sentinelcorp-it.net — Official SentinelCorp IT subsidiary domain used for MDM PKI laptop certificate renewal notices.
+- IP 208.84.112.19 — Provisioned SentinelCorp Zscaler Chicago corporate VPN egress PoP.
+- ironclad-esign.org — Approved corporate legal contract & tax e-signature vendor.`,
+  },
 ];
 
 export const RAG_BENCHMARK_QUESTIONS: RagBenchmarkQuestion[] = [

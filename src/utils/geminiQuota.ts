@@ -935,6 +935,8 @@ export function estimateEvaluationLiveCalls(params: {
   alertCount: number;
   architectures: Array<'plain_llm' | 'single_agent' | 'multi_agent'>;
   repeatCount: number;
+  enableJudge?: boolean;
+  judgeSampleSize?: number;
   skipJudge?: boolean;
 }): number {
   const perAlert: Record<'plain_llm' | 'single_agent' | 'multi_agent', number> = {
@@ -944,11 +946,13 @@ export function estimateEvaluationLiveCalls(params: {
   };
   const alerts = Math.max(0, Math.round(params.alertCount));
   const reps = Math.max(1, Math.round(params.repeatCount));
+  const judgeEnabled = params.enableJudge === true && params.skipJudge !== true;
+  const judgeN = Math.max(1, Math.min(64, Math.round(params.judgeSampleSize ?? 10)));
   let total = 0;
   for (const arch of params.architectures) {
     total += alerts * reps * (perAlert[arch] ?? 1);
-    if (!params.skipJudge && alerts > 0) {
-      total += Math.min(4, alerts);
+    if (judgeEnabled && alerts > 0) {
+      total += Math.min(judgeN, alerts);
     }
   }
   return total;

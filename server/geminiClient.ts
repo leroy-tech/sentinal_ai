@@ -46,6 +46,23 @@ export interface GeminiUsage {
   outputTokens: number;
 }
 
+export interface RetryTelemetryRef {
+  retryCount: number;
+  retryWaitMs: number;
+  failedAttemptDurationMs: number;
+  lastAttemptDurationMs: number;
+}
+
+export interface RetryTelemetryResult<T> {
+  value: T;
+  attemptCount: number;
+  retryCount: number;
+  retryWaitMs: number;
+  failedAttemptDurationMs: number;
+  lastAttemptDurationMs: number;
+  totalDurationMs: number;
+}
+
 export interface StructuredGeminiOptions<T> {
   model?: string;
   allowFallback?: boolean;
@@ -57,6 +74,7 @@ export interface StructuredGeminiOptions<T> {
   timeoutMs?: number;
   maxRetries?: number;
   validate?: (parsed: unknown) => T;
+  telemetryRef?: RetryTelemetryRef;
 }
 
 export interface StructuredGeminiResult<T> {
@@ -67,6 +85,10 @@ export interface StructuredGeminiResult<T> {
   usedFallbackModel: boolean;
   fallbackError?: string;
   durationMs: number;
+  finalAttemptLatencyMs: number;
+  retryCount: number;
+  retryWaitMs: number;
+  failedAttemptDurationMs: number;
 }
 
 export interface FunctionCallingTurnOptions {
@@ -79,6 +101,7 @@ export interface FunctionCallingTurnOptions {
   temperature?: number;
   timeoutMs?: number;
   maxRetries?: number;
+  telemetryRef?: RetryTelemetryRef;
 }
 
 export class GeminiClientError extends Error {
@@ -634,29 +657,74 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   }
 }
 
+export async function withRetryTelemetry<T>(
+  fn: () => Promise<T>,
+  maxRetries: number = GEMINI_RATE_LIMITS.defaultRetries,
+  baseDelayMs: number = GEMINI_RATE_LIMITS.baseBackoffMs,
+  waitFn: (ms: number) => Promise<void> = sleep,
+  telemetryRef?: RetryTelemetryRef,
+): Promise<RetryTelemetryResult<T>> {
+  const totalStart = Date.now();
+  let lastError: unknown;
+  let retryCount = 0;
+  let retryWaitMs = 0;
+  let failedAttemptDurationMs = 0;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const attemptStart = Date.now();
+    try {
+      const value = await fn();
+      const lastAttemptDurationMs = Math.max(0, Date.now() - attemptStart);
+      if (telemetryRef) {
+        telemetryRef.retryCount += retryCount;
+        telemetryRef.retryWaitMs += retryWaitMs;
+        telemetryRef.failedAttemptDurationMs += failedAttemptDurationMs;
+        telemetryRef.lastAttemptDurationMs = lastAttemptDurationMs;
+      }
+      return {
+        value,
+        attemptCount: attempt + 1,
+        retryCount,
+        retryWaitMs,
+        failedAttemptDurationMs,
+        lastAttemptDurationMs,
+        totalDurationMs: Math.max(0, Date.now() - totalStart),
+      };
+    } catch (err) {
+      const attemptDuration = Math.max(0, Date.now() - attemptStart);
+      failedAttemptDurationMs += attemptDuration;
+      lastError = err;
+      if (attempt === maxRetries || !isRetryableError(err)) {
+        if (telemetryRef) {
+          telemetryRef.retryCount += retryCount;
+          telemetryRef.retryWaitMs += retryWaitMs;
+          telemetryRef.failedAttemptDurationMs += failedAttemptDurationMs;
+          telemetryRef.lastAttemptDurationMs = attemptDuration;
+        }
+        throw err;
+      }
+      retryCount += 1;
+      const jitter = Math.floor(Math.random() * Math.min(250, Math.max(10, Math.floor(baseDelayMs * 0.25))));
+      const expDelay = baseDelayMs * Math.pow(2, attempt) + jitter;
+      const hintDelay = parseRetryDelayMs(err);
+      const delay = hintDelay ? Math.min(20000, Math.max(hintDelay, expDelay)) : Math.min(12000, expDelay);
+      const waitStart = Date.now();
+      await waitFn(delay);
+      const actualWait = Date.now() - waitStart;
+      retryWaitMs += actualWait > 0 ? actualWait : delay;
+    }
+  }
+  throw lastError;
+}
+
 export async function withRetry<T>(
   fn: () => Promise<T>,
   maxRetries: number = GEMINI_RATE_LIMITS.defaultRetries,
   baseDelayMs: number = GEMINI_RATE_LIMITS.baseBackoffMs,
   waitFn: (ms: number) => Promise<void> = sleep,
 ): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastError = err;
-      if (attempt === maxRetries || !isRetryableError(err)) {
-        throw err;
-      }
-      const jitter = Math.floor(Math.random() * Math.min(250, Math.max(10, Math.floor(baseDelayMs * 0.25))));
-      const expDelay = baseDelayMs * Math.pow(2, attempt) + jitter;
-      const hintDelay = parseRetryDelayMs(err);
-      const delay = hintDelay ? Math.min(20000, Math.max(hintDelay, expDelay)) : Math.min(12000, expDelay);
-      await waitFn(delay);
-    }
-  }
-  throw lastError;
+  const res = await withRetryTelemetry(fn, maxRetries, baseDelayMs, waitFn);
+  return res.value;
 }
 
 export async function executeWithModelFallback<T>(params: {
@@ -725,78 +793,109 @@ export async function generateStructuredJson<T>(
   const timeoutMs = options.timeoutMs ?? 25000;
   const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
   const startedAt = Date.now();
-
-  const exec = await executeWithModelFallback({
-    requestedModel: options.model,
-    defaultModel: DEFAULT_REASONING_MODEL,
-    allowFallback: options.allowFallback ?? true,
-    run: (activeModel) =>
-      withRetry(async () => {
-        const config: Record<string, unknown> = {
-          systemInstruction: options.systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: options.responseSchema,
-        };
-        if (typeof options.temperature === 'number') {
-          config.temperature = options.temperature;
-        }
-        if (options.thinkingLevel && activeModel.startsWith('gemini-4')) {
-          config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
-        }
-
-        assertGlobalDailyBudgetNotExceeded();
-        assertServerModelNotExhausted(activeModel);
-        recordGeminiSdkAttempt(activeModel);
-        let response: GenerateContentResponse;
-        try {
-          response = await withTimeout(
-            ai.models.generateContent({
-              model: activeModel,
-              contents: options.prompt,
-              config,
-            }),
-            timeoutMs,
-            `Gemini generateContent (${activeModel})`,
-          );
-          recordGeminiSdkSuccess();
-        } catch (sdkErr) {
-          recordGeminiSdkError(sdkErr, activeModel);
-          throw sdkErr;
-        }
-
-        const rawText = (response.text ?? '').trim();
-        if (!rawText) {
-          throw new GeminiClientError('Gemini returned an empty structured response.', 502, true);
-        }
-
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {
-          throw new GeminiClientError(
-            `Gemini returned malformed JSON: ${rawText.slice(0, 160)}`,
-            502,
-            true,
-          );
-        }
-
-        const validated = options.validate ? options.validate(parsed) : (parsed as T);
-        return {
-          data: validated,
-          usage: extractUsage(response),
-        };
-      }, maxRetries),
-  });
-
-  return {
-    data: exec.result.data,
-    usage: exec.result.usage,
-    model: exec.actualModel,
-    requestedModel: exec.requestedModel,
-    usedFallbackModel: exec.usedFallbackModel,
-    fallbackError: exec.fallbackError,
-    durationMs: Math.max(0, Date.now() - startedAt),
+  const localTelemetry: RetryTelemetryRef = {
+    retryCount: 0,
+    retryWaitMs: 0,
+    failedAttemptDurationMs: 0,
+    lastAttemptDurationMs: 0,
   };
+
+  try {
+    const exec = await executeWithModelFallback({
+      requestedModel: options.model,
+      defaultModel: DEFAULT_REASONING_MODEL,
+      allowFallback: options.allowFallback ?? true,
+      run: (activeModel) =>
+        withRetryTelemetry(
+          async () => {
+            const config: Record<string, unknown> = {
+              systemInstruction: options.systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: options.responseSchema,
+            };
+            if (typeof options.temperature === 'number') {
+              config.temperature = options.temperature;
+            }
+            if (options.thinkingLevel && activeModel.startsWith('gemini-4')) {
+              config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
+            }
+
+            assertGlobalDailyBudgetNotExceeded();
+            assertServerModelNotExhausted(activeModel);
+            recordGeminiSdkAttempt(activeModel);
+            let response: GenerateContentResponse;
+            try {
+              response = await withTimeout(
+                ai.models.generateContent({
+                  model: activeModel,
+                  contents: options.prompt,
+                  config,
+                }),
+                timeoutMs,
+                `Gemini generateContent (${activeModel})`,
+              );
+              recordGeminiSdkSuccess();
+            } catch (sdkErr) {
+              recordGeminiSdkError(sdkErr, activeModel);
+              throw sdkErr;
+            }
+
+            const rawText = (response.text ?? '').trim();
+            if (!rawText) {
+              throw new GeminiClientError('Gemini returned an empty structured response.', 502, true);
+            }
+
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(rawText);
+            } catch {
+              throw new GeminiClientError(
+                `Gemini returned malformed JSON: ${rawText.slice(0, 160)}`,
+                502,
+                true,
+              );
+            }
+
+            const validated = options.validate ? options.validate(parsed) : (parsed as T);
+            return {
+              data: validated,
+              usage: extractUsage(response),
+            };
+          },
+          maxRetries,
+          GEMINI_RATE_LIMITS.baseBackoffMs,
+          sleep,
+          localTelemetry,
+        ),
+    });
+
+    const totalDuration = Math.max(0, Date.now() - startedAt);
+    const finalAttemptLatencyMs = Math.max(
+      1,
+      exec.result.lastAttemptDurationMs || totalDuration - localTelemetry.retryWaitMs - localTelemetry.failedAttemptDurationMs,
+    );
+
+    return {
+      data: exec.result.value.data,
+      usage: exec.result.value.usage,
+      model: exec.actualModel,
+      requestedModel: exec.requestedModel,
+      usedFallbackModel: exec.usedFallbackModel,
+      fallbackError: exec.fallbackError,
+      durationMs: totalDuration,
+      finalAttemptLatencyMs,
+      retryCount: localTelemetry.retryCount,
+      retryWaitMs: localTelemetry.retryWaitMs,
+      failedAttemptDurationMs: localTelemetry.failedAttemptDurationMs,
+    };
+  } finally {
+    if (options.telemetryRef) {
+      options.telemetryRef.retryCount += localTelemetry.retryCount;
+      options.telemetryRef.retryWaitMs += localTelemetry.retryWaitMs;
+      options.telemetryRef.failedAttemptDurationMs += localTelemetry.failedAttemptDurationMs;
+      options.telemetryRef.lastAttemptDurationMs = localTelemetry.lastAttemptDurationMs;
+    }
+  }
 }
 
 export async function generateFunctionCallingTurn(
@@ -809,68 +908,103 @@ export async function generateFunctionCallingTurn(
   usedFallbackModel: boolean;
   fallbackError?: string;
   durationMs: number;
+  finalAttemptLatencyMs: number;
+  retryCount: number;
+  retryWaitMs: number;
+  failedAttemptDurationMs: number;
 }> {
   const ai = getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 25000;
   const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
   const startedAt = Date.now();
-
-  const exec = await executeWithModelFallback({
-    requestedModel: options.model,
-    defaultModel: DEFAULT_REASONING_MODEL,
-    allowFallback: options.allowFallback ?? true,
-    run: (activeModel) =>
-      withRetry(async () => {
-        const config: Record<string, unknown> = {
-          systemInstruction: options.systemInstruction,
-          tools:
-            options.functionDeclarations.length > 0
-              ? [{ functionDeclarations: options.functionDeclarations }]
-              : undefined,
-        };
-        if (typeof options.temperature === 'number') {
-          config.temperature = options.temperature;
-        }
-        if (options.thinkingLevel && activeModel.startsWith('gemini-4')) {
-          config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
-        }
-
-        assertGlobalDailyBudgetNotExceeded();
-        assertServerModelNotExhausted(activeModel);
-        recordGeminiSdkAttempt(activeModel);
-        let response: GenerateContentResponse;
-        try {
-          response = await withTimeout(
-            ai.models.generateContent({
-              model: activeModel,
-              contents: options.contents,
-              config,
-            }),
-            timeoutMs,
-            `Gemini tool turn (${activeModel})`,
-          );
-          recordGeminiSdkSuccess();
-        } catch (sdkErr) {
-          recordGeminiSdkError(sdkErr, activeModel);
-          throw sdkErr;
-        }
-
-        return {
-          response,
-          usage: extractUsage(response),
-        };
-      }, maxRetries),
-  });
-
-  return {
-    response: exec.result.response,
-    usage: exec.result.usage,
-    model: exec.actualModel,
-    requestedModel: exec.requestedModel,
-    usedFallbackModel: exec.usedFallbackModel,
-    fallbackError: exec.fallbackError,
-    durationMs: Math.max(0, Date.now() - startedAt),
+  const localTelemetry: RetryTelemetryRef = {
+    retryCount: 0,
+    retryWaitMs: 0,
+    failedAttemptDurationMs: 0,
+    lastAttemptDurationMs: 0,
   };
+
+  try {
+    const exec = await executeWithModelFallback({
+      requestedModel: options.model,
+      defaultModel: DEFAULT_REASONING_MODEL,
+      allowFallback: options.allowFallback ?? true,
+      run: (activeModel) =>
+        withRetryTelemetry(
+          async () => {
+            const config: Record<string, unknown> = {
+              systemInstruction: options.systemInstruction,
+              tools:
+                options.functionDeclarations.length > 0
+                  ? [{ functionDeclarations: options.functionDeclarations }]
+                  : undefined,
+            };
+            if (typeof options.temperature === 'number') {
+              config.temperature = options.temperature;
+            }
+            if (options.thinkingLevel && activeModel.startsWith('gemini-4')) {
+              config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
+            }
+
+            assertGlobalDailyBudgetNotExceeded();
+            assertServerModelNotExhausted(activeModel);
+            recordGeminiSdkAttempt(activeModel);
+            let response: GenerateContentResponse;
+            try {
+              response = await withTimeout(
+                ai.models.generateContent({
+                  model: activeModel,
+                  contents: options.contents,
+                  config,
+                }),
+                timeoutMs,
+                `Gemini tool turn (${activeModel})`,
+              );
+              recordGeminiSdkSuccess();
+            } catch (sdkErr) {
+              recordGeminiSdkError(sdkErr, activeModel);
+              throw sdkErr;
+            }
+
+            return {
+              response,
+              usage: extractUsage(response),
+            };
+          },
+          maxRetries,
+          GEMINI_RATE_LIMITS.baseBackoffMs,
+          sleep,
+          localTelemetry,
+        ),
+    });
+
+    const totalDuration = Math.max(0, Date.now() - startedAt);
+    const finalAttemptLatencyMs = Math.max(
+      1,
+      exec.result.lastAttemptDurationMs || totalDuration - localTelemetry.retryWaitMs - localTelemetry.failedAttemptDurationMs,
+    );
+
+    return {
+      response: exec.result.value.response,
+      usage: exec.result.value.usage,
+      model: exec.actualModel,
+      requestedModel: exec.requestedModel,
+      usedFallbackModel: exec.usedFallbackModel,
+      fallbackError: exec.fallbackError,
+      durationMs: totalDuration,
+      finalAttemptLatencyMs,
+      retryCount: localTelemetry.retryCount,
+      retryWaitMs: localTelemetry.retryWaitMs,
+      failedAttemptDurationMs: localTelemetry.failedAttemptDurationMs,
+    };
+  } finally {
+    if (options.telemetryRef) {
+      options.telemetryRef.retryCount += localTelemetry.retryCount;
+      options.telemetryRef.retryWaitMs += localTelemetry.retryWaitMs;
+      options.telemetryRef.failedAttemptDurationMs += localTelemetry.failedAttemptDurationMs;
+      options.telemetryRef.lastAttemptDurationMs = localTelemetry.lastAttemptDurationMs;
+    }
+  }
 }
 
 export async function embedTexts(

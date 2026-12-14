@@ -64,6 +64,12 @@ const KNOWN_MALICIOUS_DOMAINS: Record<
     confidence: 0.97,
     firstSeen: '2026-10-28',
   },
+  'harborline-logistics.com': {
+    campaign: 'HarborLine-Freight-Phish',
+    tags: ['newly-registered-domain', 'supply-chain-lure', 'credential-harvesting'],
+    confidence: 0.93,
+    firstSeen: '2026-12-09',
+  },
 };
 
 const KNOWN_MALICIOUS_IPS: Record<
@@ -94,6 +100,12 @@ const KNOWN_MALICIOUS_IPS: Record<
     tags: ['exfil-staging', 'c2'],
     confidence: 0.88,
   },
+  '193.32.162.89': {
+    campaign: 'Residential-Proxy-SessionHijack',
+    asn: 'AS398121 Proxy-Relay-EU',
+    tags: ['session-hijack', 'token-replay', 'residential-proxy'],
+    confidence: 0.91,
+  },
 };
 
 const KNOWN_SAFE_DOMAINS = new Set([
@@ -106,7 +118,45 @@ const KNOWN_SAFE_DOMAINS = new Set([
   's3.us-west-2.amazonaws.com',
   'amazonaws.com',
   'cloudsecweekly.org',
+  'telemetry.clearview-analytics.com',
+  'clearbooks-cloud.io',
+  'authshield-sso.net',
+  'coupa-payables.net',
+  'vault-sync.b2b-escrow.org',
+  'training-sim.knowbe4-corp.net',
+  'sentinelcorp-it.net',
+  'ironclad-esign.org',
 ]);
+
+const KNOWN_SAFE_IPS: Record<string, { tags: string[]; firstSeen: string }> = {
+  '208.84.112.19': {
+    tags: ['allowlisted-corporate-vpn', 'sanctioned-zscaler-egress'],
+    firstSeen: '2025-06-14',
+  },
+};
+
+const KNOWN_SAFE_HASH_PREFIXES = ['8a4d2c11f90e'];
+const KNOWN_MALICIOUS_HASH_PREFIXES: Array<{
+  prefix: string;
+  campaign: string;
+  tags: string[];
+}> = [
+  {
+    prefix: 'a4b8c9d0',
+    campaign: 'InvoiceLoader / EncodedPowerShell Dropper',
+    tags: ['trojan-downloader', 'edr-blocked'],
+  },
+  {
+    prefix: '9f86d081',
+    campaign: 'InvoiceLoader / EncodedPowerShell Dropper',
+    tags: ['trojan-downloader', 'edr-blocked'],
+  },
+  {
+    prefix: 'c7e21b90',
+    campaign: 'CredentialStealer-Bin',
+    tags: ['infostealer', 'revoked-signature', 'edr-flagged'],
+  },
+];
 
 function inferIndicatorType(indicator: string): ThreatIntelMatch['indicatorType'] {
   const clean = indicator.trim().toLowerCase();
@@ -135,14 +185,20 @@ export function lookupSimulatedThreatIntel(indicator: string): ThreatIntelMatch 
         feedName: 'Sentinel-Sim-TI (Static Simulation Feed)',
       };
     }
-    if (clean.startsWith('10.') || clean.startsWith('172.16.') || clean.startsWith('198.51.100.')) {
+    const safeIp = KNOWN_SAFE_IPS[clean];
+    if (
+      safeIp ||
+      clean.startsWith('10.') ||
+      clean.startsWith('172.16.') ||
+      clean.startsWith('198.51.100.')
+    ) {
       return {
         indicator: clean,
         indicatorType: 'ip',
         verdict: 'benign',
         confidence: 0.92,
-        tags: ['corporate-egress', 'internal-rfc1918'],
-        firstSeen: '2025-01-01',
+        tags: safeIp ? safeIp.tags : ['corporate-egress', 'internal-rfc1918'],
+        firstSeen: safeIp ? safeIp.firstSeen : '2025-01-01',
         simulated: true,
         feedName: 'Sentinel-Sim-TI (Static Simulation Feed)',
       };
@@ -160,15 +216,29 @@ export function lookupSimulatedThreatIntel(indicator: string): ThreatIntelMatch 
   }
 
   if (type === 'hash') {
-    if (clean.startsWith('a4b8c9d0') || clean.startsWith('9f86d081')) {
+    const malHash = KNOWN_MALICIOUS_HASH_PREFIXES.find((h) => clean.startsWith(h.prefix));
+    if (malHash) {
       return {
         indicator: clean,
         indicatorType: 'hash',
         verdict: 'malicious',
         confidence: 0.95,
-        threatActorOrCampaign: 'InvoiceLoader / EncodedPowerShell Dropper',
-        tags: ['trojan-downloader', 'edr-blocked'],
+        threatActorOrCampaign: malHash.campaign,
+        tags: malHash.tags,
         firstSeen: '2026-11-01',
+        simulated: true,
+        feedName: 'Sentinel-Sim-TI (Static Simulation Feed)',
+      };
+    }
+    if (KNOWN_SAFE_HASH_PREFIXES.some((prefix) => clean.startsWith(prefix))) {
+      return {
+        indicator: clean,
+        indicatorType: 'hash',
+        verdict: 'benign',
+        confidence: 0.95,
+        threatActorOrCampaign: 'Signed Telemetry Agent (ClearView Analytics)',
+        tags: ['verified-telemetry-publisher', 'allowlisted-binary'],
+        firstSeen: '2024-09-12',
         simulated: true,
         feedName: 'Sentinel-Sim-TI (Static Simulation Feed)',
       };
@@ -268,16 +338,16 @@ export function checkSimulatedUrlReputation(url: string): {
 
   if (intel.verdict === 'malicious') {
     reputation = 'malicious';
-    domainAgeDays = 9;
+    domainAgeDays = staticCheck.hostname === 'harborline-logistics.com' ? 4 : 9;
     category = 'Credential Phishing / Malware Distribution';
+  } else if (intel.verdict === 'benign') {
+    reputation = 'clean';
+    domainAgeDays = staticCheck.hostname === 'telemetry.clearview-analytics.com' ? 2140 : 1850;
+    category = 'Verified Allowlisted Vendor / Corporate Infrastructure';
   } else if (intel.verdict === 'suspicious' || staticCheck.flags.length > 0) {
     reputation = 'suspicious';
     domainAgeDays = 14;
     category = 'Newly Registered / Lookalike Infrastructure';
-  } else if (intel.verdict === 'benign') {
-    reputation = 'clean';
-    domainAgeDays = 1850;
-    category = 'Verified SaaS / Corporate Infrastructure';
   }
 
   return {
@@ -296,6 +366,153 @@ export function checkSimulatedUrlReputation(url: string): {
   };
 }
 
+export const SEEDED_HISTORICAL_CASES: SecurityCase[] = [
+  {
+    id: 'CASE-HIST-401',
+    alertId: 'HIST-LOG-01',
+    title: 'Repeated invoice redirection phishing from k.morales@apex-freight-billing.com',
+    createdAt: '2026-10-18T14:22:00.000Z',
+    updatedAt: '2026-10-18T15:10:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'High',
+    verdict: 'Phishing',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'Confirmed repeat sender k.morales@apex-freight-billing.com impersonated logistics billing contacts across two prior AP incidents.',
+      verdict: 'Phishing',
+      severity: 'High',
+      confidence: 0.94,
+      timeline: [],
+      entities: {
+        senders: ['k.morales@apex-freight-billing.com'],
+        replyTo: [],
+        urls: [],
+        domains: ['apex-freight-billing.com'],
+        ips: [],
+        users: [],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Repeat invoice fraud sender.',
+      recommendedActions: [],
+    },
+  },
+  {
+    id: 'CASE-HIST-402',
+    alertId: 'HIST-LOG-02',
+    title: 'Confirmed session-token replay activity originating from IP 146.70.118.45',
+    createdAt: '2026-11-04T09:15:00.000Z',
+    updatedAt: '2026-11-04T10:05:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'Critical',
+    verdict: 'Phishing',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'IP 146.70.118.45 was verified in prior incident review as a compromised session-replay proxy node used after AiTM cookie theft.',
+      verdict: 'Phishing',
+      severity: 'Critical',
+      confidence: 0.95,
+      timeline: [],
+      entities: {
+        senders: [],
+        replyTo: [],
+        urls: [],
+        domains: [],
+        ips: ['146.70.118.45'],
+        users: [],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Prior compromised proxy node.',
+      recommendedActions: [],
+    },
+  },
+  {
+    id: 'CASE-HIST-403',
+    alertId: 'HIST-LOG-03',
+    title: 'Prior BEC payroll-diversion attempt via nordic-payroll-services.com',
+    createdAt: '2026-11-19T11:40:00.000Z',
+    updatedAt: '2026-11-19T12:15:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'High',
+    verdict: 'Phishing',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'Messages from support@nordic-payroll-services.com previously attempted HR direct-deposit redirection while spoofing legitimate vendor correspondence.',
+      verdict: 'Phishing',
+      severity: 'High',
+      confidence: 0.92,
+      timeline: [],
+      entities: {
+        senders: ['support@nordic-payroll-services.com'],
+        replyTo: [],
+        urls: [],
+        domains: ['nordic-payroll-services.com'],
+        ips: [],
+        users: [],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Repeat spoofed payroll domain.',
+      recommendedActions: [],
+    },
+  },
+  {
+    id: 'CASE-HIST-404',
+    alertId: 'HIST-LOG-04',
+    title: 'Authorized recurring overnight ETL sync for svc-warehouse-etl@sentinelcorp.com',
+    createdAt: '2026-11-25T03:30:00.000Z',
+    updatedAt: '2026-11-25T08:45:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'Low',
+    verdict: 'Legit',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'Verified benign: svc-warehouse-etl@sentinelcorp.com runs scheduled 02:15 UTC finance warehouse exports to analytics-lake.northwind-bi.net under approved CAB ticket.',
+      verdict: 'Legit',
+      severity: 'Low',
+      confidence: 0.96,
+      timeline: [],
+      entities: {
+        senders: ['svc-warehouse-etl@sentinelcorp.com'],
+        replyTo: [],
+        urls: [],
+        domains: ['analytics-lake.northwind-bi.net'],
+        ips: [],
+        users: ['svc-warehouse-etl@sentinelcorp.com'],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Approved recurring automation.',
+      recommendedActions: [],
+    },
+  },
+];
+
 export function queryCaseHistoryRecords(
   query: string,
   cases: SecurityCase[] = [],
@@ -313,23 +530,34 @@ export function queryCaseHistoryRecords(
     matchReason: string;
   }>;
 } {
+  const combinedCases: SecurityCase[] = [...cases];
+  const seenIds = new Set(cases.map((c) => c.id));
+  for (const seeded of SEEDED_HISTORICAL_CASES) {
+    if (!seenIds.has(seeded.id)) {
+      combinedCases.push(seeded);
+    }
+  }
+
   const terms = query
     .toLowerCase()
     .split(/[\s,;]+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 3);
 
-  if (terms.length === 0 || cases.length === 0) {
+  if (terms.length === 0 || combinedCases.length === 0) {
     return { query, matchedCount: 0, matches: [] };
   }
 
-  const scored = cases
+  const scored = combinedCases
     .map((c) => {
       const text = [
         c.id,
         c.alertId,
         c.title,
         c.report?.executiveSummary ?? '',
+        ...(c.report?.entities.senders ?? []),
+        ...(c.report?.entities.domains ?? []),
+        ...(c.report?.entities.ips ?? []),
         ...(c.deterministicAnalysis?.entities.senders ?? []),
         ...(c.deterministicAnalysis?.entities.domains ?? []),
         ...(c.deterministicAnalysis?.entities.ips ?? []),

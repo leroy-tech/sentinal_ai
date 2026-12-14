@@ -105,14 +105,21 @@ export interface LLMAnalysisResult {
   isRecordedDemo?: boolean;
 }
 
-export type AlertDifficulty = 'easy' | 'medium' | 'hard';
+export type AlertDifficulty = 'easy' | 'medium' | 'hard' | 'context-dependent';
+
+export type DecidingEvidenceSource =
+  | 'knowledge_base'
+  | 'threat_intel_or_case_history'
+  | 'allowlist_context';
 
 export interface SecurityAlert {
   id: string;
+  templateId?: string;
   title: string;
   type: AlertType;
   category: string;
   difficulty: AlertDifficulty;
+  decidingEvidenceSource?: DecidingEvidenceSource;
   source: string;
   timestamp: string;
   severity: Severity;
@@ -460,6 +467,10 @@ export interface RagBenchmarkRun {
 export type FailureMode =
   | 'wrong_tool'
   | 'looping_agent'
+  | 'quota_429'
+  | 'model_not_found'
+  | 'auth_error'
+  | 'server_error'
   | 'timeout'
   | 'malformed_output'
   | 'contradictory_agents'
@@ -467,11 +478,14 @@ export type FailureMode =
 
 export type EvalArchitecture = 'plain_llm' | 'single_agent' | 'multi_agent';
 
+export type EvalSamplePreset = 'standard' | 'context_dependent' | 'hard_plus_context';
+
 export interface EvalConfig {
   id: string;
   name: string;
   architecture: EvalArchitecture;
   model: string;
+  samplePreset?: EvalSamplePreset;
   promptsVersion?: string;
   chunkSize?: number;
   temperature?: number;
@@ -479,6 +493,8 @@ export interface EvalConfig {
   callDelayMs?: number;
   freeTierMode?: boolean;
   repeatCount: number;
+  enableJudge?: boolean;
+  judgeSampleSize?: number;
   inputCostPerMillion: number;
   outputCostPerMillion: number;
 }
@@ -493,22 +509,91 @@ export interface DifficultyMetrics {
   confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
 }
 
+export interface ClassificationRateSummary {
+  accuracy: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+}
+
+export interface EvalCostAssumptions {
+  inputCostPerMillion: number;
+  outputCostPerMillion: number;
+  includesJudgeTokens: boolean;
+  includesRetryTokens: boolean;
+  includesEmbeddingTokens: boolean;
+  judgeInputTokens?: number;
+  judgeOutputTokens?: number;
+  judgeCostUsd?: number;
+  note: string;
+}
+
+export interface EvalDatasetComposition {
+  total: number;
+  truePositives: number;
+  falsePositives: number;
+  easy: number;
+  medium: number;
+  hard: number;
+  contextDependent?: number;
+  standardSummary?: {
+    total: number;
+    truePositives: number;
+    falsePositives: number;
+    easy: number;
+    medium: number;
+    hard: number;
+  };
+  contextDependentSummary?: {
+    total: number;
+    truePositives: number;
+    falsePositives: number;
+    knowledgeBase: number;
+    threatIntelOrCaseHistory: number;
+    allowlistContext: number;
+  };
+  requestedCount?: number;
+  uniqueCorpusCount?: number;
+  wasCapped?: boolean;
+  capReason?: string;
+}
+
 export interface EvalMetrics {
   accuracy: number;
   precision: number;
   recall: number;
   f1: number;
   confusionMatrix: { tp: number; fp: number; tn: number; fn: number };
+  suspiciousCount?: number;
+  suspiciousTotalCount?: number;
+  metricsSuspiciousAsPositive?: ClassificationRateSummary;
+  metricsSuspiciousAsNegative?: ClassificationRateSummary;
   byDifficulty?: Record<AlertDifficulty, DifficultyMetrics>;
+  standardCorpusMetrics?: ClassificationRateSummary & { count: number };
+  contextDependentMetrics?: DifficultyMetrics;
   consistencyRate: number;
   p50LatencyMs: number;
   p95LatencyMs: number;
   avgLatencyMs: number;
+  p50LatencyExcludingRetriesMs?: number;
+  p95LatencyExcludingRetriesMs?: number;
+  avgLatencyExcludingRetriesMs?: number;
+  retriedAlertsCount?: number;
+  totalRetryCount?: number;
+  totalRetryWaitMs?: number;
   latencyVarianceMs2?: number;
   latencyStdDevMs?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCostUsd: number;
+  cleanInputTokens?: number;
+  cleanOutputTokens?: number;
+  cleanCostUsd?: number;
+  contaminatedInputTokens?: number;
+  contaminatedOutputTokens?: number;
+  contaminatedCostUsd?: number;
+  costAssumptions?: EvalCostAssumptions;
   costVarianceUsd2?: number;
   costStdDevUsd?: number;
   throughputPerMin: number;
@@ -525,11 +610,15 @@ export interface EvalAlertOutcome {
   title: string;
   category: string;
   difficulty: AlertDifficulty;
+  decidingEvidenceSource?: DecidingEvidenceSource;
   groundTruth: GroundTruthLabel;
   predictedVerdict: Verdict;
   predictedPositive: boolean;
   correct: boolean;
   latencyMs: number;
+  finalAttemptLatencyMs?: number;
+  retryCount?: number;
+  retryWaitMs?: number;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -555,6 +644,7 @@ export interface EvalRunResult {
   excludedAlertIds?: string[];
   fallbackModelCount?: number;
   deterministicFallbackCount?: number;
+  sampleComposition?: EvalDatasetComposition;
   metrics: EvalMetrics;
   falsePositives: string[];
   falseNegatives: string[];
@@ -569,6 +659,9 @@ export interface EvalRunResult {
   judgeSampleCount?: number;
   judgeModel?: string;
   judgeFallbackError?: string;
+  judgeInputTokens?: number;
+  judgeOutputTokens?: number;
+  judgeCostUsd?: number;
   wallTimeMs?: number;
   freeTierMode?: boolean;
   isRecordedDemo?: boolean;

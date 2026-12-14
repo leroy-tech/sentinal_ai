@@ -28,6 +28,7 @@ import type {
   EvalArchitecture,
   EvalConfig,
   EvalRunResult,
+  EvalSamplePreset,
   ExecutionTrace,
   FailureMode,
   SecurityAlert,
@@ -37,18 +38,29 @@ import {
   aggregateFailureModes,
   ALL_FAILURE_MODES,
   ARCHITECTURE_LABELS,
+  auditComparisonFairness,
   buildEvalRunsCsv,
+  computeDatasetComposition,
+  deduplicateAlertsByTemplate,
   type EvalAttemptRecord,
   FAILURE_MODE_LABELS,
   finalizeEvalRunFromAttempts,
   getLatestByArchitecture,
-  selectBalancedEvalSample,
+  selectEvalSampleByPresetWithMeta,
   SENTINEL_PROMPTS_VERSION,
 } from './evalMetrics';
+import {
+  getContextDependentAlerts,
+  getUniqueBuiltInAlerts,
+} from '../alerts/sampleAlertGenerator';
 import { TraceWaterfallPanel } from './TraceWaterfallPanel';
 import { ResearchNotesPanel } from './ResearchNotesPanel';
 import { RagQualityBenchmarkPanel } from '../knowledge/RagQualityBenchmarkPanel';
-import { assertApiStreamReady, formatFriendlyApiError } from '../../utils/apiResponse';
+import {
+  assertApiStreamReady,
+  formatFriendlyApiError,
+  parseApiJson,
+} from '../../utils/apiResponse';
 import { buildDemoEvalRunForArch } from '../../core/recordedDemoData';
 import {
   computePercentOfRemainingBudget,
@@ -75,6 +87,7 @@ interface EvalCheckpointState {
   startedAt: string;
   architectures: EvalArchitecture[];
   sampleAlerts: SecurityAlert[];
+  samplePreset?: EvalSamplePreset;
   evalChunkSize: number;
   model: string;
   promptsVersion: string;
@@ -84,6 +97,8 @@ interface EvalCheckpointState {
   callDelayMs: number;
   freeTierMode: boolean;
   repeatCount: number;
+  enableJudge: boolean;
+  judgeSampleSize: number;
   pricing: { inputCostPerMillion: number; outputCostPerMillion: number };
   tasks: EvalChunkTask[];
   nextTaskIndex: number;
@@ -96,6 +111,10 @@ interface EvalCheckpointState {
         scores?: { evidenceSupport: number; completeness: number; clarity: number };
         sampleCount?: number;
         judgeModel?: string;
+        judgeFallbackError?: string;
+        judgeInputTokens?: number;
+        judgeOutputTokens?: number;
+        judgeCostUsd?: number;
       }
     >
   >;
@@ -190,6 +209,7 @@ export function EvaluationObservabilityView() {
   >(evaluationInitialTab);
 
   // Reproducible experiment settings
+  const [samplePreset, setSamplePreset] = useState<EvalSamplePreset>('standard');
   const [sampleSize, setSampleSize] = useState<number>(10);
   const [evalChunkSize, setEvalChunkSize] = useState<number>(10);
   const [model, setModel] = useState<string>(GEMINI_MODELS.lite);
@@ -202,6 +222,8 @@ export function EvaluationObservabilityView() {
   const [repeatCount, setRepeatCount] = useState<number>(1);
   const [temperature, setTemperature] = useState<number>(0);
   const [chunkSize, setChunkSize] = useState<number>(800);
+  const [enableJudge, setEnableJudge] = useState<boolean>(false);
+  const [judgeSampleSize, setJudgeSampleSize] = useState<number>(10);
   const [singleArch, setSingleArch] = useState<EvalArchitecture>('multi_agent');
   const [selectedRunId, setSelectedRunId] = useState<string>('');
 
@@ -225,10 +247,38 @@ export function EvaluationObservabilityView() {
   } | null>(null);
   const pauseRequestedRef = useRef<boolean>(false);
 
-  const effectiveSamplePreview = workspace.freeTierMode
-    ? Math.min(sampleSize, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
-    : sampleSize;
-  const effectiveRepeatPreview = workspace.freeTierMode ? 1 : repeatCount;
+  const uniqueCorpusInfo = useMemo(() => {
+    const standardAlerts = workspace.alerts.filter((a) => a.difficulty !== 'context-dependent');
+    const uniquePool =
+      standardAlerts.length > 0
+        ? deduplicateAlertsByTemplate(standardAlerts)
+        : getUniqueBuiltInAlerts();
+    const composition = computeDatasetComposition(uniquePool);
+    const contextAlerts = getContextDependentAlerts();
+    const contextComposition = computeDatasetComposition(contextAlerts);
+    return { uniquePool, composition, contextAlerts, contextComposition };
+  }, [workspace.alerts]);
+
+  const samplePreviewMeta = useMemo(() => {
+    const selection = selectEvalSampleByPresetWithMeta(samplePreset, sampleSize, workspace.alerts);
+    const cappedByFreeTier =
+      !isDemoMode &&
+      workspace.freeTierMode &&
+      selection.alerts.length > GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts;
+    const effectiveAlerts = cappedByFreeTier
+      ? selection.alerts.slice(0, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
+      : selection.alerts;
+    const effectiveComposition = computeDatasetComposition(effectiveAlerts);
+    return {
+      ...selection,
+      effectiveAlerts,
+      effectiveComposition,
+      cappedByFreeTier,
+    };
+  }, [workspace.alerts, samplePreset, sampleSize, workspace.freeTierMode, isDemoMode]);
+
+  const effectiveSamplePreview = samplePreviewMeta.effectiveAlerts.length;
+  const effectiveRepeatPreview = !isDemoMode && workspace.freeTierMode ? 1 : repeatCount;
 
   const ablationEstimatedCalls = useMemo(
     () =>
@@ -236,8 +286,10 @@ export function EvaluationObservabilityView() {
         alertCount: effectiveSamplePreview,
         architectures: ['plain_llm', 'single_agent', 'multi_agent'],
         repeatCount: effectiveRepeatPreview,
+        enableJudge,
+        judgeSampleSize,
       }),
-    [effectiveSamplePreview, effectiveRepeatPreview],
+    [effectiveSamplePreview, effectiveRepeatPreview, enableJudge, judgeSampleSize],
   );
 
   const singleEstimatedCalls = useMemo(
@@ -246,27 +298,38 @@ export function EvaluationObservabilityView() {
         alertCount: effectiveSamplePreview,
         architectures: [singleArch],
         repeatCount: effectiveRepeatPreview,
+        enableJudge,
+        judgeSampleSize,
       }),
-    [effectiveSamplePreview, effectiveRepeatPreview, singleArch],
+    [effectiveSamplePreview, effectiveRepeatPreview, singleArch, enableJudge, judgeSampleSize],
   );
 
   const resumeEstimatedCalls = useMemo(() => {
     if (!checkpoint) return 0;
     let total = 0;
+    const remainingArchs = new Set<EvalArchitecture>();
     for (const task of checkpoint.tasks.slice(checkpoint.nextTaskIndex)) {
+      remainingArchs.add(task.arch);
       total += estimateEvaluationLiveCalls({
         alertCount: task.alertIds.length,
         architectures: [task.arch],
         repeatCount: 1,
-        skipJudge: !(task.rep === 1 && task.chunkIndex === 0),
+        enableJudge: false,
       });
+    }
+    if (checkpoint.enableJudge) {
+      for (const arch of remainingArchs) {
+        if (!checkpoint.judgeByArch[arch]) {
+          total += Math.min(checkpoint.judgeSampleSize ?? 10, checkpoint.sampleAlerts.length);
+        }
+      }
     }
     return total;
   }, [checkpoint]);
 
   const evalQuotaStatus = useMemo(
-    () => getModelQuotaStatus(model, { includeLiteJudge: true }),
-    [getModelQuotaStatus, model],
+    () => getModelQuotaStatus(model, { includeLiteJudge: enableJudge }),
+    [getModelQuotaStatus, model, enableJudge],
   );
   const evalRemainingBudget = evalQuotaStatus.remaining;
   const evalDailyBudget = evalQuotaStatus.limit;
@@ -274,10 +337,10 @@ export function EvaluationObservabilityView() {
   const evalBlockingExhaustion = useMemo(
     () =>
       findBlockingModelExhaustion(
-        getModelsUsedBySelection(model, { includeLiteJudge: true }),
+        getModelsUsedBySelection(model, { includeLiteJudge: enableJudge }),
         exhaustedModels,
       ),
-    [model, exhaustedModels],
+    [model, exhaustedModels, enableJudge],
   );
 
   const ablationOver80Percent = useMemo(
@@ -319,6 +382,11 @@ export function EvaluationObservabilityView() {
   const latestByArch = useMemo(
     () => getLatestByArchitecture(workspace.evalRuns),
     [workspace.evalRuns],
+  );
+
+  const comparisonFairness = useMemo(
+    () => auditComparisonFairness(latestByArch),
+    [latestByArch],
   );
 
   const inspectedRun: EvalRunResult | null = useMemo(() => {
@@ -370,7 +438,7 @@ export function EvaluationObservabilityView() {
         }
 
         const chunkBlocking = findBlockingModelExhaustion(
-          getModelsUsedBySelection(state.model, { includeLiteJudge: true }),
+          getModelsUsedBySelection(state.model, { includeLiteJudge: Boolean(state.enableJudge) }),
           readPersistedExhaustedModels(),
         );
         if (chunkBlocking) {
@@ -381,7 +449,9 @@ export function EvaluationObservabilityView() {
         const chunkAlerts = task.alertIds
           .map((id) => alertMap.get(id))
           .filter((a): a is SecurityAlert => Boolean(a));
-        const shouldRunJudge = task.rep === 1 && task.chunkIndex === 0;
+        const hasMoreTasksForArch = state.tasks
+          .slice(taskIdx + 1)
+          .some((t) => t.arch === task.arch);
         const taskStart = Date.now();
 
         setProgressText(
@@ -394,6 +464,7 @@ export function EvaluationObservabilityView() {
           body: JSON.stringify({
             alerts: chunkAlerts,
             architectures: [task.arch],
+            samplePreset: state.samplePreset ?? 'standard',
             model: state.model,
             promptsVersion: state.promptsVersion,
             chunkSize: state.ragChunkSize,
@@ -402,7 +473,8 @@ export function EvaluationObservabilityView() {
             callDelayMs: state.callDelayMs,
             freeTierMode: state.freeTierMode,
             repeatCount: 1,
-            skipJudge: !shouldRunJudge,
+            enableJudge: false,
+            skipJudge: true,
             caseDatabase: workspace.cases.slice(0, 20),
             knowledgeDocs: workspace.knowledgeDocs,
           }),
@@ -469,6 +541,9 @@ export function EvaluationObservabilityView() {
             predictedPositive: out.predictedPositive,
             explanation: out.explanationPreview ?? '',
             latencyMs: out.latencyMs,
+            finalAttemptLatencyMs: out.finalAttemptLatencyMs,
+            retryCount: out.retryCount,
+            retryWaitMs: out.retryWaitMs,
             inputTokens: out.inputTokens,
             outputTokens: out.outputTokens,
             trace: traceObj,
@@ -483,21 +558,116 @@ export function EvaluationObservabilityView() {
         const updatedArchAttempts = [...(state.attemptsByArch[task.arch] ?? []), ...newAttempts];
         const updatedWallMs = (state.wallTimeByArchMs[task.arch] ?? 0) + taskWallMs;
         const archRunId = state.runIdsByArch[task.arch] ?? `eval_${task.arch}_${state.jobId}`;
-        const existingJudge = state.judgeByArch[task.arch];
-        const nextJudge =
-          shouldRunJudge && chunkEvalRun.metrics.judgeScores
-            ? {
-                scores: chunkEvalRun.metrics.judgeScores,
-                sampleCount: chunkEvalRun.judgeSampleCount,
-                judgeModel: chunkEvalRun.judgeModel,
+        let nextJudge = state.judgeByArch[task.arch];
+
+        // Run opt-in blind LLM-as-Judge once per architecture AFTER all chunks finish, using ONLY CLEAN outcomes across ALL chunks
+        if (!hasMoreTasksForArch && state.enableJudge) {
+          const groupedPrimary = new Map<string, EvalAttemptRecord[]>();
+          for (const rec of updatedArchAttempts) {
+            const arr = groupedPrimary.get(rec.alert.id) ?? [];
+            arr.push(rec);
+            groupedPrimary.set(rec.alert.id, arr);
+          }
+          const cleanOutcomesPool: Array<{
+            alert: SecurityAlert;
+            verdict: EvalAttemptRecord['verdict'];
+            explanation: string;
+          }> = [];
+          for (const list of groupedPrimary.values()) {
+            const anyContam = list.some(
+              (item) => item.usedFallbackModel || item.deterministicFallbackUsed,
+            );
+            if (!anyContam && list[0]) {
+              cleanOutcomesPool.push({
+                alert: list[0].alert,
+                verdict: list[0].verdict,
+                explanation: list[0].explanation,
+              });
+            }
+          }
+
+          if (cleanOutcomesPool.length > 0) {
+            setProgressText(
+              `Scoring ${Math.min(state.judgeSampleSize ?? 10, cleanOutcomesPool.length)} clean ${ARCH_COLORS[task.arch].short} output(s) across all chunks with LLM-as-Judge...`,
+            );
+            try {
+              const judgeResp = await fetch('/api/evaluation/judge', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  outcomes: cleanOutcomesPool,
+                  sampleSize: state.judgeSampleSize ?? 10,
+                  temperature: state.temperature,
+                  callDelayMs: state.callDelayMs,
+                  inputCostPerMillion: state.pricing.inputCostPerMillion,
+                  outputCostPerMillion: state.pricing.outputCostPerMillion,
+                }),
+              });
+              const judgeJson = await parseApiJson<{
+                ok?: boolean;
+                error?: string;
+                scores?: { evidenceSupport: number; completeness: number; clarity: number };
+                sampleCount?: number;
+                judgeModel?: string;
+                judgeFallbackError?: string;
+                judgeInputTokens?: number;
+                judgeOutputTokens?: number;
+                judgeCostUsd?: number;
+              }>(judgeResp, '/api/evaluation/judge');
+
+              if (!judgeResp.ok || !judgeJson.ok) {
+                nextJudge = {
+                  scores: undefined,
+                  sampleCount: 0,
+                  judgeModel: GEMINI_MODELS.lite,
+                  judgeFallbackError: judgeJson.error ?? `HTTP ${judgeResp.status}`,
+                  judgeInputTokens: 0,
+                  judgeOutputTokens: 0,
+                  judgeCostUsd: 0,
+                };
+              } else {
+                nextJudge = {
+                  scores: judgeJson.scores,
+                  sampleCount: judgeJson.sampleCount ?? 0,
+                  judgeModel: judgeJson.judgeModel ?? GEMINI_MODELS.lite,
+                  judgeFallbackError: judgeJson.judgeFallbackError,
+                  judgeInputTokens: judgeJson.judgeInputTokens ?? 0,
+                  judgeOutputTokens: judgeJson.judgeOutputTokens ?? 0,
+                  judgeCostUsd: judgeJson.judgeCostUsd ?? 0,
+                };
               }
-            : existingJudge;
+            } catch (judgeErr) {
+              const jMsg = formatFriendlyApiError(judgeErr, 'LLM-as-Judge');
+              reportQuotaError(jMsg, GEMINI_MODELS.lite);
+              nextJudge = {
+                scores: undefined,
+                sampleCount: 0,
+                judgeModel: GEMINI_MODELS.lite,
+                judgeFallbackError: jMsg,
+                judgeInputTokens: 0,
+                judgeOutputTokens: 0,
+                judgeCostUsd: 0,
+              };
+            }
+          } else {
+            nextJudge = {
+              scores: undefined,
+              sampleCount: 0,
+              judgeModel: GEMINI_MODELS.lite,
+              judgeFallbackError: 'No clean non-contaminated outcomes available for judge scoring.',
+              judgeInputTokens: 0,
+              judgeOutputTokens: 0,
+              judgeCostUsd: 0,
+            };
+          }
+        }
 
         const evalConfig: EvalConfig = {
           id: `cfg_${task.arch}_${state.jobId}`,
           name: ARCHITECTURE_LABELS[task.arch],
           architecture: task.arch,
           model: state.model,
+          samplePreset: state.samplePreset ?? 'standard',
           promptsVersion: state.promptsVersion,
           chunkSize: state.ragChunkSize,
           temperature: state.temperature,
@@ -505,6 +675,8 @@ export function EvaluationObservabilityView() {
           callDelayMs: state.callDelayMs,
           freeTierMode: state.freeTierMode,
           repeatCount: state.repeatCount,
+          enableJudge: state.enableJudge,
+          judgeSampleSize: state.judgeSampleSize,
           inputCostPerMillion: state.pricing.inputCostPerMillion,
           outputCostPerMillion: state.pricing.outputCostPerMillion,
         };
@@ -517,8 +689,13 @@ export function EvaluationObservabilityView() {
           wallTimeMs: updatedWallMs,
           attemptResults: updatedArchAttempts,
           judgeScores: nextJudge?.scores,
-          judgeSampleCount: nextJudge?.sampleCount,
+          judgeSampleCount: nextJudge?.sampleCount ?? 0,
           judgeModel: nextJudge?.judgeModel,
+          judgeFallbackError: nextJudge?.judgeFallbackError,
+          judgeInputTokens: nextJudge?.judgeInputTokens,
+          judgeOutputTokens: nextJudge?.judgeOutputTokens,
+          judgeCostUsd: nextJudge?.judgeCostUsd,
+          sampleComposition: computeDatasetComposition(state.sampleAlerts),
           freeTierMode: state.freeTierMode,
         });
 
@@ -530,8 +707,8 @@ export function EvaluationObservabilityView() {
             reportQuotaError(fbErr, state.model);
           }
         }
-        if (chunkEvalRun.judgeFallbackError) {
-          reportQuotaError(chunkEvalRun.judgeFallbackError, GEMINI_MODELS.lite);
+        if (nextJudge?.judgeFallbackError) {
+          reportQuotaError(nextJudge.judgeFallbackError, GEMINI_MODELS.lite);
         }
 
         const nextCompleted = state.completedAlertAttempts + newAttempts.length;
@@ -567,7 +744,7 @@ export function EvaluationObservabilityView() {
       setEtaText(null);
       setProgressPercent(100);
       setProgressText(
-        `Completed ${state.architectures.length} configuration(s) across ${state.sampleAlerts.length} alerts × ${state.repeatCount}x (${state.totalAlertAttempts} attempts).`,
+        `Completed ${state.architectures.length} configuration(s) across ${state.sampleAlerts.length} unique alerts × ${state.repeatCount}x (${state.totalAlertAttempts} attempts).`,
       );
     } catch (err) {
       const msg = formatFriendlyApiError(err, 'Evaluation benchmark');
@@ -594,21 +771,29 @@ export function EvaluationObservabilityView() {
     architectures: EvalArchitecture[],
     overrideConfig?: Partial<EvalConfig> & { alertCount?: number },
   ) => {
+    const effectivePreset = overrideConfig?.samplePreset ?? samplePreset;
     const count = overrideConfig?.alertCount ?? sampleSize;
-    const sampleAlerts = selectBalancedEvalSample(workspace.alerts, count);
+    const selectionMeta = selectEvalSampleByPresetWithMeta(effectivePreset, count, workspace.alerts);
+    const sampleAlerts = workspace.freeTierMode
+      ? selectionMeta.alerts.slice(0, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
+      : selectionMeta.alerts;
 
     const effectiveModel = overrideConfig?.model ?? model;
     const rawConcurrency = overrideConfig?.concurrency ?? concurrency;
     const effectiveConcurrency = workspace.freeTierMode
       ? Math.min(rawConcurrency, GEMINI_RATE_LIMITS.freeTierConcurrency)
       : rawConcurrency;
-    const effectiveRepeat = overrideConfig?.repeatCount ?? repeatCount;
+    const effectiveRepeat = workspace.freeTierMode
+      ? 1
+      : (overrideConfig?.repeatCount ?? repeatCount);
     const rawDelay = overrideConfig?.callDelayMs ?? callDelayMs;
     const effectiveCallDelay = workspace.freeTierMode
       ? Math.max(rawDelay, GEMINI_RATE_LIMITS.freeTierCallDelayMs)
       : rawDelay;
     const effectiveTemp = overrideConfig?.temperature ?? temperature;
     const effectiveRagChunkSize = overrideConfig?.chunkSize ?? chunkSize;
+    const effectiveEnableJudge = overrideConfig?.enableJudge ?? enableJudge;
+    const effectiveJudgeSampleSize = overrideConfig?.judgeSampleSize ?? judgeSampleSize;
     const effectiveChunkLen = workspace.freeTierMode
       ? Math.min(evalChunkSize, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
       : evalChunkSize;
@@ -634,7 +819,7 @@ export function EvaluationObservabilityView() {
     setProgressPercent(2);
     setEtaText(null);
     setProgressText(
-      `Queued ${tasks.length} resumable chunk(s) (${sampleAlerts.length} alerts × ${effectiveRepeat}x across ${architectures.length} config(s))...`,
+      `Queued ${tasks.length} resumable chunk(s) (${sampleAlerts.length} unique alerts × ${effectiveRepeat}x across ${architectures.length} config(s))...`,
     );
 
     const newJob: EvalCheckpointState = {
@@ -642,6 +827,7 @@ export function EvaluationObservabilityView() {
       startedAt: new Date().toISOString(),
       architectures,
       sampleAlerts,
+      samplePreset: effectivePreset,
       evalChunkSize: effectiveChunkLen,
       model: effectiveModel,
       promptsVersion: overrideConfig?.promptsVersion ?? SENTINEL_PROMPTS_VERSION,
@@ -651,6 +837,8 @@ export function EvaluationObservabilityView() {
       callDelayMs: effectiveCallDelay,
       freeTierMode: workspace.freeTierMode,
       repeatCount: effectiveRepeat,
+      enableJudge: effectiveEnableJudge,
+      judgeSampleSize: effectiveJudgeSampleSize,
       pricing: {
         inputCostPerMillion:
           overrideConfig?.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
@@ -688,14 +876,23 @@ export function EvaluationObservabilityView() {
     overrideConfig?: Partial<EvalConfig> & { alertCount?: number },
   ) => {
     if (isRunning) return;
+    const effectivePreset = overrideConfig?.samplePreset ?? samplePreset;
     const rawAlertCount = overrideConfig?.alertCount ?? sampleSize;
-    const effectiveAlerts = workspace.freeTierMode
-      ? Math.min(rawAlertCount, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
-      : rawAlertCount;
-    const effectiveReps = workspace.freeTierMode
-      ? 1
-      : (overrideConfig?.repeatCount ?? repeatCount);
+    const presetSelection = selectEvalSampleByPresetWithMeta(
+      effectivePreset,
+      rawAlertCount,
+      workspace.alerts,
+    );
+    const boundedByCorpus = presetSelection.alerts.length;
+    const effectiveAlerts =
+      !isDemoMode && workspace.freeTierMode
+        ? Math.min(boundedByCorpus, GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts)
+        : boundedByCorpus;
+    const effectiveReps =
+      !isDemoMode && workspace.freeTierMode ? 1 : (overrideConfig?.repeatCount ?? repeatCount);
     const effectiveModel = overrideConfig?.model ?? model;
+    const effectiveEnableJudge = overrideConfig?.enableJudge ?? enableJudge;
+    const effectiveJudgeN = overrideConfig?.judgeSampleSize ?? judgeSampleSize;
 
     if (isDemoMode) {
       setPendingEvalConfirm(null);
@@ -707,9 +904,13 @@ export function EvaluationObservabilityView() {
           alerts: workspace.alerts,
           arch,
           model: effectiveModel,
+          samplePreset: effectivePreset,
+          sampleSize: boundedByCorpus,
           chunkSize: overrideConfig?.chunkSize ?? chunkSize,
           temperature: overrideConfig?.temperature ?? temperature,
           repeatCount: effectiveReps,
+          enableJudge: effectiveEnableJudge,
+          judgeSampleSize: effectiveJudgeN,
         });
         generatedRuns.push(res.evalRun);
         generatedTraces.push(...res.traces);
@@ -721,17 +922,17 @@ export function EvaluationObservabilityView() {
       setProgressPercent(100);
       setEtaText(null);
       setProgressText(
-        `Demo mode: evaluated ${architectures.length} configuration(s) with Recorded demo data (0 API quota used).`,
+        `Demo mode: evaluated ${architectures.length} configuration(s) on ${boundedByCorpus} unique alerts (${effectivePreset}) with Recorded demo data (0 API quota used).`,
       );
       notify(
         'success',
-        `Demo mode updated ${architectures.length} recorded benchmark run(s) (0 API calls).`,
+        `Demo mode updated ${architectures.length} recorded benchmark run(s) (${boundedByCorpus} alerts, 0 API calls).`,
       );
       return;
     }
 
     const blocking = findBlockingModelExhaustion(
-      getModelsUsedBySelection(effectiveModel, { includeLiteJudge: true }),
+      getModelsUsedBySelection(effectiveModel, { includeLiteJudge: effectiveEnableJudge }),
       exhaustedModels,
     );
     if (blocking) {
@@ -745,9 +946,13 @@ export function EvaluationObservabilityView() {
       alertCount: effectiveAlerts,
       architectures,
       repeatCount: effectiveReps,
+      enableJudge: effectiveEnableJudge,
+      judgeSampleSize: effectiveJudgeN,
     });
 
-    const modelBudgetRem = getModelQuotaStatus(effectiveModel, { includeLiteJudge: true }).remaining;
+    const modelBudgetRem = getModelQuotaStatus(effectiveModel, {
+      includeLiteJudge: effectiveEnableJudge,
+    }).remaining;
     if (shouldWarnOver80Percent(estimatedCalls, modelBudgetRem)) {
       const label =
         architectures.length === 3
@@ -954,20 +1159,31 @@ export function EvaluationObservabilityView() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-800">
           <div>
             <label htmlFor="eval-sample-size" className="block text-[11px] text-slate-400 mb-1">
-              Balanced Sample (Stratified Easy / Med / Hard)
+              Dataset Preset &amp; Sample Size
             </label>
             <select
               id="eval-sample-size"
-              value={sampleSize}
+              value={`${samplePreset}:${sampleSize}`}
               disabled={isRunning}
-              onChange={(e) => setSampleSize(Number(e.target.value))}
+              onChange={(e) => {
+                const [presetVal, sizeVal] = e.target.value.split(':');
+                setSamplePreset((presetVal as EvalSamplePreset) || 'standard');
+                setSampleSize(Number(sizeVal) || 10);
+              }}
               className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
             >
-              <option value={6}>6 alerts (Quick Smoke)</option>
-              <option value={10}>10 alerts (1 Free-tier Chunk)</option>
-              <option value={20}>20 alerts (2 Chunks)</option>
-              <option value={40}>40 alerts (4 Chunks)</option>
-              <option value={64}>64 alerts (Full Hardened Corpus)</option>
+              <option value="standard:6">6 alerts (Quick Smoke · Standard)</option>
+              <option value="standard:10">10 alerts (1 Free-tier Chunk · Standard)</option>
+              <option value="standard:20">20 alerts (2 Chunks · Standard)</option>
+              <option value="standard:40">40 alerts (4 Chunks · Standard)</option>
+              <option value="standard:64">64 alerts (Unique Standard Corpus)</option>
+              <option value="standard:100">100 alerts (Tests &gt;64 Corpus Cap)</option>
+              <option value="context_dependent:24">
+                Context-Dependent Set (24 alerts · Tool-Use Only)
+              </option>
+              <option value="hard_plus_context:52">
+                Hard + Context-Dependent (28 + 24 = 52 alerts)
+              </option>
             </select>
           </div>
 
@@ -1126,6 +1342,110 @@ export function EvaluationObservabilityView() {
           </div>
         </div>
 
+        {/* Opt-in LLM-as-Judge + Pre-Run Corpus & Sample Composition Preview */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-slate-800/80 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enableJudge}
+              disabled={isRunning}
+              onClick={() => setEnableJudge((prev) => !prev)}
+              title="Opt-in blind LLM-as-Judge grading across clean outputs across all chunks"
+              className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 ${
+                enableJudge
+                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                  : 'bg-[#0B1120] border-slate-700 text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>LLM-as-Judge: {enableJudge ? 'ON' : 'OFF (Opt-in)'}</span>
+            </button>
+
+            <div className="inline-flex items-center gap-1.5">
+              <label htmlFor="eval-judge-sample" className="text-[11px] text-slate-400">
+                Judge Sample (n):
+              </label>
+              <select
+                id="eval-judge-sample"
+                value={judgeSampleSize}
+                disabled={isRunning || !enableJudge}
+                onChange={(e) => setJudgeSampleSize(Number(e.target.value))}
+                className="bg-[#0B1120] border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-100 font-mono disabled:opacity-45"
+              >
+                <option value={5}>n=5 clean</option>
+                <option value={10}>n=10 clean (Default)</option>
+                <option value={15}>n=15 clean</option>
+                <option value={20}>n=20 clean</option>
+                <option value={30}>n=30 clean</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-300">
+            <span className="text-slate-400">
+              Standard Corpus: {uniqueCorpusInfo.composition.total} ({uniqueCorpusInfo.composition.truePositives} TP / {uniqueCorpusInfo.composition.falsePositives} FP · E={uniqueCorpusInfo.composition.easy}, M={uniqueCorpusInfo.composition.medium}, H={uniqueCorpusInfo.composition.hard})
+            </span>
+            <span className="text-slate-600">|</span>
+            <span className="text-slate-400">
+              Context-Dependent Set: {uniqueCorpusInfo.contextComposition.total} ({uniqueCorpusInfo.contextComposition.truePositives} TP / {uniqueCorpusInfo.contextComposition.falsePositives} FP · KB={uniqueCorpusInfo.contextComposition.contextDependentSummary?.knowledgeBase ?? 8}, TI/Hist={uniqueCorpusInfo.contextComposition.contextDependentSummary?.threatIntelOrCaseHistory ?? 8}, Allow={uniqueCorpusInfo.contextComposition.contextDependentSummary?.allowlistContext ?? 8})
+            </span>
+            <span className="text-slate-600">|</span>
+            <span className="text-sky-300">
+              Selected ({effectiveSamplePreview}): {samplePreviewMeta.effectiveComposition.truePositives} TP / {samplePreviewMeta.effectiveComposition.falsePositives} FP ·{' '}
+              {samplePreviewMeta.effectiveComposition.standardSummary
+                ? `Std=${samplePreviewMeta.effectiveComposition.standardSummary.total} (E=${samplePreviewMeta.effectiveComposition.easy}, M=${samplePreviewMeta.effectiveComposition.medium}, H=${samplePreviewMeta.effectiveComposition.hard})`
+                : 'Std=0'}
+              {samplePreviewMeta.effectiveComposition.contextDependentSummary
+                ? ` + Context=${samplePreviewMeta.effectiveComposition.contextDependentSummary.total} (KB=${samplePreviewMeta.effectiveComposition.contextDependentSummary.knowledgeBase}, TI/Hist=${samplePreviewMeta.effectiveComposition.contextDependentSummary.threatIntelOrCaseHistory}, Allow=${samplePreviewMeta.effectiveComposition.contextDependentSummary.allowlistContext})`
+                : ''}
+            </span>
+          </div>
+        </div>
+
+        {(samplePreset !== 'standard' ||
+          latestByArch.some((r) => (r.metrics.contextDependentMetrics?.count ?? 0) > 0)) && (
+          <div
+            role="note"
+            className="p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/35 text-xs text-sky-200 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              <strong className="font-semibold text-sky-100">Tool-Use Benchmark Scope:</strong>{' '}
+              The Context-Dependent Set (24 alerts: ctx_01–ctx_24) was designed to test tool use
+              (Knowledge Base advisories, simulated threat intel/case history, and allowlist
+              context) and is <strong>not a general detection benchmark</strong>. Its metrics are
+              reported in a separate row group and never mixed into the 64-alert Standard Corpus
+              totals.
+            </span>
+          </div>
+        )}
+
+        {(samplePreviewMeta.wasCapped || samplePreviewMeta.cappedByFreeTier) && (
+          <div
+            role="status"
+            className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              {samplePreviewMeta.wasCapped && (
+                <>
+                  Requested <strong>{sampleSize}</strong> alerts exceeds the unique scenario corpus (
+                  <strong>{uniqueCorpusInfo.uniquePool.length}</strong> unique alert templates); capped at{' '}
+                  <strong>{samplePreviewMeta.alerts.length}</strong> unique alerts with zero template
+                  duplication.{' '}
+                </>
+              )}
+              {samplePreviewMeta.cappedByFreeTier && (
+                <>
+                  Free-tier Mode is ON, further bounding the live run to{' '}
+                  <strong>{GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts}</strong> unique alerts.
+                </>
+              )}
+            </span>
+          </div>
+        )}
+
         {/* Live Quota Estimate & Exhaustion Status */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800/80 text-xs">
           <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
@@ -1217,8 +1537,8 @@ export function EvaluationObservabilityView() {
             <span className="font-mono text-[11px] text-slate-400 mr-1">
               Prompts: {SENTINEL_PROMPTS_VERSION} · Dataset:{' '}
               {workspace.alerts.length > 0
-                ? `${workspace.alerts.length} queue alerts (64 scenarios)`
-                : 'Built-in 64-scenario suite'}
+                ? `${uniqueCorpusInfo.uniquePool.length} unique scenarios (${workspace.alerts.length} queue alerts)`
+                : `Built-in unique corpus (${uniqueCorpusInfo.uniquePool.length} scenarios)`}
             </span>
             <button
               type="button"
@@ -1467,32 +1787,79 @@ export function EvaluationObservabilityView() {
                   </button>
                 </div>
 
+                {!comparisonFairness.isFair && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-100 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-1">
+                      <div className="font-semibold text-amber-200">
+                        Not a controlled comparison — latest architecture runs differ in model, sample size/set, or temperature:
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-200/90">
+                        {comparisonFairness.reasons.map((reason) => (
+                          <li key={reason}>{reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
                 <div className="overflow-x-auto border border-slate-800 rounded-lg">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
                       <tr>
                         <th className="px-3 py-2.5 font-medium">Configuration & Pinned Model</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Clean / Att.</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Fallbacks</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Std Clean / Att.</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Unique Excl.</th>
+                        <th className="px-3 py-2.5 font-medium text-right">F1 (Susp+ / Susp-)</th>
                         <th className="px-3 py-2.5 font-medium text-right">Acc / Prec / Rec</th>
-                        <th className="px-3 py-2.5 font-medium text-right">F1</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Repeat</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Avg ± SD / p95</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Cost (SD)</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Judge</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Latency (Incl. / Excl. Retries)</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Clean vs. Contam. Cost</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Judge (n)</th>
                         <th className="px-3 py-2.5 font-medium text-right">Re-run</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
                       {latestByArch.map((run) => {
                         const m = run.metrics;
-                        const cleanCount = run.cleanCount ?? run.alertCount;
-                        const totalAtt = run.totalAttemptedCount ?? run.alertCount;
+                        const stdM = m.standardCorpusMetrics;
+                        const isPureContextOnly =
+                          stdM !== undefined &&
+                          stdM.count === 0 &&
+                          (m.contextDependentMetrics?.count ?? 0) > 0;
+                        const cleanCount = isPureContextOnly
+                          ? 0
+                          : stdM && stdM.count > 0
+                            ? stdM.count
+                            : (run.cleanCount ?? run.alertCount);
+                        const totalAtt =
+                          run.sampleComposition?.standardSummary?.total ??
+                          (isPureContextOnly ? 0 : (run.totalAttemptedCount ?? run.alertCount));
                         const contamCount = run.contaminatedCount ?? 0;
-                        const modelFb = run.fallbackModelCount ?? 0;
-                        const detFb = run.deterministicFallbackCount ?? 0;
-                        const totalFb = modelFb + detFb || (run.fallbackCount ?? 0);
                         const totalTok = m.totalInputTokens + m.totalOutputTokens;
+                        const stdAcc =
+                          stdM && stdM.count > 0 ? stdM.accuracy : m.accuracy;
+                        const stdPrec =
+                          stdM && stdM.count > 0 ? stdM.precision : m.precision;
+                        const stdRec =
+                          stdM && stdM.count > 0 ? stdM.recall : m.recall;
+                        const stdF1 =
+                          stdM && stdM.count > 0 ? stdM.f1 : (m.metricsSuspiciousAsPositive?.f1 ?? m.f1);
+                        const f1Neg = m.metricsSuspiciousAsNegative?.f1 ?? m.f1;
+                        const suspCount = m.suspiciousCount ?? 0;
+                        const p50Excl = m.p50LatencyExcludingRetriesMs ?? m.p50LatencyMs;
+                        const p95Excl = m.p95LatencyExcludingRetriesMs ?? m.p95LatencyMs;
+                        const retriedAlerts = m.retriedAlertsCount ?? 0;
+                        const cleanCost = m.cleanCostUsd ?? m.totalCostUsd;
+                        const cleanTok =
+                          (m.cleanInputTokens ?? m.totalInputTokens) +
+                          (m.cleanOutputTokens ?? m.totalOutputTokens);
+                        const contamCost = m.contaminatedCostUsd ?? 0;
+                        const contamTok =
+                          (m.contaminatedInputTokens ?? 0) + (m.contaminatedOutputTokens ?? 0);
+                        const judgeCost = run.judgeCostUsd ?? m.costAssumptions?.judgeCostUsd ?? 0;
                         const judgeAvg = m.judgeScores
                           ? (
                               (m.judgeScores.evidenceSupport +
@@ -1528,7 +1895,7 @@ export function EvaluationObservabilityView() {
                                     >
                                       {run.executionOrigin === 'live_gemini'
                                         ? 'Live Gemini'
-                                        : `Contaminated (${contamCount} excl.)`}
+                                        : `Contaminated (${contamCount} unique excl.)`}
                                     </span>
                                   )
                                 )}
@@ -1540,7 +1907,7 @@ export function EvaluationObservabilityView() {
                               </div>
                               <div className="text-[11px] font-mono text-slate-400">
                                 Pinned: {run.config.model} · T={run.config.temperature ?? 0} ·{' '}
-                                {run.config.promptsVersion ?? SENTINEL_PROMPTS_VERSION} ·{' '}
+                                {(m.consistencyRate * 100).toFixed(0)}% ({run.config.repeatCount}x) ·{' '}
                                 {totalTok.toLocaleString()} tok
                               </div>
                             </td>
@@ -1550,39 +1917,57 @@ export function EvaluationObservabilityView() {
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
                               <span
                                 className={
-                                  totalFb > 0 || contamCount > 0
-                                    ? 'text-amber-300 font-semibold'
-                                    : 'text-slate-400'
+                                  contamCount > 0 ? 'text-amber-300 font-semibold' : 'text-slate-400'
                                 }
                               >
-                                {totalFb} ({contamCount} excl.)
+                                {contamCount} unique
                               </span>
                             </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              {isPureContextOnly ? (
+                                <span className="text-slate-500">— (see group below)</span>
+                              ) : (
+                                <>
+                                  <div className="text-emerald-400 font-semibold">
+                                    {(stdF1 * 100).toFixed(1)}%
+                                    {!(stdM && stdM.count > 0 && (m.contextDependentMetrics?.count ?? 0) > 0)
+                                      ? ` / ${(f1Neg * 100).toFixed(1)}%`
+                                      : ''}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    Suspicious: {suspCount}
+                                  </div>
+                                </>
+                              )}
+                            </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
-                              {(m.accuracy * 100).toFixed(1)}% · {(m.precision * 100).toFixed(1)}% ·{' '}
-                              {(m.recall * 100).toFixed(1)}%
-                            </td>
-                            <td className="px-3 py-2.5 text-right text-emerald-400 font-semibold">
-                              {(m.f1 * 100).toFixed(1)}%
-                            </td>
-                            <td className="px-3 py-2.5 text-right text-sky-300 whitespace-nowrap">
-                              {(m.consistencyRate * 100).toFixed(0)}% ({run.config.repeatCount}x)
+                              {isPureContextOnly
+                                ? '—'
+                                : `${(stdAcc * 100).toFixed(1)}% · ${(stdPrec * 100).toFixed(1)}% · ${(stdRec * 100).toFixed(1)}%`}
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
-                              {m.avgLatencyMs}±{m.latencyStdDevMs ?? 0} / {m.p95LatencyMs}ms
+                              <div>
+                                Incl: p50 {m.p50LatencyMs} / p95 {m.p95LatencyMs}ms
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                Excl: p50 {p50Excl} / p95 {p95Excl}ms · {retriedAlerts} retried
+                              </div>
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
-                              ${m.totalCostUsd.toFixed(4)}
-                              {typeof m.costStdDevUsd === 'number' && m.costStdDevUsd > 0 ? (
-                                <span className="block text-[10px] text-slate-400">
-                                  ±${m.costStdDevUsd.toFixed(5)}
-                                </span>
-                              ) : null}
+                              <div>
+                                Clean ${cleanCost.toFixed(4)} ({cleanTok.toLocaleString()}t)
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                Contam ${contamCost.toFixed(4)} ({contamTok.toLocaleString()}t)
+                                {judgeCost > 0 ? ` · Judge $${judgeCost.toFixed(5)}` : ''}
+                              </div>
                             </td>
                             <td className="px-3 py-2.5 text-right text-amber-300 whitespace-nowrap">
                               {m.judgeScores
-                                ? `${judgeAvg}/5${run.judgeSampleCount ? ` (n=${run.judgeSampleCount})` : ''}`
-                                : 'Unavailable'}
+                                ? `${judgeAvg}/5 (n=${run.judgeSampleCount ?? 0})`
+                                : run.config.enableJudge
+                                  ? `Unavailable (n=${run.judgeSampleCount ?? 0})`
+                                  : 'Disabled (OFF)'}
                             </td>
                             <td className="px-3 py-2.5 text-right">
                               <button
@@ -1591,6 +1976,7 @@ export function EvaluationObservabilityView() {
                                 onClick={() =>
                                   requestBenchmark([run.config.architecture], {
                                     ...run.config,
+                                    samplePreset: run.config.samplePreset ?? 'standard',
                                     alertCount: run.alertCount,
                                   })
                                 }
@@ -1605,8 +1991,81 @@ export function EvaluationObservabilityView() {
                         );
                       })}
                     </tbody>
+                    {latestByArch.some(
+                      (r) => (r.metrics.contextDependentMetrics?.count ?? 0) > 0,
+                    ) && (
+                      <tbody
+                        data-testid="context-dependent-ablation-group"
+                        className="divide-y divide-slate-800/70 bg-sky-950/15 font-mono tabular-nums border-t-2 border-sky-500/40"
+                      >
+                        <tr className="bg-sky-950/40">
+                          <th
+                            colSpan={9}
+                            className="px-3 py-2 text-left font-sans text-[11px] font-semibold text-sky-200"
+                          >
+                            Context-Dependent Tool-Use Set (Separate Row Group · Designed to test tool use, NOT a general detection benchmark)
+                          </th>
+                        </tr>
+                        {latestByArch.map((run) => {
+                          const cd = run.metrics.contextDependentMetrics;
+                          if (!cd || cd.count === 0) return null;
+                          return (
+                            <tr key={`${run.id}_ctx_group`} className="hover:bg-slate-900/60">
+                              <td className="px-3 py-2 font-sans text-slate-100">
+                                <span className="font-medium">
+                                  {ARCHITECTURE_LABELS[run.config.architecture]}
+                                </span>
+                                <span className="ml-2 px-1.5 py-0.5 text-[10px] font-mono rounded border bg-sky-500/10 border-sky-500/30 text-sky-300">
+                                  Context-Dependent Set
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-200 whitespace-nowrap">
+                                {cd.count}/{run.sampleComposition?.contextDependentSummary?.total ?? cd.count}
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
+                                TP={cd.confusionMatrix.tp} FP={cd.confusionMatrix.fp} TN={cd.confusionMatrix.tn} FN={cd.confusionMatrix.fn}
+                              </td>
+                              <td className="px-3 py-2 text-right text-sky-300 font-semibold whitespace-nowrap">
+                                {(cd.f1 * 100).toFixed(1)}%
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-200 whitespace-nowrap">
+                                {(cd.accuracy * 100).toFixed(1)}% · {(cd.precision * 100).toFixed(1)}% · {(cd.recall * 100).toFixed(1)}%
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
+                                avg {run.metrics.avgLatencyMs}ms
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
+                                —
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
+                                —
+                              </td>
+                              <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">
+                                Separate group
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    )}
                   </table>
                 </div>
+
+                <p className="text-[11px] font-mono text-slate-400">
+                  Pricing assumption: $
+                  {(
+                    latestByArch[0]?.metrics.costAssumptions?.inputCostPerMillion ??
+                    latestByArch[0]?.config.inputCostPerMillion ??
+                    DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion
+                  ).toFixed(2)}
+                  /1M input, $
+                  {(
+                    latestByArch[0]?.metrics.costAssumptions?.outputCostPerMillion ??
+                    latestByArch[0]?.config.outputCostPerMillion ??
+                    DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion
+                  ).toFixed(2)}
+                  /1M output · clean vs. contaminated execution tracked separately; failed retry HTTP calls (no SDK usage returned), Judge calls (separate column), and RAG embeddings excluded.
+                </p>
 
                 {/* Performance Breakdown by Difficulty (Clean Non-Contaminated Runs) */}
                 {latestByArch.some((r) => Boolean(r.metrics.byDifficulty)) && (
@@ -1616,7 +2075,7 @@ export function EvaluationObservabilityView() {
                         Performance by Difficulty Tier (Clean Non-Contaminated Outcomes)
                       </h4>
                       <span className="text-[11px] text-slate-400">
-                        Easy vs. Medium vs. Hard (BEC, Spear-Phish, FP Traps, Compromised, MIME)
+                        Standard Corpus (Easy / Medium / Hard) + Separate Context-Dependent Row Group
                       </span>
                     </div>
                     <div className="overflow-x-auto border border-slate-800 rounded-lg">
@@ -1674,6 +2133,55 @@ export function EvaluationObservabilityView() {
                             });
                           })}
                         </tbody>
+                        {latestByArch.some(
+                          (r) => (r.metrics.byDifficulty?.['context-dependent']?.count ?? 0) > 0,
+                        ) && (
+                          <tbody
+                            data-testid="context-dependent-difficulty-group"
+                            className="divide-y divide-slate-800/70 bg-sky-950/15 font-mono tabular-nums border-t-2 border-sky-500/40"
+                          >
+                            <tr className="bg-sky-950/40">
+                              <th
+                                colSpan={7}
+                                className="px-3 py-2 text-left font-sans text-[11px] font-semibold text-sky-200"
+                              >
+                                Context-Dependent Set Row Group (Designed to test tool use — not a general detection benchmark)
+                              </th>
+                            </tr>
+                            {latestByArch.map((run) => {
+                              const d = run.metrics.byDifficulty?.['context-dependent'];
+                              if (!d || d.count === 0) return null;
+                              return (
+                                <tr
+                                  key={`${run.id}_context_dependent`}
+                                  className="hover:bg-slate-900/50"
+                                >
+                                  <td className="px-3 py-1.5 font-sans text-slate-200">
+                                    {ARCHITECTURE_LABELS[run.config.architecture]}
+                                  </td>
+                                  <td className="px-3 py-1.5">
+                                    <span className="px-1.5 py-0.5 text-[10px] rounded border uppercase bg-sky-500/15 border-sky-500/35 text-sky-300">
+                                      context-dependent
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-300">{d.count}</td>
+                                  <td className="px-3 py-1.5 text-right text-slate-200">
+                                    {(d.accuracy * 100).toFixed(1)}%
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-200">
+                                    {(d.precision * 100).toFixed(1)}%
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-slate-200">
+                                    {(d.recall * 100).toFixed(1)}%
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right text-sky-300 font-semibold">
+                                    {(d.f1 * 100).toFixed(1)}%
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        )}
                       </table>
                     </div>
                   </div>
@@ -1906,15 +2414,62 @@ export function EvaluationObservabilityView() {
                           </span>
                         </div>
                         <div>
-                          Excluded (Contaminated):{' '}
+                          Excluded (Unique Contaminated):{' '}
                           <span className="font-mono text-amber-300">
                             {(inspectedRun.excludedAlertIds?.length ?? 0) > 0
                               ? inspectedRun.excludedAlertIds!.join(', ')
                               : '0'}
                           </span>
                         </div>
+                        {inspectedRun.sampleComposition && (
+                          <div>
+                            Sample Composition:{' '}
+                            <span className="font-mono text-slate-300">
+                              {inspectedRun.sampleComposition.standardSummary
+                                ? `Std=${inspectedRun.sampleComposition.standardSummary.total} (${inspectedRun.sampleComposition.standardSummary.truePositives} TP/${inspectedRun.sampleComposition.standardSummary.falsePositives} FP · E=${inspectedRun.sampleComposition.easy}, M=${inspectedRun.sampleComposition.medium}, H=${inspectedRun.sampleComposition.hard})`
+                                : 'Std=0'}
+                              {inspectedRun.sampleComposition.contextDependentSummary
+                                ? ` + Context-Dependent=${inspectedRun.sampleComposition.contextDependentSummary.total} (${inspectedRun.sampleComposition.contextDependentSummary.truePositives} TP/${inspectedRun.sampleComposition.contextDependentSummary.falsePositives} FP · KB=${inspectedRun.sampleComposition.contextDependentSummary.knowledgeBase}, TI/Hist=${inspectedRun.sampleComposition.contextDependentSummary.threatIntelOrCaseHistory}, Allow=${inspectedRun.sampleComposition.contextDependentSummary.allowlistContext})`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
                         <div>
-                          Latency Var: <span className="font-mono text-slate-300">{inspectedRun.metrics.latencyVarianceMs2 ?? 0}ms² (σ={inspectedRun.metrics.latencyStdDevMs ?? 0}ms)</span>
+                          Suspicious Verdicts ({inspectedRun.metrics.suspiciousCount ?? 0}):{' '}
+                          <span className="font-mono text-slate-300">
+                            F1 {((inspectedRun.metrics.metricsSuspiciousAsPositive?.f1 ?? inspectedRun.metrics.f1) * 100).toFixed(1)}% (as Pos) ·{' '}
+                            {((inspectedRun.metrics.metricsSuspiciousAsNegative?.f1 ?? inspectedRun.metrics.f1) * 100).toFixed(1)}% (as Neg)
+                          </span>
+                        </div>
+                        <div>
+                          Latency Incl. Retries:{' '}
+                          <span className="font-mono text-slate-300">
+                            p50 {inspectedRun.metrics.p50LatencyMs}ms / p95 {inspectedRun.metrics.p95LatencyMs}ms (σ={inspectedRun.metrics.latencyStdDevMs ?? 0}ms)
+                          </span>
+                        </div>
+                        <div>
+                          Latency Excl. Retries:{' '}
+                          <span className="font-mono text-slate-300">
+                            p50 {inspectedRun.metrics.p50LatencyExcludingRetriesMs ?? inspectedRun.metrics.p50LatencyMs}ms / p95{' '}
+                            {inspectedRun.metrics.p95LatencyExcludingRetriesMs ?? inspectedRun.metrics.p95LatencyMs}ms ·{' '}
+                            {inspectedRun.metrics.retriedAlertsCount ?? 0} retried ({inspectedRun.metrics.totalRetryWaitMs ?? 0}ms wait)
+                          </span>
+                        </div>
+                        <div>
+                          Clean vs. Contam. Cost:{' '}
+                          <span className="font-mono text-slate-300">
+                            Clean ${(inspectedRun.metrics.cleanCostUsd ?? inspectedRun.metrics.totalCostUsd).toFixed(4)} (
+                            {(
+                              (inspectedRun.metrics.cleanInputTokens ?? inspectedRun.metrics.totalInputTokens) +
+                              (inspectedRun.metrics.cleanOutputTokens ?? inspectedRun.metrics.totalOutputTokens)
+                            ).toLocaleString()}{' '}
+                            tok) · Contam ${(inspectedRun.metrics.contaminatedCostUsd ?? 0).toFixed(4)} (
+                            {(
+                              (inspectedRun.metrics.contaminatedInputTokens ?? 0) +
+                              (inspectedRun.metrics.contaminatedOutputTokens ?? 0)
+                            ).toLocaleString()}{' '}
+                            tok)
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -1959,12 +2514,20 @@ export function EvaluationObservabilityView() {
                             </div>
                           ))}
                           <p className="text-[11px] text-slate-400 pt-1">
-                            Graded blindly via {inspectedRun.judgeModel ?? GEMINI_MODELS.lite} on a bounded sample of{' '}
-                            {inspectedRun.judgeSampleCount ?? 'up to 4'} clean alerts per run.
+                            Graded blindly via {inspectedRun.judgeModel ?? GEMINI_MODELS.lite} on n=
+                            {inspectedRun.judgeSampleCount ?? 0} clean outputs sampled across all chunks
+                            {typeof (inspectedRun.judgeCostUsd ?? inspectedRun.metrics.costAssumptions?.judgeCostUsd) === 'number' &&
+                            (inspectedRun.judgeCostUsd ?? inspectedRun.metrics.costAssumptions?.judgeCostUsd ?? 0) > 0
+                              ? ` ($${(inspectedRun.judgeCostUsd ?? inspectedRun.metrics.costAssumptions?.judgeCostUsd ?? 0).toFixed(5)} judge cost tracked separately).`
+                              : '.'}
                           </p>
                         </div>
                       ) : (
-                        <p className="text-xs text-slate-400">No judge scores recorded.</p>
+                        <p className="text-xs text-slate-400">
+                          {inspectedRun.config.enableJudge
+                            ? 'Judge enabled, but no clean outputs were available to score.'
+                            : 'Disabled (opt-in toggle is OFF by default to conserve quota).'}
+                        </p>
                       )}
                     </div>
 
@@ -2046,6 +2609,7 @@ export function EvaluationObservabilityView() {
                                   <div>{out.title}</div>
                                   <div className="text-[11px] text-slate-400">
                                     {out.category} · {out.difficulty}
+                                    {out.decidingEvidenceSource ? ` (${out.decidingEvidenceSource})` : ''}
                                   </div>
                                 </td>
                                 <td className="px-3 py-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">
@@ -2056,6 +2620,12 @@ export function EvaluationObservabilityView() {
                                 </td>
                                 <td className="px-3 py-2 font-mono tabular-nums text-right text-slate-300 whitespace-nowrap">
                                   {out.latencyMs}ms
+                                  {typeof out.retryCount === 'number' && out.retryCount > 0 ? (
+                                    <span className="block text-[10px] text-amber-300">
+                                      final {out.finalAttemptLatencyMs ?? out.latencyMs}ms ·{' '}
+                                      {out.retryCount}r ({out.retryWaitMs ?? 0}ms wait)
+                                    </span>
+                                  ) : null}
                                 </td>
                                 <td className="px-3 py-2 text-right whitespace-nowrap">
                                   {out.contaminated ? (

@@ -5,6 +5,7 @@ import type {
   EvalArchitecture,
   EvalConfig,
   EvalRunResult,
+  EvalSamplePreset,
   ExecutionTrace,
   KnowledgeDocument,
   LLMAnalysisResult,
@@ -30,6 +31,7 @@ import { DEFAULT_GEMINI_FLASH_PRICING } from '../core/tracing.ts';
 import {
   finalizeEvalRunFromAttempts,
   selectBalancedEvalSample,
+  selectEvalSampleByPresetWithMeta,
   SENTINEL_PROMPTS_VERSION,
   type EvalAttemptRecord,
 } from '../modules/evaluation/evalMetrics.ts';
@@ -725,6 +727,8 @@ function buildRecordedEvalRunsAndTraces(alerts: SecurityAlert[]): {
       callDelayMs: 600,
       freeTierMode: true,
       repeatCount: 1,
+      enableJudge: true,
+      judgeSampleSize: 4,
       inputCostPerMillion: DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
       outputCostPerMillion: DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion,
     };
@@ -1202,12 +1206,22 @@ export function buildDemoEvalRunForArch(params: {
   alerts: SecurityAlert[];
   arch: EvalArchitecture;
   model: string;
+  samplePreset?: EvalSamplePreset;
+  sampleSize?: number;
   chunkSize: number;
   temperature: number;
   repeatCount: number;
+  enableJudge?: boolean;
+  judgeSampleSize?: number;
 }): { evalRun: EvalRunResult; traces: ExecutionTrace[] } {
   const now = new Date().toISOString();
-  const sample = selectBalancedEvalSample(params.alerts, Math.min(params.alerts.length, 18));
+  const samplePreset = params.samplePreset ?? 'standard';
+  const selection = selectEvalSampleByPresetWithMeta(
+    samplePreset,
+    params.sampleSize ?? Math.min(params.alerts.length || 18, 18),
+    params.alerts,
+  );
+  const sample = selection.alerts;
   const perfByArch: Record<EvalArchitecture, { errMod: number; avgMs: number; inTok: number; outTok: number; judge: { evidenceSupport: number; completeness: number; clarity: number } }> = {
     plain_llm: { errMod: 4, avgMs: 650, inTok: 410, outTok: 150, judge: { evidenceSupport: 3.1, completeness: 3.3, clarity: 4.1 } },
     single_agent: { errMod: 8, avgMs: 1450, inTok: 1210, outTok: 390, judge: { evidenceSupport: 4.2, completeness: 4.0, clarity: 4.4 } },
@@ -1216,11 +1230,25 @@ export function buildDemoEvalRunForArch(params: {
   const meta = perfByArch[params.arch];
   const traces: ExecutionTrace[] = [];
   const attempts: EvalAttemptRecord[] = [];
+  const judgeEnabled = Boolean(params.enableJudge);
+  const judgeN = Math.min(sample.length, Math.max(1, params.judgeSampleSize ?? 10));
 
   for (let rep = 1; rep <= params.repeatCount; rep += 1) {
     sample.forEach((alert, idx) => {
       const isTp = alert.groundTruth === 'true_positive';
-      const flip = idx % meta.errMod === meta.errMod - 1;
+      let flip = false;
+      if (alert.difficulty === 'context-dependent') {
+        // Without external KB / threat-intel / allowlist tools, plain LLM guesses at near-chance
+        if (params.arch === 'plain_llm') {
+          flip = idx % 2 === 0;
+        } else if (params.arch === 'single_agent') {
+          flip = idx % 12 === 5;
+        } else {
+          flip = idx % 24 === 23;
+        }
+      } else {
+        flip = idx % meta.errMod === meta.errMod - 1;
+      }
       const predictedPositive = flip ? !isTp : isTp;
       const verdict = predictedPositive ? 'Phishing' : 'Legit';
       const latency = meta.avgMs + ((idx * 97) % 240);
@@ -1285,6 +1313,7 @@ export function buildDemoEvalRunForArch(params: {
             : '5-Agent System (Full Orchestration)',
       architecture: params.arch,
       model: params.model,
+      samplePreset,
       promptsVersion: SENTINEL_PROMPTS_VERSION,
       chunkSize: params.chunkSize,
       temperature: params.temperature,
@@ -1292,6 +1321,8 @@ export function buildDemoEvalRunForArch(params: {
       callDelayMs: 600,
       freeTierMode: true,
       repeatCount: params.repeatCount,
+      enableJudge: judgeEnabled,
+      judgeSampleSize: judgeN,
       inputCostPerMillion: DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
       outputCostPerMillion: DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion,
     },
@@ -1299,9 +1330,10 @@ export function buildDemoEvalRunForArch(params: {
     startedAt: now,
     wallTimeMs: meta.avgMs * sample.length,
     attemptResults: attempts,
-    judgeScores: meta.judge,
-    judgeSampleCount: Math.min(4, sample.length),
+    judgeScores: judgeEnabled ? meta.judge : undefined,
+    judgeSampleCount: judgeEnabled ? judgeN : 0,
     judgeModel: `${GEMINI_MODELS.lite} (Recorded Demo)`,
+    sampleComposition: selection.composition,
     freeTierMode: true,
   });
 

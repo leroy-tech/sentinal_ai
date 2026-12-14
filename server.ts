@@ -38,6 +38,7 @@ import {
 } from './server/investigatorService.ts';
 import {
   runEvaluationSuite,
+  scoreOutputsWithJudge,
   type EvaluationRunRequest,
 } from './server/evaluationService.ts';
 import {
@@ -59,7 +60,9 @@ import type {
   KnowledgeDocument,
   OwaspCategory,
   RerankMode,
+  SecurityAlert,
   SecurityTestMode,
+  Verdict,
 } from './src/types/sentinel.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -661,12 +664,20 @@ async function startServer() {
         return;
       }
 
+      const samplePreset =
+        body.samplePreset === 'context_dependent' ||
+        body.samplePreset === 'hard_plus_context' ||
+        body.samplePreset === 'standard'
+          ? body.samplePreset
+          : undefined;
+
       const result = await runEvaluationSuite({
         alerts,
         architectures:
           Array.isArray(body.architectures) && body.architectures.length > 0
             ? body.architectures
             : ['plain_llm', 'single_agent', 'multi_agent'],
+        samplePreset,
         model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
         promptsVersion: body.promptsVersion,
         chunkSize: body.chunkSize,
@@ -680,6 +691,11 @@ async function startServer() {
         repeatCount:
           typeof body.repeatCount === 'number'
             ? Math.max(1, Math.min(5, Math.round(body.repeatCount)))
+            : undefined,
+        enableJudge: Boolean(body.enableJudge),
+        judgeSampleSize:
+          typeof body.judgeSampleSize === 'number' && Number.isFinite(body.judgeSampleSize)
+            ? Math.max(1, Math.min(64, Math.round(body.judgeSampleSize)))
             : undefined,
         skipJudge: body.skipJudge,
         caseDatabase: Array.isArray(body.caseDatabase)
@@ -697,6 +713,70 @@ async function startServer() {
       res.status(resolveApiErrorStatus(err)).json({
         ok: false,
         error: formatSafeErrorMessage(err, 'Unexpected evaluation error'),
+      });
+    }
+  });
+
+  app.post('/api/evaluation/judge', guardLiveGeminiRoute, async (req, res) => {
+    try {
+      const outcomes = Array.isArray(req.body?.outcomes)
+        ? (req.body.outcomes as Array<{
+            alert: SecurityAlert;
+            verdict: Verdict;
+            explanation: string;
+          }>)
+        : [];
+      if (outcomes.length === 0) {
+        res.status(400).json({ ok: false, error: 'At least one clean outcome is required for judge scoring.' });
+        return;
+      }
+      if (outcomes.length > 64) {
+        res.status(400).json({
+          ok: false,
+          error: 'At most 64 outcomes may be supplied to /api/evaluation/judge.',
+        });
+        return;
+      }
+      const oversized = outcomes.find(
+        (item) => typeof item?.alert?.rawContent === 'string' && item.alert.rawContent.length > MAX_ALERT_CHARS,
+      );
+      if (oversized) {
+        res.status(400).json({
+          ok: false,
+          error: `Alert ${oversized.alert?.id || 'item'} exceeds ${MAX_ALERT_CHARS.toLocaleString()} character limit.`,
+        });
+        return;
+      }
+
+      const sampleSize =
+        typeof req.body?.sampleSize === 'number' && Number.isFinite(req.body.sampleSize)
+          ? Math.max(1, Math.min(64, Math.round(req.body.sampleSize)))
+          : 10;
+      const temperature =
+        typeof req.body?.temperature === 'number' && Number.isFinite(req.body.temperature)
+          ? req.body.temperature
+          : 0;
+      const callDelayMs =
+        typeof req.body?.callDelayMs === 'number' && Number.isFinite(req.body.callDelayMs)
+          ? Math.max(0, Math.min(5000, Math.round(req.body.callDelayMs)))
+          : GEMINI_RATE_LIMITS.defaultCallDelayMs;
+
+      const judgeResult = await scoreOutputsWithJudge({
+        outcomes,
+        sampleSize,
+        temperature,
+        callDelayMs,
+        inputCostPerMillion:
+          typeof req.body?.inputCostPerMillion === 'number' ? req.body.inputCostPerMillion : undefined,
+        outputCostPerMillion:
+          typeof req.body?.outputCostPerMillion === 'number' ? req.body.outputCostPerMillion : undefined,
+      });
+
+      res.json({ ok: true, ...judgeResult });
+    } catch (err) {
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Unexpected judge scoring error'),
       });
     }
   });
@@ -737,6 +817,13 @@ async function startServer() {
       }
     };
 
+    const samplePreset =
+      body.samplePreset === 'context_dependent' ||
+      body.samplePreset === 'hard_plus_context' ||
+      body.samplePreset === 'standard'
+        ? body.samplePreset
+        : undefined;
+
     try {
       await runEvaluationSuite(
         {
@@ -745,6 +832,7 @@ async function startServer() {
             Array.isArray(body.architectures) && body.architectures.length > 0
               ? body.architectures
               : ['plain_llm', 'single_agent', 'multi_agent'],
+          samplePreset,
           model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
           promptsVersion: body.promptsVersion,
           chunkSize: body.chunkSize,
@@ -758,6 +846,11 @@ async function startServer() {
           repeatCount:
             typeof body.repeatCount === 'number'
               ? Math.max(1, Math.min(5, Math.round(body.repeatCount)))
+              : undefined,
+          enableJudge: Boolean(body.enableJudge),
+          judgeSampleSize:
+            typeof body.judgeSampleSize === 'number' && Number.isFinite(body.judgeSampleSize)
+              ? Math.max(1, Math.min(64, Math.round(body.judgeSampleSize)))
               : undefined,
           skipJudge: body.skipJudge,
           caseDatabase: Array.isArray(body.caseDatabase)
