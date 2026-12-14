@@ -198,7 +198,7 @@ export interface InvestigationReport {
   }>;
   riskAssessment: string;
   recommendedActions: ContainmentAction[];
-  executionOrigin?: 'live_gemini' | 'mixed_fallback';
+  executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo';
   fallbackCount?: number;
   deterministicFallbackUsed?: boolean;
   modelUsed?: string;
@@ -228,12 +228,13 @@ export interface SecurityCase {
   traceId?: string;
   deterministicAnalysis?: DeterministicAnalysisResult;
   llmAnalysis?: LLMAnalysisResult;
-  executionOrigin?: 'live_gemini' | 'mixed_fallback';
+  executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo';
   fallbackCount?: number;
   modelUsed?: string;
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
+  isRecordedDemo?: boolean;
 }
 
 export type ToolCategory = 'local' | 'simulated_api' | 'case_db' | 'agent_handoff';

@@ -745,7 +745,6 @@ export async function generateStructuredJson<T>(
         }
 
         assertGlobalDailyBudgetNotExceeded();
-        assertGlobalDailyBudgetNotExceeded();
         assertServerModelNotExhausted(activeModel);
         recordGeminiSdkAttempt(activeModel);
         let response: GenerateContentResponse;
@@ -836,6 +835,7 @@ export async function generateFunctionCallingTurn(
           config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
         }
 
+        assertGlobalDailyBudgetNotExceeded();
         assertServerModelNotExhausted(activeModel);
         recordGeminiSdkAttempt(activeModel);
         let response: GenerateContentResponse;

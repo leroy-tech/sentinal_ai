@@ -10,6 +10,7 @@ import {
   clearServerQuotaExhaustionForTests,
   embedTexts,
   executeWithModelFallback,
+  generateFunctionCallingTurn,
   generateStructuredJson,
   getGeminiQuotaTelemetry,
   getServerExhaustedModels,
@@ -730,6 +731,67 @@ test('SDK wrappers count every HTTP attempt (retries, fallbacks, embeddings, fai
     clearServerQuotaExhaustionForTests();
   }
 });
+
+test('generateFunctionCallingTurn blocks exhausted models and global daily budget without calling SDK', async () => {
+  clearServerQuotaExhaustionForTests();
+  let sdkCalled = 0;
+  const mockAi = {
+    models: {
+      generateContent: async () => {
+        sdkCalled += 1;
+        return { text: 'ok', usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 } };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  setGeminiClientForTests(mockAi);
+  try {
+    markServerModelExhaustedIfDaily429(
+      '429 RESOURCE_EXHAUSTED quotaId="GenerateRequestsPerDayPerProjectPerModel-FreeTier" model="gemini-4-hydrogen" retryDelay="3600s"',
+      GEMINI_MODELS.generation,
+    );
+
+    await assert.rejects(
+      () =>
+        generateFunctionCallingTurn({
+          model: GEMINI_MODELS.generation,
+          contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+          functionDeclarations: [],
+        }),
+      (err: unknown) =>
+        err instanceof Error &&
+        /Daily quota exhausted until about .+\. Live runs are paused\./.test(err.message),
+    );
+    assert.equal(sdkCalled, 0);
+
+    // Also enforce SENTINEL_GLOBAL_DAILY_BUDGET
+    clearServerQuotaExhaustionForTests();
+    process.env.SENTINEL_GLOBAL_DAILY_BUDGET = '1';
+    await generateFunctionCallingTurn({
+      model: GEMINI_MODELS.lite,
+      contents: [{ role: 'user', parts: [{ text: 'first' }] }],
+      functionDeclarations: [],
+    });
+    assert.equal(sdkCalled, 1);
+
+    await assert.rejects(
+      () =>
+        generateFunctionCallingTurn({
+          model: GEMINI_MODELS.lite,
+          contents: [{ role: 'user', parts: [{ text: 'second' }] }],
+          functionDeclarations: [],
+        }),
+      (err: unknown) =>
+        err instanceof Error && /Global daily demo budget reached \(1\/1/i.test(err.message),
+    );
+    assert.equal(sdkCalled, 1);
+  } finally {
+    delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET;
+    setGeminiClientForTests(null);
+    clearServerQuotaExhaustionForTests();
+  }
+});
+
 
 
 
