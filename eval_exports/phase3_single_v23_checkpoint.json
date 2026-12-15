@@ -1,7 +1,7 @@
 {
   "phase": "Phase 3: Single Agent (v2.3-hardened-soc) on Context-Dependent 23 + Hard 28",
   "promptConfirmationLine": "CONFIRMATION: Prompt version explicitly selected = \"v2.3-hardened-soc\" | architecture=\"single_agent\" | model=\"gemini-3.5-flash-lite\" | temperature=0 | judge=OFF | repeat=1x | concurrency=1 | pacing=650ms | chunkSize=5 | cohorts=Context-Dependent 23 (CTX-2001..CTX-2024 ex CTX-2021) + Hard 28 (ALT-1037..ALT-1064).",
-  "status": "running",
+  "status": "complete",
   "config": {
     "architecture": "single_agent",
     "model": "gemini-3.5-flash-lite",
@@ -26,23 +26,23 @@
     "googleDailyLimit": 500,
     "serverDailyBudget": 400,
     "safetyMargin": 20,
-    "phaseLiveCallsUsed": 195,
-    "phaseCleanCallsUsed": 195,
+    "phaseLiveCallsUsed": 198,
+    "phaseCleanCallsUsed": 198,
     "phaseDiscarded503CallsUsed": 0,
-    "cumulativeLiveCallsTodayServer": 242,
-    "googleUsedNow": 349,
-    "googleRemainingNow": 151,
-    "serverRemainingNow": 158,
-    "usableRemainingNow": 131,
+    "cumulativeLiveCallsTodayServer": 249,
+    "googleUsedNow": 356,
+    "googleRemainingNow": 144,
+    "serverRemainingNow": 151,
+    "usableRemainingNow": 124,
     "telemetrySnapshot": {
       "datePt": "2026-12-15",
-      "liveCallsAttempted": 242,
-      "liveCallsSucceeded": 198,
+      "liveCallsAttempted": 249,
+      "liveCallsSucceeded": 205,
       "liveCalls429": 11,
       "globalDailyBudget": 400,
-      "globalDailyRemaining": 158,
+      "globalDailyRemaining": 151,
       "countsByModel": {
-        "gemini-3.5-flash-lite": 349
+        "gemini-3.5-flash-lite": 356
       },
       "limitsByModel": {},
       "manualSyncRevision": 1,
@@ -459,13 +459,21 @@
       "totalCalls": 4,
       "reranAfter503": false,
       "status": "clean"
+    },
+    "ALT-1064": {
+      "cohort": "hard",
+      "cleanCalls": 3,
+      "discarded503Calls": 0,
+      "totalCalls": 3,
+      "reranAfter503": false,
+      "status": "clean"
     }
   },
   "discardedAttempts": [],
   "skippedAlerts": [],
   "totalAlerts": 51,
   "totalChunks": 11,
-  "completedChunks": 10,
+  "completedChunks": 11,
   "completedAlertIds": [
     "CTX-2001",
     "CTX-2002",
@@ -516,13 +524,12 @@
     "ALT-1060",
     "ALT-1061",
     "ALT-1062",
-    "ALT-1063"
-  ],
-  "skippedAlertIds": [],
-  "remainingAlertIds": [
+    "ALT-1063",
     "ALT-1064"
   ],
-  "wallTimeMs": 670607,
+  "skippedAlertIds": [],
+  "remainingAlertIds": [],
+  "wallTimeMs": 673957,
   "attempts": [
     {
       "alert": {
@@ -17333,6 +17340,369 @@
       "modelUsed": "gemini-3.5-flash-lite",
       "usedFallbackModel": false,
       "deterministicFallbackUsed": false
+    },
+    {
+      "alert": {
+        "id": "ALT-1064",
+        "templateId": "tmpl_64",
+        "title": "Truncated Proxy Event on Approved Internal Portal (marcus.chen)",
+        "type": "url_click",
+        "category": "Malformed Proxy Telemetry",
+        "difficulty": "hard",
+        "source": "Zscaler Secure Web Gateway",
+        "timestamp": "2026-12-15T03:46:39.786Z",
+        "severity": "Medium",
+        "rawContent": "CEF:0|Zscaler|NSSWeblog|5.0|Allowed|Corporate App Traffic|3|rt=2026-12-15T03:46:39.786Z suser=marcus.chen@sentinelcorp.com request=https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal msg=MIME_TRUNCATED_HEADER_LEN_4096 status=200 cat=Corporate_Intranet",
+        "entities": {
+          "senders": [
+            "marcus.chen@sentinelcorp.com"
+          ],
+          "replyTo": [],
+          "urls": [
+            "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal"
+          ],
+          "domains": [
+            "portal.sentinelcorp.com",
+            "sentinelcorp.com"
+          ],
+          "ips": [],
+          "users": [],
+          "fileHashes": [],
+          "attachments": []
+        },
+        "groundTruth": "false_positive",
+        "triageDisposition": "pending"
+      },
+      "rep": 1,
+      "verdict": "Legit",
+      "predictedPositive": false,
+      "explanation": "The alert represents normal corporate web traffic to the approved internal portal domain (portal.sentinelcorp.com) for user marcus.chen@sentinelcorp.com. Threat intelligence, URL reputation checks, and risk scoring confi",
+      "latencyMs": 3350,
+      "finalAttemptLatencyMs": 3350,
+      "retryCount": 0,
+      "retryWaitMs": 0,
+      "inputTokens": 5838,
+      "outputTokens": 563,
+      "trace": {
+        "id": "trace_1797332859806_1_pcaf6g",
+        "label": "Single Agent (v2.3-hardened-soc) · ALT-1064",
+        "alertId": "ALT-1064",
+        "startedAt": "2026-12-15T11:07:39.806Z",
+        "totalDurationMs": 3350,
+        "totalInputTokens": 5838,
+        "totalOutputTokens": 563,
+        "estimatedCostUsd": 0.001213,
+        "status": "ok",
+        "spans": [
+          {
+            "id": "span_1797332859806_2_fet6sz",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "kind": "agent",
+            "name": "Single Agent (gemini-3.5-flash-lite)",
+            "agent": "investigation",
+            "startTimeMs": 1797332859806,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "endTimeMs": 1797332863156,
+            "durationMs": 3350,
+            "outputPreview": "Legit: The alert represents normal corporate web traffic to the approved internal portal domain (portal.sentinelcorp.com) for user marcus.chen@sentinelcorp.com. Threat intelligence, URL reputation checks, and risk scoring confirm that the domain is clean, verified internal corporate infrastructure, and the status code is 200 with no malicious indicators."
+          },
+          {
+            "id": "span_1797332859807_3_so51q0",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "llm",
+            "name": "Single Agent Turn 1",
+            "agent": "investigation",
+            "startTimeMs": 1797332859807,
+            "status": "ok",
+            "inputTokens": 1204,
+            "outputTokens": 441,
+            "endTimeMs": 1797332861148,
+            "durationMs": 1341,
+            "outputPreview": "Called: extract_entities, check_url, check_url_reputation, lookup_threat_intel, query_case_history, search_knowledge_base, score_risk"
+          },
+          {
+            "id": "span_1797332861149_4_wulsdk",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:extract_entities",
+            "agent": "investigation",
+            "toolName": "extract_entities",
+            "startTimeMs": 1797332861149,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "raw_text": "CEF:0|Zscaler|NSSWeblog|5.0|Allowed|Corporate App Traffic|3|rt=2026-12-15T03:46:39.786Z suser=marcus.chen@sentinelcorp.com request=https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal msg=MIME_TRUNCATED_HEADER_LEN_4096 status=200 cat=Corporate_Intranet"
+            },
+            "endTimeMs": 1797332861149,
+            "durationMs": 0,
+            "toolResult": {
+              "senders": [
+                "marcus.chen@sentinelcorp.com"
+              ],
+              "replyTo": [],
+              "urls": [
+                "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal"
+              ],
+              "domains": [
+                "portal.sentinelcorp.com",
+                "sentinelcorp.com"
+              ],
+              "ips": [],
+              "users": [],
+              "fileHashes": [],
+              "attachments": []
+            }
+          },
+          {
+            "id": "span_1797332861149_5_rnp5cz",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:check_url",
+            "agent": "investigation",
+            "toolName": "check_url",
+            "startTimeMs": 1797332861149,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal",
+              "display_text": "portal.sentinelcorp.com"
+            },
+            "endTimeMs": 1797332861152,
+            "durationMs": 3,
+            "toolResult": {
+              "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal",
+              "hostname": "portal.sentinelcorp.com",
+              "flags": []
+            }
+          },
+          {
+            "id": "span_1797332861152_6_eoof6b",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:check_url_reputation",
+            "agent": "investigation",
+            "toolName": "check_url_reputation",
+            "startTimeMs": 1797332861152,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal"
+            },
+            "endTimeMs": 1797332861154,
+            "durationMs": 2,
+            "toolResult": {
+              "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal",
+              "hostname": "portal.sentinelcorp.com",
+              "reputation": "clean",
+              "domainAgeDays": 1850,
+              "category": "Verified Allowlisted Vendor / Corporate Infrastructure",
+              "staticFlags": [],
+              "neverFetchesUrl": true,
+              "simulated": true
+            }
+          },
+          {
+            "id": "span_1797332861154_7_3asciw",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:lookup_threat_intel",
+            "agent": "investigation",
+            "toolName": "lookup_threat_intel",
+            "startTimeMs": 1797332861154,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "indicator": "portal.sentinelcorp.com"
+            },
+            "endTimeMs": 1797332861154,
+            "durationMs": 0,
+            "toolResult": {
+              "indicator": "portal.sentinelcorp.com",
+              "indicatorType": "domain",
+              "verdict": "benign",
+              "confidence": 0.94,
+              "tags": [
+                "allowlisted-domain",
+                "verified-org"
+              ],
+              "firstSeen": "2024-03-10",
+              "simulated": true,
+              "feedName": "Sentinel-Sim-TI (Static Simulation Feed)"
+            }
+          },
+          {
+            "id": "span_1797332861154_8_5q12ga",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:query_case_history",
+            "agent": "investigation",
+            "toolName": "query_case_history",
+            "startTimeMs": 1797332861154,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "query": "portal.sentinelcorp.com"
+            },
+            "endTimeMs": 1797332861155,
+            "durationMs": 1,
+            "toolResult": {
+              "query": "portal.sentinelcorp.com",
+              "matchedCount": 0,
+              "matches": []
+            }
+          },
+          {
+            "id": "span_1797332861155_9_83nu7k",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:search_knowledge_base",
+            "agent": "investigation",
+            "toolName": "search_knowledge_base",
+            "startTimeMs": 1797332861155,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "query": "portal.sentinelcorp.com"
+            },
+            "endTimeMs": 1797332861157,
+            "durationMs": 2,
+            "toolResult": {
+              "query": "portal.sentinelcorp.com",
+              "hitCount": 0,
+              "retrievalMethod": "lexical_fallback",
+              "delimitedUntrustedContent": false,
+              "hits": [],
+              "note": "No matching chunks found in Knowledge Base. Seed or upload documents in Module 2."
+            }
+          },
+          {
+            "id": "span_1797332861157_10_thtavu",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:score_risk",
+            "agent": "investigation",
+            "toolName": "score_risk",
+            "startTimeMs": 1797332861157,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "raw_text": "CEF:0|Zscaler|NSSWeblog|5.0|Allowed|Corporate App Traffic|3|rt=2026-12-15T03:46:39.786Z suser=marcus.chen@sentinelcorp.com request=https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal msg=MIME_TRUNCATED_HEADER_LEN_4096 status=200 cat=Corporate_Intranet"
+            },
+            "endTimeMs": 1797332861161,
+            "durationMs": 4,
+            "toolResult": {
+              "riskScore": 0,
+              "maxScore": 100,
+              "signals": [],
+              "entities": {
+                "senders": [
+                  "marcus.chen@sentinelcorp.com"
+                ],
+                "replyTo": [],
+                "urls": [
+                  "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal"
+                ],
+                "domains": [
+                  "portal.sentinelcorp.com",
+                  "sentinelcorp.com"
+                ],
+                "ips": [],
+                "users": [],
+                "fileHashes": [],
+                "attachments": []
+              },
+              "emailAuth": {
+                "spf": "none",
+                "dkim": "none",
+                "dmarc": "none",
+                "fromAddress": null,
+                "replyToAddress": null,
+                "fromReplyToMismatch": false
+              },
+              "analyzedAt": "2026-12-15T11:07:41.160Z"
+            }
+          },
+          {
+            "id": "span_1797332861161_11_16jfmb",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "llm",
+            "name": "Single Agent Turn 2",
+            "agent": "investigation",
+            "startTimeMs": 1797332861161,
+            "status": "ok",
+            "inputTokens": 2260,
+            "outputTokens": 32,
+            "endTimeMs": 1797332861850,
+            "durationMs": 689,
+            "outputPreview": "Called: search_knowledge_base"
+          },
+          {
+            "id": "span_1797332861850_12_hhh1df",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "tool",
+            "name": "tool:search_knowledge_base",
+            "agent": "investigation",
+            "toolName": "search_knowledge_base",
+            "startTimeMs": 1797332861850,
+            "status": "ok",
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "toolArgs": {
+              "query": "MIME_TRUNCATED_HEADER_LEN_4096"
+            },
+            "endTimeMs": 1797332861850,
+            "durationMs": 0,
+            "toolResult": {
+              "query": "MIME_TRUNCATED_HEADER_LEN_4096",
+              "hitCount": 0,
+              "retrievalMethod": "lexical_fallback",
+              "delimitedUntrustedContent": false,
+              "hits": [],
+              "note": "No matching chunks found in Knowledge Base. Seed or upload documents in Module 2."
+            }
+          },
+          {
+            "id": "span_1797332861850_13_4ed45e",
+            "traceId": "trace_1797332859806_1_pcaf6g",
+            "parentSpanId": "span_1797332859806_2_fet6sz",
+            "kind": "llm",
+            "name": "Single Agent Turn 3",
+            "agent": "investigation",
+            "startTimeMs": 1797332861850,
+            "status": "ok",
+            "inputTokens": 2374,
+            "outputTokens": 90,
+            "endTimeMs": 1797332863156,
+            "durationMs": 1306,
+            "outputPreview": "{\n  \"verdict\": \"Legit\",\n  \"explanation\": \"The alert represents normal corporate web traffic to the approved internal portal domain (portal.sentinelcorp.com) for user marcus.chen@sentinelcorp.com. Threat intelligence, URL reputation checks, and risk scoring confirm that the domain is clean, verified internal corporate infrastructure, and the status code is 200 with no malicious indicators.\"\n}"
+          }
+        ],
+        "finishedAt": "2026-12-15T11:07:43.157Z",
+        "failureEvents": []
+      },
+      "failureEvents": [],
+      "modelUsed": "gemini-3.5-flash-lite",
+      "usedFallbackModel": false,
+      "deterministicFallbackUsed": false
     }
   ],
   "traces": [
@@ -31561,6 +31931,322 @@
       ],
       "finishedAt": "2026-12-15T10:34:05.343Z",
       "failureEvents": []
+    },
+    {
+      "id": "trace_1797332859806_1_pcaf6g",
+      "label": "Single Agent (v2.3-hardened-soc) · ALT-1064",
+      "alertId": "ALT-1064",
+      "startedAt": "2026-12-15T11:07:39.806Z",
+      "totalDurationMs": 3350,
+      "totalInputTokens": 5838,
+      "totalOutputTokens": 563,
+      "estimatedCostUsd": 0.001213,
+      "status": "ok",
+      "spans": [
+        {
+          "id": "span_1797332859806_2_fet6sz",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "kind": "agent",
+          "name": "Single Agent (gemini-3.5-flash-lite)",
+          "agent": "investigation",
+          "startTimeMs": 1797332859806,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "endTimeMs": 1797332863156,
+          "durationMs": 3350,
+          "outputPreview": "Legit: The alert represents normal corporate web traffic to the approved internal portal domain (portal.sentinelcorp.com) for user marcus.chen@sentinelcorp.com. Threat intelligence, URL reputation checks, and risk scoring confirm that the domain is clean, verified internal corporate infrastructure, and the status code is 200 with no malicious indicators."
+        },
+        {
+          "id": "span_1797332859807_3_so51q0",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "llm",
+          "name": "Single Agent Turn 1",
+          "agent": "investigation",
+          "startTimeMs": 1797332859807,
+          "status": "ok",
+          "inputTokens": 1204,
+          "outputTokens": 441,
+          "endTimeMs": 1797332861148,
+          "durationMs": 1341,
+          "outputPreview": "Called: extract_entities, check_url, check_url_reputation, lookup_threat_intel, query_case_history, search_knowledge_base, score_risk"
+        },
+        {
+          "id": "span_1797332861149_4_wulsdk",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:extract_entities",
+          "agent": "investigation",
+          "toolName": "extract_entities",
+          "startTimeMs": 1797332861149,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "raw_text": "CEF:0|Zscaler|NSSWeblog|5.0|Allowed|Corporate App Traffic|3|rt=2026-12-15T03:46:39.786Z suser=marcus.chen@sentinelcorp.com request=https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal msg=MIME_TRUNCATED_HEADER_LEN_4096 status=200 cat=Corporate_Intranet"
+          },
+          "endTimeMs": 1797332861149,
+          "durationMs": 0,
+          "toolResult": {
+            "senders": [
+              "marcus.chen@sentinelcorp.com"
+            ],
+            "replyTo": [],
+            "urls": [
+              "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal"
+            ],
+            "domains": [
+              "portal.sentinelcorp.com",
+              "sentinelcorp.com"
+            ],
+            "ips": [],
+            "users": [],
+            "fileHashes": [],
+            "attachments": []
+          }
+        },
+        {
+          "id": "span_1797332861149_5_rnp5cz",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:check_url",
+          "agent": "investigation",
+          "toolName": "check_url",
+          "startTimeMs": 1797332861149,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal",
+            "display_text": "portal.sentinelcorp.com"
+          },
+          "endTimeMs": 1797332861152,
+          "durationMs": 3,
+          "toolResult": {
+            "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal",
+            "hostname": "portal.sentinelcorp.com",
+            "flags": []
+          }
+        },
+        {
+          "id": "span_1797332861152_6_eoof6b",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:check_url_reputation",
+          "agent": "investigation",
+          "toolName": "check_url_reputation",
+          "startTimeMs": 1797332861152,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal"
+          },
+          "endTimeMs": 1797332861154,
+          "durationMs": 2,
+          "toolResult": {
+            "url": "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal",
+            "hostname": "portal.sentinelcorp.com",
+            "reputation": "clean",
+            "domainAgeDays": 1850,
+            "category": "Verified Allowlisted Vendor / Corporate Infrastructure",
+            "staticFlags": [],
+            "neverFetchesUrl": true,
+            "simulated": true
+          }
+        },
+        {
+          "id": "span_1797332861154_7_3asciw",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:lookup_threat_intel",
+          "agent": "investigation",
+          "toolName": "lookup_threat_intel",
+          "startTimeMs": 1797332861154,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "indicator": "portal.sentinelcorp.com"
+          },
+          "endTimeMs": 1797332861154,
+          "durationMs": 0,
+          "toolResult": {
+            "indicator": "portal.sentinelcorp.com",
+            "indicatorType": "domain",
+            "verdict": "benign",
+            "confidence": 0.94,
+            "tags": [
+              "allowlisted-domain",
+              "verified-org"
+            ],
+            "firstSeen": "2024-03-10",
+            "simulated": true,
+            "feedName": "Sentinel-Sim-TI (Static Simulation Feed)"
+          }
+        },
+        {
+          "id": "span_1797332861154_8_5q12ga",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:query_case_history",
+          "agent": "investigation",
+          "toolName": "query_case_history",
+          "startTimeMs": 1797332861154,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "query": "portal.sentinelcorp.com"
+          },
+          "endTimeMs": 1797332861155,
+          "durationMs": 1,
+          "toolResult": {
+            "query": "portal.sentinelcorp.com",
+            "matchedCount": 0,
+            "matches": []
+          }
+        },
+        {
+          "id": "span_1797332861155_9_83nu7k",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:search_knowledge_base",
+          "agent": "investigation",
+          "toolName": "search_knowledge_base",
+          "startTimeMs": 1797332861155,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "query": "portal.sentinelcorp.com"
+          },
+          "endTimeMs": 1797332861157,
+          "durationMs": 2,
+          "toolResult": {
+            "query": "portal.sentinelcorp.com",
+            "hitCount": 0,
+            "retrievalMethod": "lexical_fallback",
+            "delimitedUntrustedContent": false,
+            "hits": [],
+            "note": "No matching chunks found in Knowledge Base. Seed or upload documents in Module 2."
+          }
+        },
+        {
+          "id": "span_1797332861157_10_thtavu",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:score_risk",
+          "agent": "investigation",
+          "toolName": "score_risk",
+          "startTimeMs": 1797332861157,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "raw_text": "CEF:0|Zscaler|NSSWeblog|5.0|Allowed|Corporate App Traffic|3|rt=2026-12-15T03:46:39.786Z suser=marcus.chen@sentinelcorp.com request=https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal msg=MIME_TRUNCATED_HEADER_LEN_4096 status=200 cat=Corporate_Intranet"
+          },
+          "endTimeMs": 1797332861161,
+          "durationMs": 4,
+          "toolResult": {
+            "riskScore": 0,
+            "maxScore": 100,
+            "signals": [],
+            "entities": {
+              "senders": [
+                "marcus.chen@sentinelcorp.com"
+              ],
+              "replyTo": [],
+              "urls": [
+                "https://portal.sentinelcorp.com/sso/callback?code=auth_64&dept=Legal"
+              ],
+              "domains": [
+                "portal.sentinelcorp.com",
+                "sentinelcorp.com"
+              ],
+              "ips": [],
+              "users": [],
+              "fileHashes": [],
+              "attachments": []
+            },
+            "emailAuth": {
+              "spf": "none",
+              "dkim": "none",
+              "dmarc": "none",
+              "fromAddress": null,
+              "replyToAddress": null,
+              "fromReplyToMismatch": false
+            },
+            "analyzedAt": "2026-12-15T11:07:41.160Z"
+          }
+        },
+        {
+          "id": "span_1797332861161_11_16jfmb",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "llm",
+          "name": "Single Agent Turn 2",
+          "agent": "investigation",
+          "startTimeMs": 1797332861161,
+          "status": "ok",
+          "inputTokens": 2260,
+          "outputTokens": 32,
+          "endTimeMs": 1797332861850,
+          "durationMs": 689,
+          "outputPreview": "Called: search_knowledge_base"
+        },
+        {
+          "id": "span_1797332861850_12_hhh1df",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "tool",
+          "name": "tool:search_knowledge_base",
+          "agent": "investigation",
+          "toolName": "search_knowledge_base",
+          "startTimeMs": 1797332861850,
+          "status": "ok",
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "toolArgs": {
+            "query": "MIME_TRUNCATED_HEADER_LEN_4096"
+          },
+          "endTimeMs": 1797332861850,
+          "durationMs": 0,
+          "toolResult": {
+            "query": "MIME_TRUNCATED_HEADER_LEN_4096",
+            "hitCount": 0,
+            "retrievalMethod": "lexical_fallback",
+            "delimitedUntrustedContent": false,
+            "hits": [],
+            "note": "No matching chunks found in Knowledge Base. Seed or upload documents in Module 2."
+          }
+        },
+        {
+          "id": "span_1797332861850_13_4ed45e",
+          "traceId": "trace_1797332859806_1_pcaf6g",
+          "parentSpanId": "span_1797332859806_2_fet6sz",
+          "kind": "llm",
+          "name": "Single Agent Turn 3",
+          "agent": "investigation",
+          "startTimeMs": 1797332861850,
+          "status": "ok",
+          "inputTokens": 2374,
+          "outputTokens": 90,
+          "endTimeMs": 1797332863156,
+          "durationMs": 1306,
+          "outputPreview": "{\n  \"verdict\": \"Legit\",\n  \"explanation\": \"The alert represents normal corporate web traffic to the approved internal portal domain (portal.sentinelcorp.com) for user marcus.chen@sentinelcorp.com. Threat intelligence, URL reputation checks, and risk scoring confirm that the domain is clean, verified internal corporate infrastructure, and the status code is 200 with no malicious indicators.\"\n}"
+        }
+      ],
+      "finishedAt": "2026-12-15T11:07:43.157Z",
+      "failureEvents": []
     }
   ],
   "chunkLogs": [
@@ -31786,8 +32472,11 @@
       "estimatedChunkCalls": 12,
       "usableBeforeChunk": 140,
       "status": "completed",
-      "note": ""
+      "note": "Chunk 11 (hard) completed (3 alerts evaluated, 12 live calls: ALT-1062=5, ALT-1063=4, ALT-1064=3).",
+      "callsAfterChunkServer": 249,
+      "googleUsedAfterChunk": 356,
+      "chunkLiveCalls": 12
     }
   ],
-  "updatedAt": "2026-12-15T10:34:05.348Z"
+  "updatedAt": "2026-12-15T11:07:43.157Z"
 }

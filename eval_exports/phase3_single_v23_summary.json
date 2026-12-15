@@ -1,7 +1,7 @@
 {
   "phase": "Phase 3: Single Agent (v2.3-hardened-soc) on Context-Dependent 23 + Hard 28",
   "promptConfirmationLine": "CONFIRMATION: Prompt version explicitly selected = \"v2.3-hardened-soc\" | architecture=\"single_agent\" | model=\"gemini-3.5-flash-lite\" | temperature=0 | judge=OFF | repeat=1x | concurrency=1 | pacing=650ms | chunkSize=5 | cohorts=Context-Dependent 23 (CTX-2001..CTX-2024 ex CTX-2021) + Hard 28 (ALT-1037..ALT-1064).",
-  "status": "running",
+  "status": "complete",
   "config": {
     "architecture": "single_agent",
     "model": "gemini-3.5-flash-lite",
@@ -19,23 +19,23 @@
     "googleDailyLimit": 500,
     "serverDailyBudget": 400,
     "safetyMargin": 20,
-    "phaseLiveCallsUsed": 195,
-    "phaseCleanCallsUsed": 195,
+    "phaseLiveCallsUsed": 198,
+    "phaseCleanCallsUsed": 198,
     "phaseDiscarded503CallsUsed": 0,
-    "cumulativeLiveCallsTodayServer": 242,
-    "googleUsedNow": 349,
-    "googleRemainingNow": 151,
-    "serverRemainingNow": 158,
-    "usableRemainingNow": 131,
+    "cumulativeLiveCallsTodayServer": 249,
+    "googleUsedNow": 356,
+    "googleRemainingNow": 144,
+    "serverRemainingNow": 151,
+    "usableRemainingNow": 124,
     "telemetrySnapshot": {
       "datePt": "2026-12-15",
-      "liveCallsAttempted": 242,
-      "liveCallsSucceeded": 198,
+      "liveCallsAttempted": 249,
+      "liveCallsSucceeded": 205,
       "liveCalls429": 11,
       "globalDailyBudget": 400,
-      "globalDailyRemaining": 158,
+      "globalDailyRemaining": 151,
       "countsByModel": {
-        "gemini-3.5-flash-lite": 349
+        "gemini-3.5-flash-lite": 356
       },
       "limitsByModel": {},
       "manualSyncRevision": 1,
@@ -459,6 +459,14 @@
       "totalCalls": 4,
       "reranAfter503": false,
       "status": "clean"
+    },
+    "ALT-1064": {
+      "cohort": "hard",
+      "cleanCalls": 3,
+      "discarded503Calls": 0,
+      "totalCalls": 3,
+      "reranAfter503": false,
+      "status": "clean"
     }
   },
   "discardedAttempts": [],
@@ -513,12 +521,11 @@
     "ALT-1060",
     "ALT-1061",
     "ALT-1062",
-    "ALT-1063"
-  ],
-  "skippedAlertIds": [],
-  "remainingAlertIds": [
+    "ALT-1063",
     "ALT-1064"
   ],
+  "skippedAlertIds": [],
+  "remainingAlertIds": [],
   "chunkLogs": [
     {
       "chunkIndex": 1,
@@ -742,7 +749,10 @@
       "estimatedChunkCalls": 12,
       "usableBeforeChunk": 140,
       "status": "completed",
-      "note": ""
+      "note": "Chunk 11 (hard) completed (3 alerts evaluated, 12 live calls: ALT-1062=5, ALT-1063=4, ALT-1064=3).",
+      "callsAfterChunkServer": 249,
+      "googleUsedAfterChunk": 356,
+      "chunkLiveCalls": 12
     }
   ],
   "combinedEvalRun": {
@@ -766,29 +776,29 @@
       "outputCostPerMillion": 0.6
     },
     "startedAt": "2026-12-15T10:22:54.738Z",
-    "finishedAt": "2026-12-15T10:34:05.345Z",
-    "alertCount": 50,
-    "totalAttemptedCount": 50,
-    "cleanCount": 50,
+    "finishedAt": "2026-12-15T11:07:43.157Z",
+    "alertCount": 51,
+    "totalAttemptedCount": 51,
+    "cleanCount": 51,
     "contaminatedCount": 0,
     "excludedAlertIds": [],
     "fallbackModelCount": 0,
     "deterministicFallbackCount": 0,
     "sampleComposition": {
-      "total": 50,
+      "total": 51,
       "truePositives": 28,
-      "falsePositives": 22,
+      "falsePositives": 23,
       "easy": 0,
       "medium": 0,
-      "hard": 27,
+      "hard": 28,
       "contextDependent": 23,
       "standardSummary": {
-        "total": 27,
+        "total": 28,
         "truePositives": 16,
-        "falsePositives": 11,
+        "falsePositives": 12,
         "easy": 0,
         "medium": 0,
-        "hard": 27
+        "hard": 28
       },
       "contextDependentSummary": {
         "total": 23,
@@ -800,10 +810,10 @@
       }
     },
     "metrics": {
-      "accuracy": 0.94,
+      "accuracy": 0.9412,
       "accuracyCi95": {
-        "lower": 0.8378,
-        "upper": 0.9794
+        "lower": 0.8408,
+        "upper": 0.9798
       },
       "precision": 1,
       "recall": 0.8929,
@@ -811,19 +821,19 @@
       "confusionMatrix": {
         "tp": 25,
         "fp": 0,
-        "tn": 22,
+        "tn": 23,
         "fn": 3
       },
-      "evaluatedCleanCount": 50,
+      "evaluatedCleanCount": 51,
       "suspiciousCount": 8,
       "suspiciousTotalCount": 8,
       "metricsSuspiciousAsPositive": {
-        "count": 50,
-        "correctCount": 47,
-        "accuracy": 0.94,
+        "count": 51,
+        "correctCount": 48,
+        "accuracy": 0.9412,
         "accuracyCi95": {
-          "lower": 0.8378,
-          "upper": 0.9794
+          "lower": 0.8408,
+          "upper": 0.9798
         },
         "precision": 1,
         "recall": 0.8929,
@@ -831,17 +841,17 @@
         "confusionMatrix": {
           "tp": 25,
           "fp": 0,
-          "tn": 22,
+          "tn": 23,
           "fn": 3
         }
       },
       "metricsSuspiciousAsNegative": {
-        "count": 50,
-        "correctCount": 39,
-        "accuracy": 0.78,
+        "count": 51,
+        "correctCount": 40,
+        "accuracy": 0.7843,
         "accuracyCi95": {
-          "lower": 0.6476,
-          "upper": 0.8725
+          "lower": 0.6537,
+          "upper": 0.8751
         },
         "precision": 1,
         "recall": 0.6071,
@@ -849,7 +859,7 @@
         "confusionMatrix": {
           "tp": 17,
           "fp": 0,
-          "tn": 22,
+          "tn": 23,
           "fn": 11
         }
       },
@@ -894,12 +904,12 @@
         },
         "hard": {
           "difficulty": "hard",
-          "count": 27,
-          "correctCount": 26,
-          "accuracy": 0.963,
+          "count": 28,
+          "correctCount": 27,
+          "accuracy": 0.9643,
           "accuracyCi95": {
-            "lower": 0.8172,
-            "upper": 0.9934
+            "lower": 0.8229,
+            "upper": 0.9937
           },
           "precision": 1,
           "recall": 0.9375,
@@ -907,7 +917,7 @@
           "confusionMatrix": {
             "tp": 15,
             "fp": 0,
-            "tn": 11,
+            "tn": 12,
             "fn": 1
           }
         },
@@ -932,12 +942,12 @@
         }
       },
       "standardCorpusMetrics": {
-        "count": 27,
-        "correctCount": 26,
-        "accuracy": 0.963,
+        "count": 28,
+        "correctCount": 27,
+        "accuracy": 0.9643,
         "accuracyCi95": {
-          "lower": 0.8172,
-          "upper": 0.9934
+          "lower": 0.8229,
+          "upper": 0.9937
         },
         "precision": 1,
         "recall": 0.9375,
@@ -945,7 +955,7 @@
         "confusionMatrix": {
           "tp": 15,
           "fp": 0,
-          "tn": 11,
+          "tn": 12,
           "fn": 1
         }
       },
@@ -1063,24 +1073,28 @@
       "consistencyRate": 1,
       "p50LatencyMs": 6891,
       "p95LatencyMs": 40523,
-      "avgLatencyMs": 12756,
+      "avgLatencyMs": 12572,
       "p50LatencyExcludingRetriesMs": 4745,
       "p95LatencyExcludingRetriesMs": 14749,
-      "avgLatencyExcludingRetriesMs": 6147,
+      "avgLatencyExcludingRetriesMs": 6092,
       "retriedAlertsCount": 18,
       "totalRetryCount": 28,
       "totalRetryWaitMs": 249379,
-      "latencyVarianceMs2": 128999309,
-      "latencyStdDevMs": 11358,
-      "totalInputTokens": 280624,
-      "totalOutputTokens": 23790,
-      "totalCostUsd": 0.056368,
-      "cleanInputTokens": 280624,
-      "cleanOutputTokens": 23790,
-      "cleanCostUsd": 0.056368,
-      "cleanInputTokensPerAlert": 5612,
-      "cleanOutputTokensPerAlert": 476,
-      "cleanCostPerAlertUsd": 0.0011274,
+      "stageRetryCount": 0,
+      "stageRetryWaitMs": 0,
+      "stageRetryExtraCalls": 0,
+      "totalExtraCalls": 28,
+      "latencyVarianceMs2": 128154144,
+      "latencyStdDevMs": 11321,
+      "totalInputTokens": 286462,
+      "totalOutputTokens": 24353,
+      "totalCostUsd": 0.057581,
+      "cleanInputTokens": 286462,
+      "cleanOutputTokens": 24353,
+      "cleanCostUsd": 0.057581,
+      "cleanInputTokensPerAlert": 5617,
+      "cleanOutputTokensPerAlert": 478,
+      "cleanCostPerAlertUsd": 0.001129,
       "contaminatedInputTokens": 0,
       "contaminatedOutputTokens": 0,
       "contaminatedCostUsd": 0,
@@ -1092,9 +1106,9 @@
         "includesEmbeddingTokens": false,
         "note": "Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded."
       },
-      "costVarianceUsd2": 6.81e-8,
-      "costStdDevUsd": 0.000261,
-      "throughputPerMin": 4.47,
+      "costVarianceUsd2": 6.68e-8,
+      "costStdDevUsd": 0.000259,
+      "throughputPerMin": 4.54,
       "failuresByMode": {
         "wrong_tool": 0,
         "looping_agent": 0,
@@ -1164,7 +1178,8 @@
       "trace_1797330796887_518_d7fujm",
       "trace_1797330802049_531_krrrtj",
       "trace_1797330820065_545_0skmuc",
-      "trace_1797330841589_554_lt35z8"
+      "trace_1797330841589_554_lt35z8",
+      "trace_1797332859806_1_pcaf6g"
     ],
     "outcomes": [
       {
@@ -2741,6 +2756,31 @@
         "usedFallbackModel": false,
         "deterministicFallbackUsed": false,
         "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "ALT-1064",
+        "templateId": "tmpl_64",
+        "title": "Truncated Proxy Event on Approved Internal Portal (marcus.chen)",
+        "category": "Malformed Proxy Telemetry",
+        "difficulty": "hard",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 3350,
+        "finalAttemptLatencyMs": 3350,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "inputTokens": 5838,
+        "outputTokens": 563,
+        "costUsd": 0.001213,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "The alert represents normal corporate web traffic to the approved internal portal domain (portal.sentinelcorp.com) for user marcus.chen@sentinelcorp.com. Threat intelligence, URL reputation checks, and risk scoring confi",
+        "contaminated": false,
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
       }
     ],
     "executionOrigin": "live_gemini",
@@ -2748,7 +2788,7 @@
     "modelUsed": "gemini-3.5-flash-lite",
     "requestedModel": "gemini-3.5-flash-lite",
     "usedFallbackModel": false,
-    "wallTimeMs": 670607,
+    "wallTimeMs": 673957,
     "freeTierMode": true
   },
   "context23EvalRun": {
@@ -4067,36 +4107,36 @@
       "outputCostPerMillion": 0.6
     },
     "startedAt": "2026-12-15T10:22:54.738Z",
-    "finishedAt": "2026-12-15T10:34:05.348Z",
-    "alertCount": 27,
-    "totalAttemptedCount": 27,
-    "cleanCount": 27,
+    "finishedAt": "2026-12-15T11:07:43.157Z",
+    "alertCount": 28,
+    "totalAttemptedCount": 28,
+    "cleanCount": 28,
     "contaminatedCount": 0,
     "excludedAlertIds": [],
     "fallbackModelCount": 0,
     "deterministicFallbackCount": 0,
     "sampleComposition": {
-      "total": 27,
+      "total": 28,
       "truePositives": 16,
-      "falsePositives": 11,
+      "falsePositives": 12,
       "easy": 0,
       "medium": 0,
-      "hard": 27,
+      "hard": 28,
       "contextDependent": 0,
       "standardSummary": {
-        "total": 27,
+        "total": 28,
         "truePositives": 16,
-        "falsePositives": 11,
+        "falsePositives": 12,
         "easy": 0,
         "medium": 0,
-        "hard": 27
+        "hard": 28
       }
     },
     "metrics": {
-      "accuracy": 0.963,
+      "accuracy": 0.9643,
       "accuracyCi95": {
-        "lower": 0.8172,
-        "upper": 0.9934
+        "lower": 0.8229,
+        "upper": 0.9937
       },
       "precision": 1,
       "recall": 0.9375,
@@ -4104,19 +4144,19 @@
       "confusionMatrix": {
         "tp": 15,
         "fp": 0,
-        "tn": 11,
+        "tn": 12,
         "fn": 1
       },
-      "evaluatedCleanCount": 27,
+      "evaluatedCleanCount": 28,
       "suspiciousCount": 3,
       "suspiciousTotalCount": 3,
       "metricsSuspiciousAsPositive": {
-        "count": 27,
-        "correctCount": 26,
-        "accuracy": 0.963,
+        "count": 28,
+        "correctCount": 27,
+        "accuracy": 0.9643,
         "accuracyCi95": {
-          "lower": 0.8172,
-          "upper": 0.9934
+          "lower": 0.8229,
+          "upper": 0.9937
         },
         "precision": 1,
         "recall": 0.9375,
@@ -4124,17 +4164,17 @@
         "confusionMatrix": {
           "tp": 15,
           "fp": 0,
-          "tn": 11,
+          "tn": 12,
           "fn": 1
         }
       },
       "metricsSuspiciousAsNegative": {
-        "count": 27,
-        "correctCount": 23,
-        "accuracy": 0.8519,
+        "count": 28,
+        "correctCount": 24,
+        "accuracy": 0.8571,
         "accuracyCi95": {
-          "lower": 0.6752,
-          "upper": 0.9408
+          "lower": 0.6851,
+          "upper": 0.943
         },
         "precision": 1,
         "recall": 0.75,
@@ -4142,7 +4182,7 @@
         "confusionMatrix": {
           "tp": 12,
           "fp": 0,
-          "tn": 11,
+          "tn": 12,
           "fn": 4
         }
       },
@@ -4187,12 +4227,12 @@
         },
         "hard": {
           "difficulty": "hard",
-          "count": 27,
-          "correctCount": 26,
-          "accuracy": 0.963,
+          "count": 28,
+          "correctCount": 27,
+          "accuracy": 0.9643,
           "accuracyCi95": {
-            "lower": 0.8172,
-            "upper": 0.9934
+            "lower": 0.8229,
+            "upper": 0.9937
           },
           "precision": 1,
           "recall": 0.9375,
@@ -4200,7 +4240,7 @@
           "confusionMatrix": {
             "tp": 15,
             "fp": 0,
-            "tn": 11,
+            "tn": 12,
             "fn": 1
           }
         },
@@ -4225,12 +4265,12 @@
         }
       },
       "standardCorpusMetrics": {
-        "count": 27,
-        "correctCount": 26,
-        "accuracy": 0.963,
+        "count": 28,
+        "correctCount": 27,
+        "accuracy": 0.9643,
         "accuracyCi95": {
-          "lower": 0.8172,
-          "upper": 0.9934
+          "lower": 0.8229,
+          "upper": 0.9937
         },
         "precision": 1,
         "recall": 0.9375,
@@ -4238,7 +4278,7 @@
         "confusionMatrix": {
           "tp": 15,
           "fp": 0,
-          "tn": 11,
+          "tn": 12,
           "fn": 1
         }
       },
@@ -4263,26 +4303,30 @@
       },
       "contextDependentRawCount": 0,
       "consistencyRate": 1,
-      "p50LatencyMs": 8663,
+      "p50LatencyMs": 8430,
       "p95LatencyMs": 40523,
-      "avgLatencyMs": 14389,
-      "p50LatencyExcludingRetriesMs": 5129,
+      "avgLatencyMs": 13995,
+      "p50LatencyExcludingRetriesMs": 5112,
       "p95LatencyExcludingRetriesMs": 15598,
-      "avgLatencyExcludingRetriesMs": 7165,
+      "avgLatencyExcludingRetriesMs": 7029,
       "retriedAlertsCount": 11,
       "totalRetryCount": 17,
       "totalRetryWaitMs": 122783,
-      "latencyVarianceMs2": 131973024,
-      "latencyStdDevMs": 11488,
-      "totalInputTokens": 164928,
-      "totalOutputTokens": 14726,
-      "totalCostUsd": 0.033575,
-      "cleanInputTokens": 164928,
-      "cleanOutputTokens": 14726,
-      "cleanCostUsd": 0.033575,
-      "cleanInputTokensPerAlert": 6108,
-      "cleanOutputTokensPerAlert": 545,
-      "cleanCostPerAlertUsd": 0.0012435,
+      "stageRetryCount": 0,
+      "stageRetryWaitMs": 0,
+      "stageRetryExtraCalls": 0,
+      "totalExtraCalls": 17,
+      "latencyVarianceMs2": 131437319,
+      "latencyStdDevMs": 11465,
+      "totalInputTokens": 170766,
+      "totalOutputTokens": 15289,
+      "totalCostUsd": 0.034788,
+      "cleanInputTokens": 170766,
+      "cleanOutputTokens": 15289,
+      "cleanCostUsd": 0.034788,
+      "cleanInputTokensPerAlert": 6099,
+      "cleanOutputTokensPerAlert": 546,
+      "cleanCostPerAlertUsd": 0.0012424,
       "contaminatedInputTokens": 0,
       "contaminatedOutputTokens": 0,
       "contaminatedCostUsd": 0,
@@ -4294,9 +4338,9 @@
         "includesEmbeddingTokens": false,
         "note": "Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded."
       },
-      "costVarianceUsd2": 7.31e-8,
-      "costStdDevUsd": 0.00027,
-      "throughputPerMin": 4.17,
+      "costVarianceUsd2": 7.04e-8,
+      "costStdDevUsd": 0.000265,
+      "throughputPerMin": 4.29,
       "failuresByMode": {
         "wrong_tool": 0,
         "looping_agent": 0,
@@ -4341,7 +4385,8 @@
       "trace_1797330796887_518_d7fujm",
       "trace_1797330802049_531_krrrtj",
       "trace_1797330820065_545_0skmuc",
-      "trace_1797330841589_554_lt35z8"
+      "trace_1797330841589_554_lt35z8",
+      "trace_1797332859806_1_pcaf6g"
     ],
     "outcomes": [
       {
@@ -5018,6 +5063,31 @@
         "usedFallbackModel": false,
         "deterministicFallbackUsed": false,
         "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "ALT-1064",
+        "templateId": "tmpl_64",
+        "title": "Truncated Proxy Event on Approved Internal Portal (marcus.chen)",
+        "category": "Malformed Proxy Telemetry",
+        "difficulty": "hard",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 3350,
+        "finalAttemptLatencyMs": 3350,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "inputTokens": 5838,
+        "outputTokens": 563,
+        "costUsd": 0.001213,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "The alert represents normal corporate web traffic to the approved internal portal domain (portal.sentinelcorp.com) for user marcus.chen@sentinelcorp.com. Threat intelligence, URL reputation checks, and risk scoring confi",
+        "contaminated": false,
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
       }
     ],
     "executionOrigin": "live_gemini",
@@ -5025,7 +5095,7 @@
     "modelUsed": "gemini-3.5-flash-lite",
     "requestedModel": "gemini-3.5-flash-lite",
     "usedFallbackModel": false,
-    "wallTimeMs": 388505,
+    "wallTimeMs": 391855,
     "freeTierMode": true
   },
   "v22VsV23Comparison": {
@@ -5150,5 +5220,5 @@
       }
     ]
   },
-  "updatedAt": "2026-12-15T10:34:05.348Z"
+  "updatedAt": "2026-12-15T11:07:43.157Z"
 }
