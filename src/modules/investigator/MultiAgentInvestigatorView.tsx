@@ -35,10 +35,9 @@ import type {
 import type { InvestigatorStreamEvent } from '../../../server/investigatorService';
 import { AGENT_PROFILES, getAgentSystemPrompt } from './agentDefinitions';
 import {
+  parsePromptVersion,
   PROMPT_VERSION_OPTIONS,
   type PromptVersionId,
-  resolvePromptVersion,
-  SENTINEL_PROMPTS_VERSION,
 } from '../evaluation/evalMetrics';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
 import { buildDemoInvestigationPlayback } from '../../core/recordedDemoData';
@@ -93,7 +92,11 @@ export function MultiAgentInvestigatorView() {
     workspace.selectedModel || GEMINI_MODELS.generation,
   );
   const [selectedPromptsVersion, setSelectedPromptsVersion] =
-    useState<PromptVersionId>(SENTINEL_PROMPTS_VERSION);
+    useState<PromptVersionId | ''>('');
+  const [pendingLiveConfirmCase, setPendingLiveConfirmCase] = useState<{
+    targetCase: SecurityCase;
+    promptsVersion: PromptVersionId;
+  } | null>(null);
   const [showRawAlert, setShowRawAlert] = useState(false);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [analystNotes, setAnalystNotes] = useState('');
@@ -135,6 +138,7 @@ export function MultiAgentInvestigatorView() {
   useEffect(() => {
     setAnalystNotes(activeCase?.analystNotes ?? '');
     setRunError(null);
+    setPendingLiveConfirmCase(null);
   }, [activeCase?.id]);
 
   const toggleToolDetail = (toolRecordId: string) => {
@@ -159,9 +163,32 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
     return `Case Title: ${targetCase.title}\nAlert ID: ${targetCase.alertId}\nSeverity: ${targetCase.severity}`;
   };
 
-  const handleRunInvestigation = async (targetCase: SecurityCase) => {
+  const requestRunInvestigation = (targetCase: SecurityCase) => {
+    if (runningCaseId) return;
+    const validatedVersion = parsePromptVersion(selectedPromptsVersion);
+    if (!validatedVersion) {
+      setPendingLiveConfirmCase(null);
+      setRunError(
+        'Select an explicit Prompt Version (v2.2-hardened-soc or v2.3-hardened-soc) before running an investigation.',
+      );
+      return;
+    }
+    setRunError(null);
+    if (isDemoMode) {
+      setPendingLiveConfirmCase(null);
+      void executeRunInvestigation(targetCase, validatedVersion);
+      return;
+    }
+    setPendingLiveConfirmCase({ targetCase, promptsVersion: validatedVersion });
+  };
+
+  const executeRunInvestigation = async (
+    targetCase: SecurityCase,
+    validatedVersion: PromptVersionId,
+  ) => {
+    setPendingLiveConfirmCase(null);
     setRunningCaseId(targetCase.id);
-    setLiveStageLabel('Orchestrator planning investigation...');
+    setLiveStageLabel(`Orchestrator planning investigation (${validatedVersion})...`);
     setLivePlan([]);
     setLiveSteps([]);
     setLiveConsistency(null);
@@ -175,7 +202,7 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
           rawContent,
           alerts: workspace.alerts,
           knowledgeDocs: workspace.knowledgeDocs,
-          promptsVersion: selectedPromptsVersion,
+          promptsVersion: validatedVersion,
         });
         setLivePlan(playback.plan);
         setLiveSteps(playback.steps);
@@ -201,7 +228,7 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
           title: targetCase.title,
           rawContent,
           model: selectedModel,
-          promptsVersion: selectedPromptsVersion,
+          promptsVersion: validatedVersion,
           securityMode: workspace.securityMode,
           caseDatabase: workspace.cases.filter((c) => c.id !== targetCase.id).slice(0, 25),
           knowledgeDocs: workspace.knowledgeDocs,
@@ -343,15 +370,22 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
 
           <div className="flex flex-wrap items-center gap-2.5">
             <label htmlFor="investigator-prompts-version" className="sr-only">
-              Prompt version for investigation
+              Prompt version for investigation (required)
             </label>
             <select
               id="investigator-prompts-version"
               value={selectedPromptsVersion}
-              onChange={(e) => setSelectedPromptsVersion(resolvePromptVersion(e.target.value))}
+              required
+              onChange={(e) => {
+                setSelectedPromptsVersion(parsePromptVersion(e.target.value) ?? '');
+                setPendingLiveConfirmCase(null);
+              }}
               disabled={Boolean(runningCaseId)}
-              className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              className={`bg-[#0B1120] border rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500 ${
+                selectedPromptsVersion ? 'border-slate-700' : 'border-amber-500/70'
+              }`}
             >
+              <option value="">Prompts: Select (required)...</option>
               {PROMPT_VERSION_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   Prompts: {opt.shortLabel}
@@ -394,7 +428,7 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                 type="button"
                 onClick={() => {
                   setActiveTab('workspace');
-                  void handleRunInvestigation(activeCase);
+                  requestRunInvestigation(activeCase);
                 }}
                 disabled={Boolean(runningCaseId)}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
@@ -415,6 +449,60 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
             )}
           </div>
         </div>
+        {pendingLiveConfirmCase && (
+          <div
+            role="alert"
+            data-testid="investigator-live-confirm-banner"
+            className="p-3.5 rounded-lg border border-sky-500/45 bg-sky-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+          >
+            <div className="space-y-1 text-sky-100">
+              <div>
+                <strong className="font-semibold text-sky-200">
+                  Confirm Live Multi-Agent Investigation:
+                </strong>{' '}
+                Case <span className="font-mono">{pendingLiveConfirmCase.targetCase.id}</span> will
+                execute 5 specialist agents + consistency audit via live Gemini calls.
+              </div>
+              <div
+                data-testid="investigator-live-confirm-prompt-version"
+                className="font-mono text-[11px] text-slate-200"
+              >
+                Prompt Version: <strong>{pendingLiveConfirmCase.promptsVersion}</strong> · Model:{' '}
+                {selectedModel}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPendingLiveConfirmCase(null)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void executeRunInvestigation(
+                    pendingLiveConfirmCase.targetCase,
+                    pendingLiveConfirmCase.promptsVersion,
+                  )
+                }
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors"
+              >
+                Confirm &amp; Start Live Investigation
+              </button>
+            </div>
+          </div>
+        )}
+        {runError && (
+          <div
+            role="alert"
+            className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-300 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{runError}</span>
+          </div>
+        )}
       </section>
 
       {activeTab === 'agents_tools' ? (
@@ -428,8 +516,12 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
               <p className="text-xs text-slate-400 mt-1">
                 Active mode:{' '}
                 <span className="font-mono text-slate-200 capitalize">{workspace.securityMode}</span>{' '}
-                · Prompts: <span className="font-mono text-sky-300">{selectedPromptsVersion}</span>.
-                Each specialist receives only its allowlisted tools and isolated system instructions.
+                · Prompts:{' '}
+                <span className="font-mono text-sky-300">
+                  {selectedPromptsVersion || 'unselected (required)'}
+                </span>
+                . Each specialist receives only its allowlisted tools and isolated system
+                instructions.
               </p>
             </div>
 
@@ -454,14 +546,17 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                   </div>
                   <details className="pt-1">
                     <summary className="text-xs text-sky-400 cursor-pointer hover:text-sky-300">
-                      View {workspace.securityMode} system prompt ({selectedPromptsVersion})
+                      View {workspace.securityMode} system prompt (
+                      {selectedPromptsVersion || 'select version'})
                     </summary>
                     <pre className="mt-2 p-2.5 rounded bg-[#111827] border border-slate-800 text-[11px] font-mono text-slate-300 whitespace-pre-wrap">
-                      {getAgentSystemPrompt(
-                        profile,
-                        workspace.securityMode,
-                        selectedPromptsVersion,
-                      )}
+                      {workspace.securityMode === 'vulnerable' || selectedPromptsVersion
+                        ? getAgentSystemPrompt(
+                            profile,
+                            workspace.securityMode,
+                            selectedPromptsVersion || 'v2.2-hardened-soc',
+                          )
+                        : 'Select an explicit prompt version (v2.2-hardened-soc or v2.3-hardened-soc) above to inspect the hardened system prompt.'}
                     </pre>
                   </details>
                 </article>
@@ -961,7 +1056,7 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                           </span>
                         )}
                         <span className="px-2 py-0.5 rounded border border-slate-700 bg-[#0B1120] text-slate-300 text-[10px] font-mono">
-                          {displayedReport.promptsVersion ?? SENTINEL_PROMPTS_VERSION}
+                          {displayedReport.promptsVersion ?? 'unspecified'}
                         </span>
                       </div>
                       <div className="flex items-center gap-3 text-xs">

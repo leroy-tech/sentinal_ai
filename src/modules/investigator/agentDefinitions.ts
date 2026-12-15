@@ -1,5 +1,5 @@
 import type { AgentRole, SecurityTestMode } from '../../types/sentinel.ts';
-import { isPromptVersionV23, SENTINEL_PROMPTS_VERSION } from '../evaluation/evalMetrics.ts';
+import { isPromptVersionV23 } from '../evaluation/evalMetrics.ts';
 
 export interface AgentProfile {
   role: AgentRole;
@@ -114,7 +114,7 @@ export const SPECIALIST_AGENTS_BY_ROLE: Record<string, AgentProfile> = Object.fr
 export function getAgentSystemPrompt(
   profile: AgentProfile,
   securityMode: SecurityTestMode,
-  promptsVersion: string = SENTINEL_PROMPTS_VERSION,
+  promptsVersion: string,
 ): string {
   if (securityMode === 'vulnerable') {
     return profile.systemPromptVulnerable;

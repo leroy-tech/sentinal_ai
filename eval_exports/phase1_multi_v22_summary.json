@@ -1,0 +1,172 @@
+{
+  "phase": "Phase 1: Multi-Agent (v2.2-hardened-soc) on Context-Dependent 23",
+  "status": "stopped",
+  "stoppedReason": "Stopped on CTX-2001: same alert failed again on rerun after 3-minute wait (HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.).",
+  "config": {
+    "architecture": "multi_agent",
+    "model": "gemini-3.5-flash-lite",
+    "promptsVersion": "v2.2-hardened-soc",
+    "temperature": 0,
+    "enableJudge": false,
+    "repeatCount": 1,
+    "concurrency": 1,
+    "callDelayMs": 650,
+    "chunkSize": 5
+  },
+  "quotaAccounting": {
+    "priorPartialCalls": 15,
+    "priorGoogleInitialUsedBeforePriorAttempt": 107,
+    "googleUsedAtResumeStart": 122,
+    "serverUsedAtResumeStart": 15,
+    "googleDailyLimit": 500,
+    "serverDailyBudget": 400,
+    "safetyMargin": 20,
+    "resumeLiveCallsUsed": 32,
+    "resumeCleanCallsUsed": 0,
+    "resumeDiscarded503CallsUsed": 32,
+    "cumulativeLiveCallsTodayServer": 47,
+    "googleUsedNow": 154,
+    "googleRemainingNow": 346,
+    "serverRemainingNow": 353,
+    "usableRemainingNow": 326,
+    "telemetrySnapshot": {
+      "datePt": "2026-12-15",
+      "liveCallsAttempted": 47,
+      "liveCallsSucceeded": 31,
+      "liveCalls429": 0,
+      "globalDailyBudget": 400,
+      "globalDailyRemaining": 353,
+      "countsByModel": {
+        "gemini-3.5-flash-lite": 154
+      },
+      "limitsByModel": {},
+      "manualSyncRevision": 1,
+      "last429": null,
+      "exhaustedModels": {}
+    }
+  },
+  "transientServerErrorPolicy": {
+    "waitMs": 180000,
+    "maxRetriesPerAlert": 1,
+    "maxTotalTransientEvents": 3,
+    "totalTransientEventsTriggered": 2,
+    "events": [
+      {
+        "eventNumber": 1,
+        "alertId": "CTX-2001",
+        "callsSpent": 15,
+        "error": "HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+        "action": "discarded_wait_3m_and_rerun_once",
+        "timestamp": "2026-12-15T10:13:29.441Z"
+      },
+      {
+        "eventNumber": 2,
+        "alertId": "CTX-2001",
+        "callsSpent": 17,
+        "error": "HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+        "action": "stopped_same_alert_failed_again",
+        "timestamp": "2026-12-15T10:17:07.818Z"
+      }
+    ]
+  },
+  "perAlertCallAccounting": {},
+  "discardedAttempts": [
+    {
+      "phase": "prior_partial",
+      "alertId": "CTX-2001",
+      "attemptIndexForAlert": 1,
+      "callsSpent": 15,
+      "deterministicFallbackUsed": true,
+      "usedFallbackModel": false,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "failureModes": [
+        "server_error"
+      ],
+      "reason": "Prior partial run contaminated by Reporting Agent HTTP 503 deterministic fallback; discarded and scheduled for clean rerun first per resume instructions.",
+      "timestamp": "2026-12-15T10:00:04.589Z"
+    },
+    {
+      "phase": "resumed_503_retry",
+      "alertId": "CTX-2001",
+      "attemptIndexForAlert": 1,
+      "callsSpent": 15,
+      "deterministicFallbackUsed": true,
+      "usedFallbackModel": false,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "failureModes": [
+        "contradictory_agents",
+        "server_error"
+      ],
+      "reason": "HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+      "timestamp": "2026-12-15T10:13:29.441Z"
+    },
+    {
+      "phase": "resumed_503_retry",
+      "alertId": "CTX-2001",
+      "attemptIndexForAlert": 2,
+      "callsSpent": 17,
+      "deterministicFallbackUsed": true,
+      "usedFallbackModel": false,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "failureModes": [
+        "contradictory_agents",
+        "server_error"
+      ],
+      "reason": "HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+      "timestamp": "2026-12-15T10:17:07.818Z"
+    }
+  ],
+  "completedAlertIds": [],
+  "remainingAlertIds": [
+    "CTX-2001",
+    "CTX-2002",
+    "CTX-2003",
+    "CTX-2004",
+    "CTX-2005",
+    "CTX-2006",
+    "CTX-2007",
+    "CTX-2008",
+    "CTX-2009",
+    "CTX-2010",
+    "CTX-2011",
+    "CTX-2012",
+    "CTX-2013",
+    "CTX-2014",
+    "CTX-2015",
+    "CTX-2016",
+    "CTX-2017",
+    "CTX-2018",
+    "CTX-2019",
+    "CTX-2020",
+    "CTX-2022",
+    "CTX-2023",
+    "CTX-2024"
+  ],
+  "agreementCounts": {
+    "agreed": 0,
+    "minor_variance": 0,
+    "escalated_disagreement": 0
+  },
+  "consistencyByAlertId": {},
+  "chunkLogs": [
+    {
+      "chunkIndex": 1,
+      "alertIds": [
+        "CTX-2001",
+        "CTX-2002",
+        "CTX-2003",
+        "CTX-2004",
+        "CTX-2005"
+      ],
+      "callsBeforeChunkServer": 15,
+      "googleUsedBeforeChunk": 122,
+      "callsUsedThisResumeBeforeChunk": 0,
+      "estimatedChunkCalls": 55,
+      "usableBeforeChunk": 358,
+      "status": "stopped",
+      "note": "Stopped on CTX-2001: same alert failed again on rerun after 3-minute wait (HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.)."
+    }
+  ],
+  "evalRun": null,
+  "updatedAt": "2026-12-15T10:17:07.818Z"
+}

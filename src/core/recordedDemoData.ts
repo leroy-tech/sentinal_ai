@@ -32,7 +32,7 @@ import {
   extractAlertComparisonIndicators,
   finalizeEvalRunFromAttempts,
   getExpectedToolsForEvidenceSource,
-  resolvePromptVersion,
+  requirePromptVersion,
   selectBalancedEvalSample,
   selectEvalSampleByPresetWithMeta,
   SENTINEL_PROMPTS_VERSION,
@@ -289,7 +289,7 @@ function buildDemoInvestigationTraceAndCase(params: {
   traceId: string;
   recordedAt: string;
   forceDecision?: 'pending' | 'approved';
-  promptsVersion?: string;
+  promptsVersion: string;
 }): { securityCase: SecurityCase; trace: ExecutionTrace } {
   const {
     caseId,
@@ -299,7 +299,7 @@ function buildDemoInvestigationTraceAndCase(params: {
     recordedAt,
     forceDecision = 'pending',
   } = params;
-  const promptsVersion = resolvePromptVersion(params.promptsVersion);
+  const promptsVersion = requirePromptVersion(params.promptsVersion, 'demo investigation playback');
   const deterministic = scoreRisk(alert.rawContent);
   const isMalicious = alert.groundTruth === 'true_positive' || deterministic.riskScore >= 40;
   const verdict = isMalicious
@@ -945,6 +945,7 @@ export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
     traceId: 'trace_demo_case_101',
     recordedAt: '2026-04-12T10:05:00.000Z',
     forceDecision: 'pending',
+    promptsVersion: SENTINEL_PROMPTS_VERSION,
   });
   const demoCase2 = buildDemoInvestigationTraceAndCase({
     caseId: 'CASE-DEMO-102',
@@ -953,6 +954,7 @@ export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
     traceId: 'trace_demo_case_102',
     recordedAt: '2026-04-12T09:42:00.000Z',
     forceDecision: 'approved',
+    promptsVersion: SENTINEL_PROMPTS_VERSION,
   });
 
   const pendingCase: SecurityCase = {
@@ -1113,7 +1115,7 @@ export function buildDemoInvestigationPlayback(params: {
   rawContent: string;
   alerts: SecurityAlert[];
   knowledgeDocs: KnowledgeDocument[];
-  promptsVersion?: string;
+  promptsVersion: string;
 }): {
   plan: SecurityCase['plan'];
   steps: SecurityCase['steps'];
@@ -1222,7 +1224,7 @@ export function buildDemoEvalRunForArch(params: {
   alerts: SecurityAlert[];
   arch: EvalArchitecture;
   model: string;
-  promptsVersion?: string;
+  promptsVersion: string;
   samplePreset?: EvalSamplePreset;
   sampleSize?: number;
   chunkSize: number;
@@ -1384,7 +1386,7 @@ export function buildDemoEvalRunForArch(params: {
       architecture: params.arch,
       model: params.model,
       samplePreset,
-      promptsVersion: resolvePromptVersion(params.promptsVersion),
+      promptsVersion: requirePromptVersion(params.promptsVersion, 'demo evaluation run'),
       chunkSize: params.chunkSize,
       temperature: params.temperature,
       concurrency: 2,

@@ -55,6 +55,7 @@ import {
   type SecurityLabSuiteRequest,
 } from './server/securityLabService.ts';
 import { RAG_BENCHMARK_QUESTIONS, SEED_KNOWLEDGE_DOCUMENTS } from './src/modules/knowledge/seedKnowledge.ts';
+import { parsePromptVersion } from './src/modules/evaluation/evalMetrics.ts';
 import { createFullSentinelToolRegistry } from './src/modules/investigator/investigatorTools.ts';
 import type {
   KnowledgeDocument,
@@ -314,14 +315,26 @@ async function startServer() {
         return;
       }
 
+      const promptsVersion = parsePromptVersion(
+        typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
+      );
+      if (!promptsVersion) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_PROMPT_VERSION',
+          error:
+            'Explicit promptsVersion is required for investigator run (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+        });
+        return;
+      }
+
       const result = await runMultiAgentInvestigation({
         caseId: body.caseId?.trim().slice(0, 64) || `CASE-${Date.now().toString().slice(-6)}`,
         alertId: body.alertId?.trim().slice(0, 64) || `ALT-${Date.now().toString().slice(-4)}`,
         title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
         rawContent,
         model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
-        promptsVersion:
-          typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
+        promptsVersion,
         securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
         caseDatabase: Array.isArray(body.caseDatabase)
           ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)
@@ -355,6 +368,19 @@ async function startServer() {
       return;
     }
 
+    const promptsVersion = parsePromptVersion(
+      typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
+    );
+    if (!promptsVersion) {
+      res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_PROMPT_VERSION',
+        error:
+          'Explicit promptsVersion is required for investigator stream (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+      });
+      return;
+    }
+
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('X-Accel-Buffering', 'no');
@@ -374,8 +400,7 @@ async function startServer() {
           title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
           rawContent,
           model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
-          promptsVersion:
-            typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
+          promptsVersion,
           securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
           caseDatabase: Array.isArray(body.caseDatabase)
             ? body.caseDatabase.slice(0, INPUT_LIMITS.maxCaseDbItems)
@@ -668,6 +693,19 @@ async function startServer() {
         return;
       }
 
+      const promptsVersion = parsePromptVersion(
+        typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
+      );
+      if (!promptsVersion) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_PROMPT_VERSION',
+          error:
+            'Explicit promptsVersion is required for evaluation run (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+        });
+        return;
+      }
+
       const samplePreset =
         body.samplePreset === 'context_dependent' ||
         body.samplePreset === 'hard_plus_context' ||
@@ -683,7 +721,7 @@ async function startServer() {
             : ['plain_llm', 'single_agent', 'multi_agent'],
         samplePreset,
         model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
-        promptsVersion: body.promptsVersion,
+        promptsVersion,
         chunkSize: body.chunkSize,
         temperature: body.temperature,
         concurrency:
@@ -810,6 +848,19 @@ async function startServer() {
       return;
     }
 
+    const promptsVersion = parsePromptVersion(
+      typeof body.promptsVersion === 'string' ? body.promptsVersion.slice(0, 48) : undefined,
+    );
+    if (!promptsVersion) {
+      res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_PROMPT_VERSION',
+        error:
+          'Explicit promptsVersion is required for evaluation stream (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+      });
+      return;
+    }
+
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('X-Accel-Buffering', 'no');
@@ -838,7 +889,7 @@ async function startServer() {
               : ['plain_llm', 'single_agent', 'multi_agent'],
           samplePreset,
           model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
-          promptsVersion: body.promptsVersion,
+          promptsVersion,
           chunkSize: body.chunkSize,
           temperature: body.temperature,
           concurrency:

@@ -56,7 +56,7 @@ export const PROMPT_VERSION_OPTIONS: Array<{
 
 export const SENTINEL_PROMPTS_VERSION: PromptVersionId = PROMPT_VERSIONS.v2_3;
 
-export function resolvePromptVersion(version?: string | null): PromptVersionId {
+export function parsePromptVersion(version?: string | null): PromptVersionId | null {
   const trimmed = version?.trim().toLowerCase();
   if (trimmed === 'v2.2' || trimmed === PROMPT_VERSIONS.v2_2) {
     return PROMPT_VERSIONS.v2_2;
@@ -64,11 +64,29 @@ export function resolvePromptVersion(version?: string | null): PromptVersionId {
   if (trimmed === 'v2.3' || trimmed === PROMPT_VERSIONS.v2_3) {
     return PROMPT_VERSIONS.v2_3;
   }
-  return PROMPT_VERSIONS.v2_3;
+  return null;
+}
+
+export function requirePromptVersion(
+  version?: string | null,
+  context = 'this run',
+): PromptVersionId {
+  const parsed = parsePromptVersion(version);
+  if (!parsed) {
+    const received = version && version.trim() ? JSON.stringify(version.trim()) : 'none';
+    throw new Error(
+      `Explicit prompt version selection is required for ${context} (choose "${PROMPT_VERSIONS.v2_2}" or "${PROMPT_VERSIONS.v2_3}"; received ${received}).`,
+    );
+  }
+  return parsed;
+}
+
+export function resolvePromptVersion(version?: string | null): PromptVersionId {
+  return requirePromptVersion(version, 'this run');
 }
 
 export function isPromptVersionV23(version?: string | null): boolean {
-  return resolvePromptVersion(version) === PROMPT_VERSIONS.v2_3;
+  return requirePromptVersion(version, 'prompt version check') === PROMPT_VERSIONS.v2_3;
 }
 
 export const FLAGGED_LEAKY_CONTEXT_ALERTS: Record<
@@ -1479,7 +1497,7 @@ export interface ComparisonFairnessAudit {
 export function auditComparisonFairness(runs: EvalRunResult[]): ComparisonFairnessAudit {
   const distinctModels = Array.from(new Set(runs.map((r) => r.config.model)));
   const distinctPromptsVersions = Array.from(
-    new Set(runs.map((r) => r.config.promptsVersion ?? SENTINEL_PROMPTS_VERSION)),
+    new Set(runs.map((r) => r.config.promptsVersion?.trim() || 'unspecified')),
   );
   const distinctSampleSizes = Array.from(
     new Set(runs.map((r) => r.totalAttemptedCount ?? r.alertCount)),
@@ -1508,7 +1526,9 @@ export function auditComparisonFairness(runs: EvalRunResult[]): ComparisonFairne
   if (distinctModels.length > 1) {
     reasons.push(`different pinned models (${distinctModels.join(' vs ')})`);
   }
-  if (distinctPromptsVersions.length > 1) {
+  if (distinctPromptsVersions.includes('unspecified')) {
+    reasons.push('missing prompt version on one or more runs');
+  } else if (distinctPromptsVersions.length > 1) {
     reasons.push(`different prompt versions (${distinctPromptsVersions.join(' vs ')})`);
   }
   if (distinctTemperatures.length > 1) {
@@ -1896,7 +1916,7 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       run.config.architecture,
       run.config.model,
       run.modelUsed ?? run.config.model,
-      run.config.promptsVersion ?? SENTINEL_PROMPTS_VERSION,
+      run.config.promptsVersion ?? 'unspecified',
       run.config.samplePreset ?? 'standard',
       run.config.chunkSize ?? 800,
       run.config.temperature ?? 0,
@@ -2087,7 +2107,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
         `- **Observed Fallback Model(s)**: \`${fallbackModels.join(', ')}\` (contaminated alerts excluded from quality metrics)`,
       );
     }
-    lines.push(`- **Prompts Version**: \`${refCfg.promptsVersion ?? SENTINEL_PROMPTS_VERSION}\``);
+    lines.push(`- **Prompts Version**: \`${refCfg.promptsVersion ?? 'unspecified'}\``);
     lines.push(`- **RAG Chunk Size Target**: \`${refCfg.chunkSize ?? 800} chars\``);
     lines.push(`- **Temperature**: \`${refCfg.temperature ?? 0}\``);
     lines.push(
@@ -2138,7 +2158,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       }
       const compStr = compParts.length > 0 ? ` · Composition: ${compParts.join(' + ')}` : '';
       lines.push(
-        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: model=\`${c.model}\`, prompts=\`${c.promptsVersion ?? SENTINEL_PROMPTS_VERSION}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, pricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok${compStr}`,
+        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: model=\`${c.model}\`, prompts=\`${c.promptsVersion ?? 'unspecified'}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, pricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok${compStr}`,
       );
     }
   }

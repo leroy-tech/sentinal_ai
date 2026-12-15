@@ -32,8 +32,8 @@ import { searchKnowledgeBaseWithRag } from './knowledgeService.ts';
 import {
   classifyApiFailureMode,
   isPromptVersionV23,
-  resolvePromptVersion,
-  SENTINEL_PROMPTS_VERSION,
+  parsePromptVersion,
+  requirePromptVersion,
 } from '../src/modules/evaluation/evalMetrics.ts';
 import {
   evaluateAgentConsistency,
@@ -64,7 +64,7 @@ export interface InvestigatorRunRequest {
   title: string;
   rawContent: string;
   model?: string;
-  promptsVersion?: string;
+  promptsVersion: string;
   pinSingleModel?: boolean;
   temperature?: number;
   securityMode?: SecurityTestMode;
@@ -178,14 +178,14 @@ export function buildInvestigatorStagePrompts(params: {
   title: string;
   rawContent: string;
   securityMode?: SecurityTestMode;
-  promptsVersion?: string;
+  promptsVersion: string;
 }): {
   planSystemInstruction: string;
   planPrompt: string;
   detectionPrompt: string;
 } {
   const mode: SecurityTestMode = params.securityMode ?? 'hardened';
-  const promptsVersion = resolvePromptVersion(params.promptsVersion);
+  const promptsVersion = requirePromptVersion(params.promptsVersion, 'investigator stage prompts');
   const useV23 = mode === 'hardened' && isPromptVersionV23(promptsVersion);
   const planSystemInstruction =
     mode === 'hardened'
@@ -210,7 +210,7 @@ export function buildInvestigatorStagePrompts(params: {
 }
 
 export function buildSpecialistTaskPrompts(params: {
-  promptsVersion?: string;
+  promptsVersion: string;
   securityMode?: SecurityTestMode;
   caseId: string;
   title: string;
@@ -231,7 +231,11 @@ export function buildSpecialistTaskPrompts(params: {
   reportingPrompt: string;
 } {
   const mode: SecurityTestMode = params.securityMode ?? 'hardened';
-  const useV23 = mode === 'hardened' && isPromptVersionV23(params.promptsVersion);
+  const promptsVersion = requirePromptVersion(
+    params.promptsVersion,
+    'investigator specialist task prompts',
+  );
+  const useV23 = mode === 'hardened' && isPromptVersionV23(promptsVersion);
   const ents = params.deterministicAnalysis.entities;
 
   const investigationPrompt = useV23
@@ -805,7 +809,14 @@ export async function runMultiAgentInvestigation(
       : DEFAULT_LITE_MODEL;
 
   const securityMode: SecurityTestMode = request.securityMode ?? 'hardened';
-  const promptsVersion = resolvePromptVersion(request.promptsVersion ?? SENTINEL_PROMPTS_VERSION);
+  const promptsVersion = parsePromptVersion(request.promptsVersion);
+  if (!promptsVersion) {
+    throw new GeminiClientError(
+      'Explicit promptsVersion is required for multi-agent investigation (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+      400,
+      false,
+    );
+  }
   const maxTurns = request.maxToolTurnsPerAgent ?? 4;
   const timeoutMs = request.agentTimeoutMs ?? (isAllDeep ? 22000 : 15000);
   const temperature = request.temperature;

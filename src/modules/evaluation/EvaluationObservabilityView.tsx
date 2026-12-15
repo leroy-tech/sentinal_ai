@@ -53,11 +53,11 @@ import {
   formatPctWithCount,
   getExpectedToolsForEvidenceSource,
   getLatestByArchitecture,
+  parsePromptVersion,
   PROMPT_VERSION_OPTIONS,
   type PromptVersionId,
-  resolvePromptVersion,
+  requirePromptVersion,
   selectEvalSampleByPresetWithMeta,
-  SENTINEL_PROMPTS_VERSION,
   SMALL_SUBSET_SIGNIFICANCE_NOTE,
 } from './evalMetrics';
 import {
@@ -101,7 +101,7 @@ interface EvalCheckpointState {
   samplePreset?: EvalSamplePreset;
   evalChunkSize: number;
   model: string;
-  promptsVersion: string;
+  promptsVersion: PromptVersionId;
   ragChunkSize: number;
   temperature: number;
   concurrency: number;
@@ -251,7 +251,7 @@ export function EvaluationObservabilityView() {
   const [sampleSize, setSampleSize] = useState<number>(10);
   const [evalChunkSize, setEvalChunkSize] = useState<number>(10);
   const [model, setModel] = useState<string>(GEMINI_MODELS.lite);
-  const [promptsVersion, setPromptsVersion] = useState<PromptVersionId>(SENTINEL_PROMPTS_VERSION);
+  const [promptsVersion, setPromptsVersion] = useState<PromptVersionId | ''>('');
   const [concurrency, setConcurrency] = useState<number>(GEMINI_RATE_LIMITS.defaultConcurrency);
   const [callDelayMs, setCallDelayMs] = useState<number>(
     workspace.freeTierMode
@@ -281,8 +281,11 @@ export function EvaluationObservabilityView() {
     architectures: EvalArchitecture[];
     overrideConfig?: Partial<EvalConfig> & { alertCount?: number };
     title: string;
+    model: string;
+    promptsVersion: PromptVersionId;
     estimatedCalls: number;
     pctOfRemaining: number;
+    overQuotaThreshold: boolean;
   } | null>(null);
   const pauseRequestedRef = useRef<boolean>(false);
 
@@ -466,6 +469,10 @@ export function EvaluationObservabilityView() {
   );
 
   const executeChunkedJob = async (initialState: EvalCheckpointState) => {
+    const validatedPromptsVersion = requirePromptVersion(
+      initialState.promptsVersion,
+      'evaluation run',
+    );
     pauseRequestedRef.current = false;
     setIsRunning(true);
     setIsPausing(false);
@@ -473,6 +480,7 @@ export function EvaluationObservabilityView() {
 
     let state: EvalCheckpointState = {
       ...initialState,
+      promptsVersion: validatedPromptsVersion,
       status: 'running',
       lastError: undefined,
     };
@@ -893,7 +901,10 @@ export function EvaluationObservabilityView() {
       samplePreset: effectivePreset,
       evalChunkSize: effectiveChunkLen,
       model: effectiveModel,
-      promptsVersion: resolvePromptVersion(overrideConfig?.promptsVersion ?? promptsVersion),
+      promptsVersion: requirePromptVersion(
+        overrideConfig?.promptsVersion ?? promptsVersion,
+        'evaluation checkpoint',
+      ),
       ragChunkSize: effectiveRagChunkSize,
       temperature: effectiveTemp,
       concurrency: effectiveConcurrency,
@@ -939,6 +950,17 @@ export function EvaluationObservabilityView() {
     overrideConfig?: Partial<EvalConfig> & { alertCount?: number },
   ) => {
     if (isRunning) return;
+    const explicitPromptsVersion = parsePromptVersion(
+      overrideConfig?.promptsVersion ?? promptsVersion,
+    );
+    if (!explicitPromptsVersion) {
+      const msg =
+        'Select an explicit Prompt Version (v2.2-hardened-soc or v2.3-hardened-soc) before starting any evaluation run.';
+      setRunError(msg);
+      notify('error', msg);
+      return;
+    }
+
     const effectivePreset = overrideConfig?.samplePreset ?? samplePreset;
     const rawAlertCount = overrideConfig?.alertCount ?? sampleSize;
     const presetSelection = selectEvalSampleByPresetWithMeta(
@@ -967,7 +989,7 @@ export function EvaluationObservabilityView() {
           alerts: workspace.alerts,
           arch,
           model: effectiveModel,
-          promptsVersion: resolvePromptVersion(overrideConfig?.promptsVersion ?? promptsVersion),
+          promptsVersion: explicitPromptsVersion,
           samplePreset: effectivePreset,
           sampleSize: boundedByCorpus,
           chunkSize: overrideConfig?.chunkSize ?? chunkSize,
@@ -986,11 +1008,11 @@ export function EvaluationObservabilityView() {
       setProgressPercent(100);
       setEtaText(null);
       setProgressText(
-        `Demo mode: evaluated ${architectures.length} configuration(s) on ${boundedByCorpus} unique alerts (${effectivePreset}) with Recorded demo data (0 API quota used).`,
+        `Demo mode (${explicitPromptsVersion}): evaluated ${architectures.length} configuration(s) on ${boundedByCorpus} unique alerts (${effectivePreset}) with Recorded demo data (0 API quota used).`,
       );
       notify(
         'success',
-        `Demo mode updated ${architectures.length} recorded benchmark run(s) (${boundedByCorpus} alerts, 0 API calls).`,
+        `Demo mode (${explicitPromptsVersion}) updated ${architectures.length} recorded benchmark run(s) (${boundedByCorpus} alerts, 0 API calls).`,
       );
       return;
     }
@@ -1017,28 +1039,38 @@ export function EvaluationObservabilityView() {
     const modelBudgetRem = getModelQuotaStatus(effectiveModel, {
       includeLiteJudge: effectiveEnableJudge,
     }).remaining;
-    if (shouldWarnOver80Percent(estimatedCalls, modelBudgetRem)) {
-      const label =
-        architectures.length === 3
-          ? `3-Way Ablation (${effectiveAlerts} alerts × ${effectiveReps}x)`
-          : `${ARCHITECTURE_LABELS[architectures[0]]} (${effectiveAlerts} alerts × ${effectiveReps}x)`;
-      setPendingEvalConfirm({
-        kind: 'benchmark',
-        architectures,
-        overrideConfig,
-        title: label,
-        estimatedCalls,
-        pctOfRemaining: computePercentOfRemainingBudget(estimatedCalls, modelBudgetRem),
-      });
-      return;
-    }
-
-    setPendingEvalConfirm(null);
-    void runBenchmark(architectures, overrideConfig);
+    const overQuotaThreshold = shouldWarnOver80Percent(estimatedCalls, modelBudgetRem);
+    const label =
+      architectures.length === 3
+        ? `3-Way Ablation (${effectiveAlerts} alerts × ${effectiveReps}x)`
+        : `${ARCHITECTURE_LABELS[architectures[0]]} (${effectiveAlerts} alerts × ${effectiveReps}x)`;
+    setRunError(null);
+    setPendingEvalConfirm({
+      kind: 'benchmark',
+      architectures,
+      overrideConfig: {
+        ...overrideConfig,
+        promptsVersion: explicitPromptsVersion,
+      },
+      title: label,
+      model: effectiveModel,
+      promptsVersion: explicitPromptsVersion,
+      estimatedCalls,
+      pctOfRemaining: computePercentOfRemainingBudget(estimatedCalls, modelBudgetRem),
+      overQuotaThreshold,
+    });
   };
 
   const requestResumeBenchmark = () => {
     if (!checkpoint || isRunning) return;
+    const checkpointPromptsVersion = parsePromptVersion(checkpoint.promptsVersion);
+    if (!checkpointPromptsVersion) {
+      const msg =
+        'Saved evaluation checkpoint is missing an explicit prompt version. Discard it and select a prompt version before starting a new run.';
+      setRunError(msg);
+      notify('error', msg);
+      return;
+    }
     if (isDemoMode) {
       const msg =
         'Saved live evaluation checkpoints require Live mode. Switch to Live mode in the top bar to resume.';
@@ -1058,18 +1090,17 @@ export function EvaluationObservabilityView() {
     }
 
     const checkpointRem = getModelQuotaStatus(checkpoint.model, { includeLiteJudge: true }).remaining;
-    if (shouldWarnOver80Percent(resumeEstimatedCalls, checkpointRem)) {
-      setPendingEvalConfirm({
-        kind: 'resume',
-        architectures: checkpoint.architectures,
-        title: `Resume Evaluation (${checkpoint.completedAlertAttempts}/${checkpoint.totalAlertAttempts})`,
-        estimatedCalls: resumeEstimatedCalls,
-        pctOfRemaining: computePercentOfRemainingBudget(resumeEstimatedCalls, checkpointRem),
-      });
-      return;
-    }
-
-    handleResumeBenchmark();
+    setRunError(null);
+    setPendingEvalConfirm({
+      kind: 'resume',
+      architectures: checkpoint.architectures,
+      title: `Resume Evaluation (${checkpoint.completedAlertAttempts}/${checkpoint.totalAlertAttempts})`,
+      model: checkpoint.model,
+      promptsVersion: checkpointPromptsVersion,
+      estimatedCalls: resumeEstimatedCalls,
+      pctOfRemaining: computePercentOfRemainingBudget(resumeEstimatedCalls, checkpointRem),
+      overQuotaThreshold: shouldWarnOver80Percent(resumeEstimatedCalls, checkpointRem),
+    });
   };
 
   const handleDiscardCheckpoint = () => {
@@ -1351,17 +1382,21 @@ export function EvaluationObservabilityView() {
 
           <div>
             <label htmlFor="eval-prompts-version" className="block text-[11px] text-slate-400 mb-1">
-              Prompt Version &amp; Temperature / KB
+              Prompt Version (Required) &amp; T / KB
             </label>
             <div className="grid grid-cols-3 gap-1.5">
               <select
                 id="eval-prompts-version"
                 value={promptsVersion}
                 disabled={isRunning}
-                onChange={(e) => setPromptsVersion(resolvePromptVersion(e.target.value))}
+                required
+                onChange={(e) => setPromptsVersion(parsePromptVersion(e.target.value) ?? '')}
                 aria-label="Prompt version"
-                className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 font-mono"
+                className={`w-full bg-[#0B1120] border rounded-lg px-2 py-1.5 text-xs text-slate-100 font-mono ${
+                  promptsVersion ? 'border-slate-700' : 'border-amber-500/70'
+                }`}
               >
+                <option value="">Select...</option>
                 {PROMPT_VERSION_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.shortLabel}
@@ -1614,8 +1649,12 @@ export function EvaluationObservabilityView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-mono text-[11px] text-slate-400 mr-1">
-              Prompts: {promptsVersion} · Dataset:{' '}
+            <span
+              className={`font-mono text-[11px] mr-1 ${
+                promptsVersion ? 'text-slate-400' : 'text-amber-300'
+              }`}
+            >
+              Prompts: {promptsVersion || 'Required (select above)'} · Dataset:{' '}
               {workspace.alerts.length > 0
                 ? `${uniqueCorpusInfo.uniquePool.length} unique scenarios (${workspace.alerts.length} queue alerts)`
                 : `Built-in unique corpus (${uniqueCorpusInfo.uniquePool.length} scenarios)`}
@@ -1662,8 +1701,9 @@ export function EvaluationObservabilityView() {
                 {checkpoint.tasks.length})
               </div>
               <div className="text-[11px] text-emerald-300/80 font-mono">
-                Model: {checkpoint.model} · {checkpoint.sampleAlerts.length} alerts ×{' '}
-                {checkpoint.repeatCount}x · {checkpoint.architectures.join(', ')}
+                Model: {checkpoint.model} · Prompts: {checkpoint.promptsVersion || 'missing'} ·{' '}
+                {checkpoint.sampleAlerts.length} alerts × {checkpoint.repeatCount}x ·{' '}
+                {checkpoint.architectures.join(', ')}
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -1687,28 +1727,57 @@ export function EvaluationObservabilityView() {
           </div>
         )}
 
-        {/* >80% Remaining Budget Confirmation Banner */}
+        {/* Pre-Live-Phase Confirmation & >80% Remaining Budget Warning Banner */}
         {pendingEvalConfirm && (
           <div
             role="alert"
-            className="p-3.5 bg-orange-950/40 border border-orange-500/50 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+            data-testid="eval-live-confirm-banner"
+            className={`p-3.5 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs border ${
+              pendingEvalConfirm.overQuotaThreshold
+                ? 'bg-orange-950/40 border-orange-500/50'
+                : 'bg-sky-950/35 border-sky-500/45'
+            }`}
           >
-            <div className="flex items-start gap-2 text-orange-100">
-              <AlertTriangle className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" aria-hidden="true" />
-              <div>
-                <strong className="font-semibold text-orange-200">
-                  Daily Quota Warning (&gt;80% of Remaining Budget):
-                </strong>{' '}
-                Running <span className="font-semibold">{pendingEvalConfirm.title}</span> is
-                estimated to use{' '}
-                <span className="font-mono font-semibold text-orange-300">
-                  ~{pendingEvalConfirm.estimatedCalls}
-                </span>{' '}
-                live Gemini calls out of{' '}
-                <span className="font-mono">
-                  {evalRemainingBudget}/{evalDailyBudget}
-                </span>{' '}
-                remaining (~{pendingEvalConfirm.pctOfRemaining}%).
+            <div
+              className={`flex items-start gap-2 ${
+                pendingEvalConfirm.overQuotaThreshold ? 'text-orange-100' : 'text-sky-100'
+              }`}
+            >
+              <AlertTriangle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  pendingEvalConfirm.overQuotaThreshold ? 'text-orange-400' : 'text-sky-400'
+                }`}
+                aria-hidden="true"
+              />
+              <div className="space-y-1">
+                <div>
+                  <strong
+                    className={`font-semibold ${
+                      pendingEvalConfirm.overQuotaThreshold ? 'text-orange-200' : 'text-sky-200'
+                    }`}
+                  >
+                    {pendingEvalConfirm.overQuotaThreshold
+                      ? 'Daily Quota Warning (>80% of Remaining Budget):'
+                      : 'Confirm Live Evaluation Phase:'}
+                  </strong>{' '}
+                  Running <span className="font-semibold">{pendingEvalConfirm.title}</span> is
+                  estimated to use{' '}
+                  <span className="font-mono font-semibold">
+                    ~{pendingEvalConfirm.estimatedCalls}
+                  </span>{' '}
+                  live Gemini calls out of{' '}
+                  <span className="font-mono">
+                    {evalRemainingBudget}/{evalDailyBudget}
+                  </span>{' '}
+                  remaining (~{pendingEvalConfirm.pctOfRemaining}%).
+                </div>
+                <div
+                  data-testid="eval-live-confirm-prompt-version"
+                  className="font-mono text-[11px] text-slate-200"
+                >
+                  Prompt Version: <strong>{pendingEvalConfirm.promptsVersion}</strong> · Pinned
+                  Model: {pendingEvalConfirm.model}
+                </div>
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -1730,9 +1799,15 @@ export function EvaluationObservabilityView() {
                     void runBenchmark(pending.architectures, pending.overrideConfig);
                   }
                 }}
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 rounded-md transition-colors"
+                className={`px-3 py-1.5 text-xs font-semibold text-white rounded-md transition-colors ${
+                  pendingEvalConfirm.overQuotaThreshold
+                    ? 'bg-orange-600 hover:bg-orange-500'
+                    : 'bg-sky-600 hover:bg-sky-500'
+                }`}
               >
-                Confirm &amp; Run Anyway
+                {pendingEvalConfirm.overQuotaThreshold
+                  ? 'Confirm & Run Anyway'
+                  : 'Confirm & Start Live Run'}
               </button>
             </div>
           </div>
@@ -2030,7 +2105,7 @@ export function EvaluationObservabilityView() {
                                 )}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400">
-                                Pinned: {run.config.model} · {run.config.promptsVersion ?? SENTINEL_PROMPTS_VERSION} · T={run.config.temperature ?? 0} ·{' '}
+                                Pinned: {run.config.model} · {run.config.promptsVersion ?? 'unspecified'} · T={run.config.temperature ?? 0} ·{' '}
                                 {(m.consistencyRate * 100).toFixed(0)}% ({run.config.repeatCount}x) ·{' '}
                                 {totalTok.toLocaleString()} tok
                               </div>

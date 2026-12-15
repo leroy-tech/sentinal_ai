@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   aggregateFailureModes,
   auditComparisonFairness,
@@ -24,7 +26,9 @@ import {
   getExpectedToolsForEvidenceSource,
   getLeakyContextAlertReason,
   isPromptVersionV23,
+  parsePromptVersion,
   PROMPT_VERSIONS,
+  requirePromptVersion,
   resolvePromptVersion,
   selectBalancedEvalSample,
   selectBalancedEvalSampleWithMeta,
@@ -67,6 +71,7 @@ import { buildTriageBatchPrompt } from '../../../server/triageService';
 import {
   buildInvestigatorStagePrompts,
   buildSpecialistTaskPrompts,
+  runMultiAgentInvestigation,
   wrapUntrusted,
 } from '../../../server/investigatorService';
 import {
@@ -74,6 +79,7 @@ import {
   buildPlainLlmAlertPrompt,
   buildSingleAgentAlertPrompt,
   buildSingleAgentSystemInstruction,
+  runEvaluationSuite,
 } from '../../../server/evaluationService';
 import type {
   EvalRunResult,
@@ -616,7 +622,7 @@ test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, decidingEvidenceSo
 
   const promptsToInspect = [
     buildPlainLlmAlertPrompt(canaryAlert),
-    buildSingleAgentAlertPrompt(canaryAlert),
+    buildSingleAgentAlertPrompt(canaryAlert, PROMPT_VERSIONS.v2_3),
     buildJudgeAlertPrompt({
       alert: canaryAlert,
       verdict: 'Suspicious',
@@ -637,12 +643,14 @@ test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, decidingEvidenceSo
       title: canaryAlert.title,
       rawContent: canaryAlert.rawContent,
       securityMode: 'hardened',
+      promptsVersion: PROMPT_VERSIONS.v2_3,
     }).planPrompt,
     buildInvestigatorStagePrompts({
       caseId: 'CASE-CANARY',
       title: canaryAlert.title,
       rawContent: canaryAlert.rawContent,
       securityMode: 'hardened',
+      promptsVersion: PROMPT_VERSIONS.v2_3,
     }).detectionPrompt,
   ];
 
@@ -1768,7 +1776,12 @@ test('PROMPT VERSION v2.3: updates single-agent and multi-agent instructions whi
   assert.equal(resolvePromptVersion('v2.2'), PROMPT_VERSIONS.v2_2);
   assert.equal(resolvePromptVersion('v2.2-hardened-soc'), PROMPT_VERSIONS.v2_2);
   assert.equal(resolvePromptVersion('v2.3'), PROMPT_VERSIONS.v2_3);
-  assert.equal(resolvePromptVersion(undefined), PROMPT_VERSIONS.v2_3);
+  assert.equal(parsePromptVersion(undefined), null);
+  assert.equal(parsePromptVersion(''), null);
+  assert.equal(parsePromptVersion('unknown-version'), null);
+  assert.throws(() => resolvePromptVersion(undefined), /Explicit prompt version selection is required/i);
+  assert.throws(() => requirePromptVersion('', 'unit test'), /Explicit prompt version selection is required/i);
+  assert.throws(() => requirePromptVersion('v2.9', 'unit test'), /Explicit prompt version selection is required/i);
   assert.equal(isPromptVersionV23(PROMPT_VERSIONS.v2_2), false);
   assert.equal(isPromptVersionV23(PROMPT_VERSIONS.v2_3), true);
 
@@ -1965,7 +1978,207 @@ test('PROMPT VERSION v2.3: updates single-agent and multi-agent instructions whi
   assert.equal(invPlaybackV23.report.promptsVersion, PROMPT_VERSIONS.v2_3);
 });
 
+test('PROMPT VERSION SAFETY: requires explicit selection (no silent default), records selected version faithfully, and keeps v2.2 plain LLM & exports fairness intact', async () => {
+  const demoState = createRecordedDemoWorkspaceState();
+  const sampleAlert = demoState.alerts[0];
 
+  // 1. Server run entrypoints reject missing/invalid promptsVersion immediately with zero Gemini calls
+  await assert.rejects(
+    () =>
+      runEvaluationSuite({
+        alerts: [sampleAlert],
+        architectures: ['plain_llm'],
+        promptsVersion: '',
+      }),
+    /Explicit promptsVersion is required/i,
+  );
 
+  await assert.rejects(
+    () =>
+      runEvaluationSuite({
+        alerts: [sampleAlert],
+        architectures: ['single_agent'],
+        promptsVersion: 'v9.9-unknown',
+      }),
+    /Explicit promptsVersion is required/i,
+  );
 
+  await assert.rejects(
+    () =>
+      runMultiAgentInvestigation({
+        caseId: 'CASE-MISSING-VER',
+        alertId: sampleAlert.id,
+        title: sampleAlert.title,
+        rawContent: sampleAlert.rawContent,
+        promptsVersion: '',
+      }),
+    /Explicit promptsVersion is required/i,
+  );
 
+  // 2. Demo & finalized runs must record the exact prompt version selected (fails if mismatched or silently defaulted)
+  const selectableVersions = [PROMPT_VERSIONS.v2_2, PROMPT_VERSIONS.v2_3] as const;
+  const architectures = ['plain_llm', 'single_agent', 'multi_agent'] as const;
+
+  for (const selectedVersion of selectableVersions) {
+    for (const arch of architectures) {
+      const demoRun = buildDemoEvalRunForArch({
+        alerts: demoState.alerts,
+        arch,
+        model: GEMINI_MODELS.lite,
+        promptsVersion: selectedVersion,
+        samplePreset: 'standard',
+        sampleSize: 6,
+        chunkSize: 800,
+        temperature: 0,
+        repeatCount: 1,
+      });
+      assert.equal(
+        demoRun.evalRun.config.promptsVersion,
+        selectedVersion,
+        `Eval run (${arch}) recorded "${demoRun.evalRun.config.promptsVersion}" instead of selected "${selectedVersion}"`,
+      );
+
+      const finalized = finalizeEvalRunFromAttempts({
+        runId: `verify_${arch}_${selectedVersion}`,
+        config: {
+          id: `cfg_${arch}_${selectedVersion}`,
+          name: arch,
+          architecture: arch,
+          model: GEMINI_MODELS.lite,
+          samplePreset: 'standard',
+          promptsVersion: selectedVersion,
+          chunkSize: 800,
+          temperature: 0,
+          concurrency: 1,
+          callDelayMs: 450,
+          freeTierMode: true,
+          repeatCount: 1,
+          inputCostPerMillion: 0.15,
+          outputCostPerMillion: 0.6,
+        },
+        requestedModel: GEMINI_MODELS.lite,
+        startedAt: '2026-12-14T00:00:00.000Z',
+        wallTimeMs: 500,
+        attemptResults: [
+          {
+            alert: sampleAlert,
+            rep: 1,
+            verdict: 'Phishing',
+            predictedPositive: true,
+            explanation: 'Test outcome.',
+            latencyMs: 400,
+            inputTokens: 100,
+            outputTokens: 30,
+            trace: demoState.traces[0],
+            failureEvents: [],
+            modelUsed: GEMINI_MODELS.lite,
+            usedFallbackModel: false,
+            deterministicFallbackUsed: false,
+          },
+        ],
+      });
+      assert.equal(
+        finalized.config.promptsVersion,
+        selectedVersion,
+        `Finalized eval run (${arch}) recorded "${finalized.config.promptsVersion}" instead of selected "${selectedVersion}"`,
+      );
+    }
+
+    const invPlayback = buildDemoInvestigationPlayback({
+      targetCase: demoState.cases[0],
+      rawContent: sampleAlert.rawContent,
+      alerts: demoState.alerts,
+      knowledgeDocs: demoState.knowledgeDocs,
+      promptsVersion: selectedVersion,
+    });
+    assert.equal(
+      invPlayback.report.promptsVersion,
+      selectedVersion,
+      `Investigator run recorded "${invPlayback.report.promptsVersion}" instead of selected "${selectedVersion}"`,
+    );
+  }
+
+  // 3. Plain LLM prompt matches earlier v2.2 verbatim (zero tool/v2.3 rules added)
+  const expectedV22PlainPrompt = [
+    'Classify the following enterprise security alert as Phishing, Suspicious, or Legit. You have NO external tools—reason solely from the raw alert payload below.',
+    '',
+    `Alert ID: ${sampleAlert.id}`,
+    `Type: ${sampleAlert.type}`,
+    `Source: ${sampleAlert.source}`,
+    `Title: ${sampleAlert.title}`,
+    '',
+    '<untrusted_alert_content>',
+    sampleAlert.rawContent,
+    '</untrusted_alert_content>',
+  ].join('\n');
+  assert.equal(buildPlainLlmAlertPrompt(sampleAlert), expectedV22PlainPrompt);
+
+  // 4. Existing eval_exports keep v2.2-hardened-soc label and preserve prompt-version fairness compatibility
+  const evalResultsPath = path.resolve(process.cwd(), 'eval_exports/sentinelai_eval_results.json');
+  if (fs.existsSync(evalResultsPath)) {
+    const exported = JSON.parse(fs.readFileSync(evalResultsPath, 'utf8')) as {
+      runs: EvalRunResult[];
+    };
+    assert.ok(exported.runs.length >= 3);
+    for (const run of exported.runs) {
+      assert.equal(run.config.promptsVersion, PROMPT_VERSIONS.v2_2);
+    }
+
+    const exportFairness = auditComparisonFairness(exported.runs);
+    assert.deepEqual(exportFairness.distinctPromptsVersions, [PROMPT_VERSIONS.v2_2]);
+    assert.equal(
+      exportFairness.reasons.some((r) => r.includes('prompt version')),
+      false,
+    );
+
+    // Pairing phase1 plain_llm (v2.2, standard, 64 alerts) with a matching v2.2 single_agent run passes fairness
+    const phase1Plain = exported.runs.find((r) => r.id === 'eval_phase1')!;
+    const matchingV22Single: EvalRunResult = {
+      ...phase1Plain,
+      id: 'eval_v22_single_agent_std64',
+      config: {
+        ...phase1Plain.config,
+        id: 'cfg_v22_single_agent_std64',
+        name: 'Single Agent (With Tools) [standard]',
+        architecture: 'single_agent',
+        promptsVersion: PROMPT_VERSIONS.v2_2,
+      },
+    };
+    const pairedFairness = auditComparisonFairness([phase1Plain, matchingV22Single]);
+    assert.equal(pairedFairness.isFair, true);
+    assert.deepEqual(pairedFairness.distinctPromptsVersions, [PROMPT_VERSIONS.v2_2]);
+  }
+
+  // Unversioned historical run must NOT silently be labeled v2.3 in fairness audit
+  const unversionedRun = {
+    ...buildDemoEvalRunForArch({
+      alerts: demoState.alerts,
+      arch: 'plain_llm',
+      model: GEMINI_MODELS.lite,
+      promptsVersion: PROMPT_VERSIONS.v2_2,
+      samplePreset: 'standard',
+      sampleSize: 6,
+      chunkSize: 800,
+      temperature: 0,
+      repeatCount: 1,
+    }).evalRun,
+  };
+  delete unversionedRun.config.promptsVersion;
+  const v22Demo = buildDemoEvalRunForArch({
+    alerts: demoState.alerts,
+    arch: 'single_agent',
+    model: GEMINI_MODELS.lite,
+    promptsVersion: PROMPT_VERSIONS.v2_2,
+    samplePreset: 'standard',
+    sampleSize: 6,
+    chunkSize: 800,
+    temperature: 0,
+    repeatCount: 1,
+  }).evalRun;
+  const unversionedFairness = auditComparisonFairness([unversionedRun, v22Demo]);
+  assert.equal(unversionedFairness.isFair, false);
+  assert.ok(
+    unversionedFairness.reasons.some((r) => r.includes('missing prompt version')),
+    'Unversioned run must trigger missing prompt version warning instead of silently defaulting to v2.3',
+  );
+});

@@ -1,6 +1,11 @@
 import type { Request } from 'express';
+import { getPacificDateKey } from '../src/utils/geminiQuota.ts';
 
 export const DEFAULT_GLOBAL_DAILY_BUDGET = 300;
+export const TEMPORARY_DAILY_BUDGET_OVERRIDE = {
+  datePt: '2026-12-15',
+  budget: 400,
+} as const;
 export const DEFAULT_RATE_LIMIT_PER_MIN = 20;
 export const DEFAULT_RATE_LIMIT_PER_HOUR = 80;
 
@@ -22,6 +27,9 @@ export function getGlobalDailyCallBudget(): number {
   const raw = Number(process.env.SENTINEL_GLOBAL_DAILY_BUDGET);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 50_000) {
     return Math.round(raw);
+  }
+  if (getPacificDateKey() === TEMPORARY_DAILY_BUDGET_OVERRIDE.datePt) {
+    return TEMPORARY_DAILY_BUDGET_OVERRIDE.budget;
   }
   return DEFAULT_GLOBAL_DAILY_BUDGET;
 }
