@@ -75,6 +75,9 @@ export interface EvaluationRunRequest {
   knowledgeDocs?: KnowledgeDocument[];
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
+  waitFn?: (ms: number) => Promise<void>;
+  stageRetryWaitsMs?: readonly number[];
+  interStageDelayMs?: number;
 }
 
 export function applyFreeTierEvalBounds(params: {
@@ -1112,6 +1115,11 @@ export async function runEvaluationSuite(
           finalAttemptLatencyMs: number;
           retryCount: number;
           retryWaitMs: number;
+          stageRetryCount?: number;
+          stageRetryWaitMs?: number;
+          extraCalls?: number;
+          stageRetryExtraCalls?: number;
+          totalCalls?: number;
           inputTokens: number;
           outputTokens: number;
           trace: ExecutionTrace;
@@ -1155,6 +1163,9 @@ export async function runEvaluationSuite(
             knowledgeDocs: effectiveKnowledgeDocs,
             maxToolTurnsPerAgent: 4,
             agentTimeoutMs: 14000,
+            waitFn: request.waitFn,
+            stageRetryWaitsMs: request.stageRetryWaitsMs,
+            interStageDelayMs: request.interStageDelayMs,
           });
 
           const extraFailures = [...(res.trace.failureEvents ?? [])];
@@ -1175,7 +1186,10 @@ export async function runEvaluationSuite(
             res.trace.failureEvents = extraFailures;
           }
 
-          const totalLatencyMs = Math.max(1, Date.now() - startedAt);
+          const totalLatencyMs = Math.max(
+            1,
+            res.retrySummary?.totalDurationMs ?? Date.now() - startedAt,
+          );
           const retryCount = res.retrySummary?.retryCount ?? 0;
           const retryWaitMs = res.retrySummary?.retryWaitMs ?? 0;
           const failedAttemptMs = res.retrySummary?.failedAttemptDurationMs ?? 0;
@@ -1191,6 +1205,11 @@ export async function runEvaluationSuite(
             finalAttemptLatencyMs,
             retryCount,
             retryWaitMs,
+            stageRetryCount: res.retrySummary?.stageRetryCount ?? 0,
+            stageRetryWaitMs: res.retrySummary?.stageRetryWaitMs ?? 0,
+            extraCalls: res.retrySummary?.extraCalls ?? 0,
+            stageRetryExtraCalls: res.retrySummary?.stageRetryExtraCalls ?? 0,
+            totalCalls: res.retrySummary?.totalCalls,
             inputTokens: res.trace.totalInputTokens,
             outputTokens: res.trace.totalOutputTokens,
             trace: res.trace,

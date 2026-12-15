@@ -615,6 +615,11 @@ export function EvaluationObservabilityView() {
             finalAttemptLatencyMs: out.finalAttemptLatencyMs,
             retryCount: out.retryCount,
             retryWaitMs: out.retryWaitMs,
+            stageRetryCount: out.stageRetryCount,
+            stageRetryWaitMs: out.stageRetryWaitMs,
+            extraCalls: out.extraCalls,
+            stageRetryExtraCalls: out.stageRetryExtraCalls,
+            totalCalls: out.totalCalls,
             inputTokens: out.inputTokens,
             outputTokens: out.outputTokens,
             trace: traceObj,
@@ -3027,7 +3032,11 @@ export function EvaluationObservabilityView() {
                           <span className="font-mono text-slate-300">
                             p50 {inspectedRun.metrics.p50LatencyExcludingRetriesMs ?? inspectedRun.metrics.p50LatencyMs}ms / p95{' '}
                             {inspectedRun.metrics.p95LatencyExcludingRetriesMs ?? inspectedRun.metrics.p95LatencyMs}ms ·{' '}
-                            {inspectedRun.metrics.retriedAlertsCount ?? 0} retried ({inspectedRun.metrics.totalRetryWaitMs ?? 0}ms wait)
+                            {inspectedRun.metrics.retriedAlertsCount ?? 0} retried ({inspectedRun.metrics.totalRetryWaitMs ?? 0}ms wait
+                            {(inspectedRun.metrics.stageRetryCount ?? 0) > 0
+                              ? ` · ${inspectedRun.metrics.stageRetryCount} stage retries, ${inspectedRun.metrics.totalExtraCalls ?? 0} extra calls`
+                              : ''}
+                            )
                           </span>
                         </div>
                         <div>
@@ -3231,7 +3240,11 @@ export function EvaluationObservabilityView() {
                                   {typeof out.retryCount === 'number' && out.retryCount > 0 ? (
                                     <span className="block text-[10px] text-amber-300">
                                       final {out.finalAttemptLatencyMs ?? out.latencyMs}ms ·{' '}
-                                      {out.retryCount}r ({out.retryWaitMs ?? 0}ms wait)
+                                      {out.retryCount}r ({out.retryWaitMs ?? 0}ms wait
+                                      {typeof out.stageRetryCount === 'number' && out.stageRetryCount > 0
+                                        ? ` · ${out.stageRetryCount} stage / +${out.extraCalls ?? 0} calls`
+                                        : ''}
+                                      )
                                     </span>
                                   ) : null}
                                 </td>

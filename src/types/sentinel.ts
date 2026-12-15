@@ -214,6 +214,10 @@ export interface InvestigationReport {
   fallbackError?: string;
   promptsVersion?: string;
   isRecordedDemo?: boolean;
+  stageRetryCount?: number;
+  stageRetryWaitMs?: number;
+  extraCalls?: number;
+  totalCalls?: number;
 }
 
 export type AnalystDecision = 'pending' | 'approved' | 'rejected' | 'escalated';
@@ -639,6 +643,11 @@ export interface EvalMetrics {
   retriedAlertsCount?: number;
   totalRetryCount?: number;
   totalRetryWaitMs?: number;
+  stageRetryCount?: number;
+  stageRetryWaitMs?: number;
+  stageRetryExtraCalls?: number;
+  totalExtraCalls?: number;
+  totalCalls?: number;
   latencyVarianceMs2?: number;
   latencyStdDevMs?: number;
   totalInputTokens: number;
@@ -680,6 +689,11 @@ export interface EvalAlertOutcome {
   finalAttemptLatencyMs?: number;
   retryCount?: number;
   retryWaitMs?: number;
+  stageRetryCount?: number;
+  stageRetryWaitMs?: number;
+  extraCalls?: number;
+  stageRetryExtraCalls?: number;
+  totalCalls?: number;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;

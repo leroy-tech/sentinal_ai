@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import type { GoogleGenAI } from '@google/genai';
 import {
   aggregateFailureModes,
   auditComparisonFairness,
@@ -69,8 +71,16 @@ import {
 import { buildAnalyzerPrompt } from '../../../server/analyzerService';
 import { buildTriageBatchPrompt } from '../../../server/triageService';
 import {
+  clearServerQuotaExhaustionForTests,
+  GeminiClientError,
+  reloadServerQuotaStateFromDisk,
+  setGeminiClientForTests,
+} from '../../../server/geminiClient';
+import {
   buildInvestigatorStagePrompts,
   buildSpecialistTaskPrompts,
+  isTemporaryServerStageError,
+  MULTI_AGENT_STAGE_RETRY_WAITS_MS,
   runMultiAgentInvestigation,
   wrapUntrusted,
 } from '../../../server/investigatorService';
@@ -2181,4 +2191,571 @@ test('PROMPT VERSION SAFETY: requires explicit selection (no silent default), re
     unversionedFairness.reasons.some((r) => r.includes('missing prompt version')),
     'Unversioned run must trigger missing prompt version warning instead of silently defaulting to v2.3',
   );
+});
+
+async function withIsolatedStageRetryMock<T>(
+  mockAi: GoogleGenAI,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prevQuotaFile = process.env.SENTINEL_QUOTA_STATE_FILE;
+  const tempQuotaFile = path.join(
+    os.tmpdir(),
+    `sentinel-stage-retry-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`,
+  );
+  process.env.SENTINEL_QUOTA_STATE_FILE = tempQuotaFile;
+  reloadServerQuotaStateFromDisk();
+  clearServerQuotaExhaustionForTests();
+  setGeminiClientForTests(mockAi);
+  try {
+    return await fn();
+  } finally {
+    setGeminiClientForTests(null);
+    clearServerQuotaExhaustionForTests();
+    if (prevQuotaFile === undefined) {
+      delete process.env.SENTINEL_QUOTA_STATE_FILE;
+    } else {
+      process.env.SENTINEL_QUOTA_STATE_FILE = prevQuotaFile;
+    }
+    reloadServerQuotaStateFromDisk();
+    if (fs.existsSync(tempQuotaFile)) {
+      fs.unlinkSync(tempQuotaFile);
+    }
+  }
+}
+
+function classifyMockMultiAgentCall(params: {
+  contents?: unknown;
+  config?: { systemInstruction?: unknown };
+}): 'orchestrator' | 'detection' | 'investigation' | 'threat_intel' | 'response' | 'reporting' {
+  const sys = String(params.config?.systemInstruction ?? '');
+  if (sys.includes('Orchestrator Agent')) return 'orchestrator';
+  if (sys.includes('Detection Agent')) return 'detection';
+  if (sys.includes('Investigation Agent')) return 'investigation';
+  if (sys.includes('Threat Intel Agent')) return 'threat_intel';
+  if (sys.includes('Response Agent')) return 'response';
+  if (sys.includes('Reporting Agent')) return 'reporting';
+  throw new Error(`Unrecognized multi-agent systemInstruction: ${sys.slice(0, 120)}`);
+}
+
+test('STAGE RETRY CLASSIFIER: identifies 503/504/high-demand errors and excludes auth, key, 404, and 429 quota errors', () => {
+  assert.deepEqual(MULTI_AGENT_STAGE_RETRY_WAITS_MS, [30_000, 60_000, 120_000]);
+
+  assert.equal(
+    isTemporaryServerStageError(
+      new Error('503 UNAVAILABLE: This model is currently experiencing high demand.'),
+    ),
+    true,
+  );
+  assert.equal(isTemporaryServerStageError(new Error('504 Gateway Timeout')), true);
+  assert.equal(
+    isTemporaryServerStageError(new GeminiClientError('Gemini tool turn timed out after 14000ms', 504, true)),
+    true,
+  );
+  assert.equal(isTemporaryServerStageError({ status: 503, message: 'Service temporarily overloaded' }), true);
+
+  // Must NOT classify missing key, invalid key, 403/404, or 429 quota as temporary stage server errors
+  assert.equal(
+    isTemporaryServerStageError(
+      new GeminiClientError('GEMINI_API_KEY is not configured in server environment secrets.', 503, false),
+    ),
+    false,
+  );
+  assert.equal(isTemporaryServerStageError(new Error('403 PERMISSION_DENIED: API_KEY_INVALID')), false);
+  assert.equal(isTemporaryServerStageError(new Error('404 NOT_FOUND: model does not exist')), false);
+  assert.equal(
+    isTemporaryServerStageError(
+      new Error('429 RESOURCE_EXHAUSTED quotaId="GenerateRequestsPerDayPerProjectPerModel"'),
+    ),
+    false,
+  );
+  assert.equal(
+    isTemporaryServerStageError(new GeminiClientError('Global daily demo budget reached.', 429, false, { quotaExhaustedBlock: true })),
+    false,
+  );
+});
+
+test('STAGE RETRY SUCCESS: retries only the failed stage (30s, 60s), keeps earlier stage outputs, never switches models, and marks alert clean', async () => {
+  const alerts = selectBalancedEvalSampleWithMeta([], 4).alerts;
+  const sampleAlert = alerts.find((a) => a.groundTruth === 'true_positive') ?? alerts[0];
+
+  const stageCallCounts = {
+    orchestrator: 0,
+    detection: 0,
+    investigation: 0,
+    threat_intel: 0,
+    response: 0,
+    reporting: 0,
+  };
+  const modelsRequested: string[] = [];
+  const recordedWaits: number[] = [];
+  let investigationAttemptIndex = 0;
+  let invSawDetMarker = false;
+  let tiSawInvRecoveredMarker = false;
+
+  const mockAi = {
+    models: {
+      generateContent: async (params: {
+        model: string;
+        contents?: unknown;
+        config?: { systemInstruction?: unknown };
+      }) => {
+        modelsRequested.push(params.model);
+        const stage = classifyMockMultiAgentCall(params);
+        stageCallCounts[stage] += 1;
+
+        if (stage === 'orchestrator') {
+          return {
+            text: JSON.stringify({
+              plan: ['ORCH_MARKER_1: Detection', 'Investigation', 'Threat Intel', 'Response', 'Reporting'],
+              focusNote: 'Focus on headers and KB.',
+            }),
+            usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 25 },
+          };
+        }
+
+        if (stage === 'detection') {
+          return {
+            text: JSON.stringify({
+              thought: 'Extracted entities cleanly.',
+              summary: 'DET_MARKER_OK: high-risk lure detected.',
+              verdict: 'Phishing',
+              severity: 'High',
+              confidence: 0.9,
+            }),
+            usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 30 },
+          };
+        }
+
+        if (stage === 'investigation') {
+          const serializedContents = JSON.stringify(params.contents ?? '');
+          if (serializedContents.includes('DET_MARKER_OK')) {
+            invSawDetMarker = true;
+          }
+
+          const hasFunctionResponse = serializedContents.includes('functionResponse');
+          // Attempt 0: Turn 1 returns a tool call (1000 discarded tokens!), Turn 2 throws 503 high demand
+          if (investigationAttemptIndex === 0) {
+            if (!hasFunctionResponse) {
+              return {
+                text: '',
+                functionCalls: [
+                  {
+                    id: 'fc_inv_1',
+                    name: 'check_url',
+                    args: { url: 'https://example.invalid/login' },
+                  },
+                ],
+                candidates: [
+                  {
+                    content: {
+                      role: 'model',
+                      parts: [
+                        {
+                          functionCall: {
+                            id: 'fc_inv_1',
+                            name: 'check_url',
+                            args: { url: 'https://example.invalid/login' },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+                usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 200 },
+              };
+            }
+            investigationAttemptIndex += 1;
+            throw new Error('503 UNAVAILABLE: This model is currently experiencing high demand.');
+          }
+
+          // Attempt 1: Turn 1 fails with 504 Gateway Timeout
+          if (investigationAttemptIndex === 1) {
+            investigationAttemptIndex += 1;
+            throw new GeminiClientError('Gemini tool turn timed out after 14000ms', 504, true);
+          }
+
+          // Attempt 2: succeeds cleanly!
+          return {
+            text: JSON.stringify({
+              thought: 'Recovered on retry 2 and checked domain.',
+              summary: 'INV_RECOVERED_AFTER_RETRIES: SPF fail + deceptive domain.',
+              verdict: 'Phishing',
+              severity: 'High',
+              confidence: 0.92,
+            }),
+            usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 40 },
+          };
+        }
+
+        if (stage === 'threat_intel') {
+          const serializedContents = JSON.stringify(params.contents ?? '');
+          if (serializedContents.includes('INV_RECOVERED_AFTER_RETRIES')) {
+            tiSawInvRecoveredMarker = true;
+          }
+          const hasFunctionResponse = serializedContents.includes('functionResponse');
+          if (!hasFunctionResponse) {
+            return {
+              text: '',
+              functionCalls: [
+                {
+                  id: 'fc_ti_1',
+                  name: 'search_knowledge_base',
+                  args: { query: sampleAlert.title.slice(0, 24), top_k: 3 },
+                },
+              ],
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [
+                      {
+                        functionCall: {
+                          id: 'fc_ti_1',
+                          name: 'search_knowledge_base',
+                          args: { query: sampleAlert.title.slice(0, 24), top_k: 3 },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 140, candidatesTokenCount: 25 },
+            };
+          }
+          return {
+            text: JSON.stringify({
+              thought: 'Checked KB advisories.',
+              summary: 'TI_MARKER_OK: matches phishing TTP.',
+              verdict: 'Phishing',
+              severity: 'High',
+              confidence: 0.91,
+            }),
+            usageMetadata: { promptTokenCount: 160, candidatesTokenCount: 35 },
+          };
+        }
+
+        if (stage === 'response') {
+          return {
+            text: JSON.stringify({
+              thought: 'Drafted containment.',
+              summary: 'RESP_MARKER_OK: quarantine email and block domain.',
+              verdict: 'Phishing',
+              severity: 'High',
+              confidence: 0.9,
+            }),
+            usageMetadata: { promptTokenCount: 130, candidatesTokenCount: 30 },
+          };
+        }
+
+        // reporting
+        return {
+          text: JSON.stringify({
+            executiveSummary: 'Confirmed phishing attempt based on detection and investigation evidence.',
+            verdict: 'Phishing',
+            severity: 'High',
+            confidence: 0.92,
+            timeline: ['Alert received', 'Investigation confirmed spoofed link'],
+            riskAssessment: 'High risk credential harvesting lure.',
+            evidenceFindings: [
+              {
+                sourceAgent: 'investigation',
+                finding: 'SPF failure and deceptive link confirmed.',
+                confidence: 0.92,
+                supportingTool: 'check_url',
+              },
+            ],
+            recommendedActions: [
+              {
+                action: 'Quarantine message',
+                target: sampleAlert.id,
+                justification: 'Confirmed phishing lure',
+                operationalRisk: 'Low',
+              },
+            ],
+          }),
+          usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 60 },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await withIsolatedStageRetryMock(mockAi, async () => {
+    const res = await runMultiAgentInvestigation({
+      caseId: 'CASE-STAGE-RETRY-OK',
+      alertId: sampleAlert.id,
+      title: sampleAlert.title,
+      rawContent: sampleAlert.rawContent,
+      model: GEMINI_MODELS.generation, // non-lite model proves NO fallback model switch happens
+      pinSingleModel: true,
+      promptsVersion: PROMPT_VERSIONS.v2_3,
+      temperature: 0,
+      interStageDelayMs: 0,
+      waitFn: async (ms) => {
+        recordedWaits.push(ms);
+      },
+    });
+
+    // Only Investigation retried (2 waits: 30s, 60s); earlier orchestrator & detection ran ONCE each!
+    assert.deepEqual(recordedWaits, [30_000, 60_000]);
+    assert.equal(stageCallCounts.orchestrator, 1);
+    assert.equal(stageCallCounts.detection, 1);
+    assert.equal(stageCallCounts.investigation, 4); // Turn1+Turn2 (fail) + Turn1 (fail) + Turn1 (win)
+    assert.equal(stageCallCounts.threat_intel, 2); // Tool turn + final summary turn
+    assert.equal(stageCallCounts.response, 1);
+    assert.equal(stageCallCounts.reporting, 1);
+
+    assert.equal(invSawDetMarker, true);
+    assert.equal(tiSawInvRecoveredMarker, true);
+    assert.equal(res.plan[0], 'ORCH_MARKER_1: Detection');
+
+    // Never switched models
+    assert.equal(
+      modelsRequested.every((m) => m === GEMINI_MODELS.generation),
+      true,
+      `Expected every call on ${GEMINI_MODELS.generation}, saw ${Array.from(new Set(modelsRequested)).join(', ')}`,
+    );
+    assert.equal(res.report.usedFallbackModel, false);
+    assert.equal(res.report.deterministicFallbackUsed, false);
+    assert.equal(res.report.executionOrigin, 'live_gemini');
+    assert.equal(res.report.verdict, 'Phishing');
+
+    // Stage retry telemetry & trace cleanliness (discarded 1000 input / 200 output tokens from failed attempt)
+    assert.equal(res.retrySummary?.stageRetryCount, 2);
+    assert.equal(res.retrySummary?.stageRetryWaitMs, 90_000);
+    assert.equal(res.retrySummary?.stageRetryExtraCalls, 3);
+    assert.equal(res.retrySummary?.extraCalls, 3);
+    assert.equal(res.retrySummary?.totalCalls, 10);
+    assert.deepEqual(res.retrySummary?.stageRetriesByAgent, { investigation: 2 });
+    assert.ok((res.retrySummary?.totalDurationMs ?? 0) >= 90_000);
+
+    assert.equal(res.trace.status, 'ok');
+    assert.equal((res.trace.failureEvents ?? []).length, 0);
+    // Clean winning tokens sum both llm spans (1060 in / 245 out) and parent specialist/reporting agent spans (960 in / 220 out),
+    // confirming the discarded failed Investigation Turn 1 tokens (1000 in / 200 out) were completely excluded.
+    assert.equal(res.trace.totalInputTokens, 2020);
+    assert.equal(res.trace.totalOutputTokens, 465);
+  });
+});
+
+test('STAGE RETRY EXHAUSTION & EVAL METRICS: 3 failed stage retries (30s/60s/120s) mark contaminated, while clean retried alerts count as clean with retry latency included', async () => {
+  const alerts = selectBalancedEvalSampleWithMeta([], 4).alerts;
+  const cleanAlert = alerts.find((a) => a.groundTruth === 'true_positive')!;
+  const contamAlert = alerts.find((a) => a.groundTruth === 'false_positive')!;
+
+  const recordedWaits: number[] = [];
+  const modelsRequested: string[] = [];
+  let tiCallsForClean = 0;
+  let respCallsForContam = 0;
+
+  const mockAi = {
+    models: {
+      generateContent: async (params: {
+        model: string;
+        contents?: unknown;
+        config?: { systemInstruction?: unknown };
+      }) => {
+        modelsRequested.push(params.model);
+        const stage = classifyMockMultiAgentCall(params);
+        const rawText = JSON.stringify(params.contents ?? '');
+        const cleanSnippet = JSON.stringify(cleanAlert.rawContent.slice(0, 36)).slice(1, -1);
+        const isCleanAlert =
+          rawText.includes(cleanAlert.title) ||
+          rawText.includes(cleanAlert.id) ||
+          rawText.includes(cleanSnippet) ||
+          rawText.includes('CLEAN_STAGE_SUMMARY');
+
+        if (stage === 'orchestrator') {
+          return {
+            text: JSON.stringify({
+              plan: ['Detection', 'Investigation', 'Threat Intel', 'Response', 'Reporting'],
+              focusNote: 'Evaluate indicators.',
+            }),
+            usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 20 },
+          };
+        }
+
+        if (stage === 'detection' || stage === 'investigation') {
+          return {
+            text: JSON.stringify({
+              thought: 'Analyzed indicators.',
+              summary: isCleanAlert ? 'CLEAN_STAGE_SUMMARY' : 'CONTAM_STAGE_SUMMARY',
+              verdict: isCleanAlert ? 'Phishing' : 'Legit',
+              severity: isCleanAlert ? 'High' : 'Low',
+              confidence: 0.9,
+            }),
+            usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 25 },
+          };
+        }
+
+        if (stage === 'threat_intel') {
+          // Clean alert: fails 1st attempt on Threat Intel with 503 high demand (waits 30s), succeeds on retry 1!
+          if (rawText.includes('CLEAN_STAGE_SUMMARY')) {
+            tiCallsForClean += 1;
+            if (tiCallsForClean === 1) {
+              throw new Error('503 UNAVAILABLE: This model is currently experiencing high demand.');
+            }
+          }
+          const hasFuncResp = rawText.includes('functionResponse');
+          if (!hasFuncResp) {
+            return {
+              text: '',
+              functionCalls: [
+                {
+                  id: `fc_ti_${tiCallsForClean}`,
+                  name: 'search_knowledge_base',
+                  args: { query: 'advisory', top_k: 2 },
+                },
+              ],
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [
+                      {
+                        functionCall: {
+                          id: `fc_ti_${tiCallsForClean}`,
+                          name: 'search_knowledge_base',
+                          args: { query: 'advisory', top_k: 2 },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 20 },
+            };
+          }
+          return {
+            text: JSON.stringify({
+              thought: 'KB reviewed.',
+              summary: 'Threat intel reviewed.',
+              verdict: rawText.includes('CLEAN_STAGE_SUMMARY') ? 'Phishing' : 'Legit',
+              severity: rawText.includes('CLEAN_STAGE_SUMMARY') ? 'High' : 'Low',
+              confidence: 0.88,
+            }),
+            usageMetadata: { promptTokenCount: 110, candidatesTokenCount: 25 },
+          };
+        }
+
+        if (stage === 'response') {
+          // Contaminated alert: Response stage fails all 4 attempts (initial + 3 retries = 210s)
+          if (rawText.includes('CONTAM_STAGE_SUMMARY')) {
+            respCallsForContam += 1;
+            throw new Error('503 UNAVAILABLE: high demand');
+          }
+          return {
+            text: JSON.stringify({
+              thought: 'Response drafted.',
+              summary: 'Containment plan prepared.',
+              verdict: 'Phishing',
+              severity: 'High',
+              confidence: 0.88,
+            }),
+            usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 20 },
+          };
+        }
+
+        // reporting
+        const isReportClean = rawText.includes(cleanAlert.id);
+        return {
+          text: JSON.stringify({
+            executiveSummary: isReportClean
+              ? 'Clean alert phishing confirmed after 1 stage retry.'
+              : 'Fallback synthesized report.',
+            verdict: isReportClean ? 'Phishing' : 'Legit',
+            severity: isReportClean ? 'High' : 'Low',
+            confidence: 0.9,
+            timeline: ['Detected', 'Reviewed'],
+            riskAssessment: 'Assessed.',
+            evidenceFindings: [
+              {
+                sourceAgent: 'detection',
+                finding: 'Analyzed.',
+                confidence: 0.9,
+                supportingTool: 'score_risk',
+              },
+            ],
+            recommendedActions: [
+              {
+                action: 'Review',
+                target: isReportClean ? cleanAlert.id : contamAlert.id,
+                justification: 'Standard check',
+                operationalRisk: 'Low',
+              },
+            ],
+          }),
+          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30 },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await withIsolatedStageRetryMock(mockAi, async () => {
+    const { evalRuns } = await runEvaluationSuite({
+      alerts: [cleanAlert, contamAlert],
+      architectures: ['multi_agent'],
+      model: GEMINI_MODELS.generation,
+      promptsVersion: PROMPT_VERSIONS.v2_3,
+      temperature: 0,
+      concurrency: 1,
+      callDelayMs: 0,
+      freeTierMode: false,
+      repeatCount: 1,
+      enableJudge: false,
+      interStageDelayMs: 0,
+      waitFn: async (ms) => {
+        recordedWaits.push(ms);
+      },
+    });
+
+    assert.equal(evalRuns.length, 1);
+    const run = evalRuns[0];
+
+    // Waits: 30s (clean alert's 1 retry) + [30s, 60s, 120s] (contaminated alert's 3 exhausted retries)
+    assert.deepEqual(recordedWaits, [30_000, 30_000, 60_000, 120_000]);
+    assert.equal(respCallsForContam, 4); // 1 initial + max 3 retries, never 4th retry
+    assert.equal(
+      modelsRequested.every((m) => m === GEMINI_MODELS.generation),
+      true,
+      'Must never switch models during multi-agent stage retries or exhaustion',
+    );
+
+    assert.equal(run.cleanCount, 1);
+    assert.equal(run.contaminatedCount, 1);
+    assert.deepEqual(run.excludedAlertIds, [contamAlert.id]);
+    assert.equal(run.usedFallbackModel, false);
+    assert.equal(run.deterministicFallbackCount, 1);
+
+    const cleanOut = run.outcomes!.find((o) => o.alertId === cleanAlert.id)!;
+    const contamOut = run.outcomes!.find((o) => o.alertId === contamAlert.id)!;
+
+    assert.equal(cleanOut.contaminated, false);
+    assert.equal(cleanOut.stageRetryCount, 1);
+    assert.equal(cleanOut.stageRetryWaitMs, 30_000);
+    assert.equal(cleanOut.extraCalls, 1);
+    assert.ok(cleanOut.latencyMs >= 30_000);
+    assert.ok((cleanOut.finalAttemptLatencyMs ?? 0) < 10_000);
+
+    assert.equal(contamOut.contaminated, true);
+    assert.equal(contamOut.contaminationReason, 'deterministic_fallback');
+    assert.equal(contamOut.stageRetryCount, 3);
+    assert.equal(contamOut.stageRetryWaitMs, 210_000);
+    assert.equal(contamOut.extraCalls, 4); // 3 retried failures + 1 final failure before fallback
+
+    assert.equal(run.metrics.accuracy, 1); // Only clean retried alert counted in headline accuracy
+    assert.equal(run.metrics.retriedAlertsCount, 2);
+    assert.equal(run.metrics.stageRetryCount, 4);
+    assert.equal(run.metrics.stageRetryWaitMs, 240_000);
+    assert.equal(run.metrics.totalExtraCalls, 5);
+    assert.ok(run.metrics.p50LatencyMs >= 30_000);
+    assert.ok((run.metrics.p50LatencyExcludingRetriesMs ?? 0) < 10_000);
+
+    const csv = buildEvalRunsCsv([run]);
+    assert.ok(csv.includes('stage_retry_count'));
+    assert.ok(csv.includes('total_extra_calls'));
+
+    const notes = generateResearchNotesMarkdown({ evalRuns: [run], traces: [] });
+    assert.ok(notes.includes('stage retries=4'));
+    assert.ok(notes.includes('extra calls=5'));
+  });
 });

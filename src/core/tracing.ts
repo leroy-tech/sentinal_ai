@@ -170,6 +170,24 @@ export class TraceRecorder {
     return trace ? structuredClone(trace) : undefined;
   }
 
+  getSpanCount(traceId: string): number {
+    const trace = this.traces.get(traceId);
+    return trace ? trace.spans.length : 0;
+  }
+
+  discardSpansFrom(traceId: string, startIndex: number): number {
+    const trace = this.traces.get(traceId);
+    if (!trace || startIndex < 0 || startIndex >= trace.spans.length) {
+      return 0;
+    }
+    const removed = trace.spans.splice(startIndex);
+    for (const span of removed) {
+      this.spans.delete(span.id);
+    }
+    this.recomputeTraceTotals(traceId);
+    return removed.length;
+  }
+
   private recomputeTraceTotals(traceId: string): void {
     const trace = this.traces.get(traceId);
     if (!trace) return;

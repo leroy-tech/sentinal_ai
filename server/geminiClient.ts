@@ -47,6 +47,7 @@ export interface GeminiUsage {
 }
 
 export interface RetryTelemetryRef {
+  attemptCount?: number;
   retryCount: number;
   retryWaitMs: number;
   failedAttemptDurationMs: number;
@@ -73,6 +74,8 @@ export interface StructuredGeminiOptions<T> {
   temperature?: number;
   timeoutMs?: number;
   maxRetries?: number;
+  waitFn?: (ms: number) => Promise<void>;
+  skipInnerTemporaryServerRetry?: boolean;
   validate?: (parsed: unknown) => T;
   telemetryRef?: RetryTelemetryRef;
 }
@@ -86,6 +89,7 @@ export interface StructuredGeminiResult<T> {
   fallbackError?: string;
   durationMs: number;
   finalAttemptLatencyMs: number;
+  attemptCount?: number;
   retryCount: number;
   retryWaitMs: number;
   failedAttemptDurationMs: number;
@@ -101,6 +105,8 @@ export interface FunctionCallingTurnOptions {
   temperature?: number;
   timeoutMs?: number;
   maxRetries?: number;
+  waitFn?: (ms: number) => Promise<void>;
+  skipInnerTemporaryServerRetry?: boolean;
   telemetryRef?: RetryTelemetryRef;
 }
 
@@ -626,6 +632,65 @@ export function isRetryableError(err: unknown): boolean {
   );
 }
 
+export function isTemporaryServerStageError(err: unknown): boolean {
+  if (
+    isQuotaExhaustedBlockError(err) ||
+    isDailyQuotaError(err) ||
+    isInvalidKeyOrMissingKeyError(err)
+  ) {
+    return false;
+  }
+
+  const rawStatus =
+    err && typeof err === 'object'
+      ? Number(
+          (err as { statusCode?: unknown; status?: unknown }).statusCode ??
+            (err as { status?: unknown }).status ??
+            NaN,
+        )
+      : NaN;
+
+  if (err instanceof GeminiClientError && !err.retryable) {
+    return false;
+  }
+  if (rawStatus === 400 || rawStatus === 401 || rawStatus === 403 || rawStatus === 404 || rawStatus === 429) {
+    return false;
+  }
+
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('perday') ||
+    msg.includes('per day') ||
+    msg.includes('quota') ||
+    msg.includes('permission_denied') ||
+    msg.includes('not_found') ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('api key not valid') ||
+    /\b40[0134]\b/.test(msg)
+  ) {
+    return false;
+  }
+
+  if (rawStatus === 503 || rawStatus === 504) {
+    return true;
+  }
+
+  return (
+    /\b503\b/.test(msg) ||
+    /\b504\b/.test(msg) ||
+    msg.includes('high demand') ||
+    msg.includes('currently experiencing high demand') ||
+    msg.includes('service unavailable') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded') ||
+    msg.includes('gateway timeout') ||
+    msg.includes('deadline exceeded') ||
+    msg.includes('timed out')
+  );
+}
+
 export function parseRetryDelayMs(err: unknown): number | null {
   const msg = err instanceof Error ? err.message : String(err);
   const jsonDelay = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
@@ -663,19 +728,23 @@ export async function withRetryTelemetry<T>(
   baseDelayMs: number = GEMINI_RATE_LIMITS.baseBackoffMs,
   waitFn: (ms: number) => Promise<void> = sleep,
   telemetryRef?: RetryTelemetryRef,
+  shouldRetryFn: (err: unknown) => boolean = isRetryableError,
 ): Promise<RetryTelemetryResult<T>> {
   const totalStart = Date.now();
   let lastError: unknown;
+  let attemptCount = 0;
   let retryCount = 0;
   let retryWaitMs = 0;
   let failedAttemptDurationMs = 0;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    attemptCount += 1;
     const attemptStart = Date.now();
     try {
       const value = await fn();
       const lastAttemptDurationMs = Math.max(0, Date.now() - attemptStart);
       if (telemetryRef) {
+        telemetryRef.attemptCount = (telemetryRef.attemptCount ?? 0) + attemptCount;
         telemetryRef.retryCount += retryCount;
         telemetryRef.retryWaitMs += retryWaitMs;
         telemetryRef.failedAttemptDurationMs += failedAttemptDurationMs;
@@ -683,7 +752,7 @@ export async function withRetryTelemetry<T>(
       }
       return {
         value,
-        attemptCount: attempt + 1,
+        attemptCount,
         retryCount,
         retryWaitMs,
         failedAttemptDurationMs,
@@ -694,8 +763,9 @@ export async function withRetryTelemetry<T>(
       const attemptDuration = Math.max(0, Date.now() - attemptStart);
       failedAttemptDurationMs += attemptDuration;
       lastError = err;
-      if (attempt === maxRetries || !isRetryableError(err)) {
+      if (attempt === maxRetries || !shouldRetryFn(err)) {
         if (telemetryRef) {
+          telemetryRef.attemptCount = (telemetryRef.attemptCount ?? 0) + attemptCount;
           telemetryRef.retryCount += retryCount;
           telemetryRef.retryWaitMs += retryWaitMs;
           telemetryRef.failedAttemptDurationMs += failedAttemptDurationMs;
@@ -792,8 +862,13 @@ export async function generateStructuredJson<T>(
   const ai = getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 25000;
   const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
+  const waitFn = options.waitFn ?? sleep;
+  const shouldRetryFn = options.skipInnerTemporaryServerRetry
+    ? (err: unknown) => isRetryableError(err) && !isTemporaryServerStageError(err)
+    : isRetryableError;
   const startedAt = Date.now();
   const localTelemetry: RetryTelemetryRef = {
+    attemptCount: 0,
     retryCount: 0,
     retryWaitMs: 0,
     failedAttemptDurationMs: 0,
@@ -864,8 +939,9 @@ export async function generateStructuredJson<T>(
           },
           maxRetries,
           GEMINI_RATE_LIMITS.baseBackoffMs,
-          sleep,
+          waitFn,
           localTelemetry,
+          shouldRetryFn,
         ),
     });
 
@@ -884,12 +960,17 @@ export async function generateStructuredJson<T>(
       fallbackError: exec.fallbackError,
       durationMs: totalDuration,
       finalAttemptLatencyMs,
+      attemptCount: localTelemetry.attemptCount ?? exec.result.attemptCount,
       retryCount: localTelemetry.retryCount,
       retryWaitMs: localTelemetry.retryWaitMs,
       failedAttemptDurationMs: localTelemetry.failedAttemptDurationMs,
     };
   } finally {
     if (options.telemetryRef) {
+      if (typeof localTelemetry.attemptCount === 'number') {
+        options.telemetryRef.attemptCount =
+          (options.telemetryRef.attemptCount ?? 0) + localTelemetry.attemptCount;
+      }
       options.telemetryRef.retryCount += localTelemetry.retryCount;
       options.telemetryRef.retryWaitMs += localTelemetry.retryWaitMs;
       options.telemetryRef.failedAttemptDurationMs += localTelemetry.failedAttemptDurationMs;
@@ -909,6 +990,7 @@ export async function generateFunctionCallingTurn(
   fallbackError?: string;
   durationMs: number;
   finalAttemptLatencyMs: number;
+  attemptCount?: number;
   retryCount: number;
   retryWaitMs: number;
   failedAttemptDurationMs: number;
@@ -916,8 +998,13 @@ export async function generateFunctionCallingTurn(
   const ai = getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 25000;
   const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
+  const waitFn = options.waitFn ?? sleep;
+  const shouldRetryFn = options.skipInnerTemporaryServerRetry
+    ? (err: unknown) => isRetryableError(err) && !isTemporaryServerStageError(err)
+    : isRetryableError;
   const startedAt = Date.now();
   const localTelemetry: RetryTelemetryRef = {
+    attemptCount: 0,
     retryCount: 0,
     retryWaitMs: 0,
     failedAttemptDurationMs: 0,
@@ -973,8 +1060,9 @@ export async function generateFunctionCallingTurn(
           },
           maxRetries,
           GEMINI_RATE_LIMITS.baseBackoffMs,
-          sleep,
+          waitFn,
           localTelemetry,
+          shouldRetryFn,
         ),
     });
 
@@ -993,12 +1081,17 @@ export async function generateFunctionCallingTurn(
       fallbackError: exec.fallbackError,
       durationMs: totalDuration,
       finalAttemptLatencyMs,
+      attemptCount: localTelemetry.attemptCount ?? exec.result.attemptCount,
       retryCount: localTelemetry.retryCount,
       retryWaitMs: localTelemetry.retryWaitMs,
       failedAttemptDurationMs: localTelemetry.failedAttemptDurationMs,
     };
   } finally {
     if (options.telemetryRef) {
+      if (typeof localTelemetry.attemptCount === 'number') {
+        options.telemetryRef.attemptCount =
+          (options.telemetryRef.attemptCount ?? 0) + localTelemetry.attemptCount;
+      }
       options.telemetryRef.retryCount += localTelemetry.retryCount;
       options.telemetryRef.retryWaitMs += localTelemetry.retryWaitMs;
       options.telemetryRef.failedAttemptDurationMs += localTelemetry.failedAttemptDurationMs;

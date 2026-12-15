@@ -7,6 +7,7 @@ import {
   generateFunctionCallingTurn,
   generateStructuredJson,
   isInvalidKeyOrMissingKeyError,
+  isTemporaryServerStageError,
   type RetryTelemetryRef,
   sleep,
   ThinkingLevel,
@@ -58,6 +59,10 @@ import type {
   Verdict,
 } from '../src/types/sentinel.ts';
 
+export const MULTI_AGENT_STAGE_RETRY_WAITS_MS = [30_000, 60_000, 120_000] as const;
+
+export { isTemporaryServerStageError };
+
 export interface InvestigatorRunRequest {
   caseId: string;
   alertId: string;
@@ -72,6 +77,10 @@ export interface InvestigatorRunRequest {
   knowledgeDocs?: KnowledgeDocument[];
   maxToolTurnsPerAgent?: number;
   agentTimeoutMs?: number;
+  stageRetryWaitsMs?: readonly number[];
+  waitFn?: (ms: number) => Promise<void>;
+  interStageDelayMs?: number;
+  innerMaxRetries?: number;
 }
 
 export interface InvestigatorRunResult {
@@ -88,6 +97,13 @@ export interface InvestigatorRunResult {
     retryCount: number;
     retryWaitMs: number;
     failedAttemptDurationMs: number;
+    stageRetryCount: number;
+    stageRetryWaitMs: number;
+    stageRetryExtraCalls: number;
+    extraCalls: number;
+    totalCalls: number;
+    totalDurationMs: number;
+    stageRetriesByAgent?: Partial<Record<AgentRole, number>>;
   };
 }
 
@@ -400,6 +416,10 @@ async function runSpecialistFunctionCallingAgent(params: {
   maxTurns: number;
   timeoutMs: number;
   failureEvents: FailureEvent[];
+  rethrowTemporaryServerError?: boolean;
+  innerMaxRetries?: number;
+  waitFn?: (ms: number) => Promise<void>;
+  attemptTelemetryRef?: RetryTelemetryRef;
 }): Promise<{
   step: AgentStep;
   snapshot: AgentFindingSnapshot;
@@ -409,6 +429,7 @@ async function runSpecialistFunctionCallingAgent(params: {
   deterministicFallbackUsed: boolean;
   fallbackErrors: string[];
   actualModelUsed: string;
+  attemptCount: number;
   retryCount: number;
   retryWaitMs: number;
   failedAttemptDurationMs: number;
@@ -431,6 +452,10 @@ async function runSpecialistFunctionCallingAgent(params: {
     maxTurns,
     timeoutMs,
     failureEvents,
+    rethrowTemporaryServerError = false,
+    innerMaxRetries,
+    waitFn,
+    attemptTelemetryRef,
   } = params;
 
   const agentStart = Date.now();
@@ -478,6 +503,7 @@ After running any necessary tools, conclude with a concise JSON block:
 
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let totalAttemptCount = 0;
   let totalRetryCount = 0;
   let totalRetryWaitMs = 0;
   let totalFailedAttemptDurationMs = 0;
@@ -500,6 +526,7 @@ After running any necessary tools, conclude with a concise JSON block:
 
       let turnResult;
       const turnTelemetry: RetryTelemetryRef = {
+        attemptCount: 0,
         retryCount: 0,
         retryWaitMs: 0,
         failedAttemptDurationMs: 0,
@@ -508,13 +535,16 @@ After running any necessary tools, conclude with a concise JSON block:
       try {
         turnResult = await generateFunctionCallingTurn({
           model,
+          allowFallback: false,
           systemInstruction,
           contents,
           functionDeclarations: turn < maxTurns - 1 ? functionDeclarations : [],
           temperature,
           thinkingLevel: ThinkingLevel.LOW,
           timeoutMs,
-          maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
+          maxRetries: innerMaxRetries ?? GEMINI_RATE_LIMITS.defaultRetries,
+          waitFn,
+          skipInnerTemporaryServerRetry: true,
           telemetryRef: turnTelemetry,
         });
         actualModelUsed = turnResult.model;
@@ -538,6 +568,9 @@ After running any necessary tools, conclude with a concise JSON block:
         if (isFatalConfigOrAuthError(err)) {
           throw err;
         }
+        if (rethrowTemporaryServerError && isTemporaryServerStageError(err)) {
+          throw err;
+        }
         const compact = formatCompactGeminiError(err);
         agentDeterministicFallbackUsed = true;
         agentFallbackErrors.push(compact);
@@ -556,9 +589,19 @@ After running any necessary tools, conclude with a concise JSON block:
         });
         break;
       } finally {
+        const turnAttemptCount = turnTelemetry.attemptCount ?? 0;
+        totalAttemptCount += turnAttemptCount;
         totalRetryCount += turnTelemetry.retryCount;
         totalRetryWaitMs += turnTelemetry.retryWaitMs;
         totalFailedAttemptDurationMs += turnTelemetry.failedAttemptDurationMs;
+        if (attemptTelemetryRef) {
+          attemptTelemetryRef.attemptCount =
+            (attemptTelemetryRef.attemptCount ?? 0) + turnAttemptCount;
+          attemptTelemetryRef.retryCount += turnTelemetry.retryCount;
+          attemptTelemetryRef.retryWaitMs += turnTelemetry.retryWaitMs;
+          attemptTelemetryRef.failedAttemptDurationMs += turnTelemetry.failedAttemptDurationMs;
+          attemptTelemetryRef.lastAttemptDurationMs = turnTelemetry.lastAttemptDurationMs;
+        }
       }
 
       totalInputTokens += turnResult.usage.inputTokens;
@@ -782,6 +825,7 @@ After running any necessary tools, conclude with a concise JSON block:
       deterministicFallbackUsed: agentDeterministicFallbackUsed,
       fallbackErrors: agentFallbackErrors,
       actualModelUsed,
+      attemptCount: totalAttemptCount,
       retryCount: totalRetryCount,
       retryWaitMs: totalRetryWaitMs,
       failedAttemptDurationMs: totalFailedAttemptDurationMs,
@@ -796,6 +840,7 @@ export async function runMultiAgentInvestigation(
   request: InvestigatorRunRequest,
   onEvent?: (event: InvestigatorStreamEvent) => void,
 ): Promise<InvestigatorRunResult> {
+  const investigationStart = Date.now();
   const requestedModel = request.model?.trim() || DEFAULT_REASONING_MODEL;
   const isAllDeep =
     requestedModel === 'gemini-4-hydrogen-deep' ||
@@ -822,6 +867,11 @@ export async function runMultiAgentInvestigation(
   const temperature = request.temperature;
   const caseDatabase = request.caseDatabase ?? [];
   const knowledgeDocs = request.knowledgeDocs ?? [];
+  const stageRetryWaitsMs = request.stageRetryWaitsMs ?? MULTI_AGENT_STAGE_RETRY_WAITS_MS;
+  const retryWaitFn = request.waitFn ?? sleep;
+  const interStageDelayMs =
+    request.interStageDelayMs ?? GEMINI_RATE_LIMITS.defaultCallDelayMs;
+  const innerMaxRetries = request.innerMaxRetries;
 
   const recorder = new TraceRecorder();
   const trace = recorder.createTrace({
@@ -857,33 +907,92 @@ export async function runMultiAgentInvestigation(
       model: specialistModel,
     });
 
+  let investigationUsedFallbackModel = false;
+  let deterministicFallbackUsed = false;
+  const investigationFallbackErrors: string[] = [];
+  let finalModelUsed = primaryModel;
+  let totalInnerRetryCount = 0;
+  let totalInnerRetryWaitMs = 0;
+  let totalFailedAttemptDurationMs = 0;
+  let stageRetryCount = 0;
+  let stageRetryWaitMs = 0;
+  let stageRetryExtraCalls = 0;
+  let totalWinningCalls = 0;
+  let totalSdkCalls = 0;
+  let simulatedWaitOffsetMs = 0;
+  const stageRetriesByAgent: Partial<Record<AgentRole, number>> = {};
+
+  const runStageWithRetry = async <T>(params: {
+    agent: AgentRole;
+    runAttempt: (ctx: {
+      canRetryStage: boolean;
+      attemptTelemetry: RetryTelemetryRef;
+    }) => Promise<{
+      result: T;
+      winningCalls: number;
+    }>;
+  }): Promise<T> => {
+    for (let attempt = 0; attempt <= stageRetryWaitsMs.length; attempt += 1) {
+      const canRetryStage = attempt < stageRetryWaitsMs.length;
+      const spanWatermark = recorder.getSpanCount(trace.id);
+      const attemptStart = Date.now();
+      const attemptTelemetry: RetryTelemetryRef = {
+        attemptCount: 0,
+        retryCount: 0,
+        retryWaitMs: 0,
+        failedAttemptDurationMs: 0,
+        lastAttemptDurationMs: 0,
+      };
+      try {
+        const outcome = await params.runAttempt({ canRetryStage, attemptTelemetry });
+        const attemptCalls = attemptTelemetry.attemptCount ?? outcome.winningCalls;
+        totalSdkCalls += attemptCalls;
+        totalWinningCalls += outcome.winningCalls;
+        totalInnerRetryCount += attemptTelemetry.retryCount;
+        totalInnerRetryWaitMs += attemptTelemetry.retryWaitMs;
+        totalFailedAttemptDurationMs += attemptTelemetry.failedAttemptDurationMs;
+        return outcome.result;
+      } catch (err) {
+        if (
+          canRetryStage &&
+          isTemporaryServerStageError(err) &&
+          !isFatalConfigOrAuthError(err)
+        ) {
+          recorder.discardSpansFrom(trace.id, spanWatermark);
+          const attemptWallMs = Math.max(0, Date.now() - attemptStart);
+          const failedCalls = attemptTelemetry.attemptCount ?? 0;
+          totalSdkCalls += failedCalls;
+          stageRetryExtraCalls += failedCalls;
+          stageRetryCount += 1;
+          stageRetriesByAgent[params.agent] =
+            (stageRetriesByAgent[params.agent] ?? 0) + 1;
+          totalInnerRetryCount += attemptTelemetry.retryCount;
+          totalInnerRetryWaitMs += attemptTelemetry.retryWaitMs;
+          totalFailedAttemptDurationMs += Math.max(
+            0,
+            attemptWallMs - attemptTelemetry.retryWaitMs,
+          );
+
+          const plannedWaitMs = stageRetryWaitsMs[attempt];
+          const waitStart = Date.now();
+          await retryWaitFn(plannedWaitMs);
+          const actualWaitMs = Math.max(0, Date.now() - waitStart);
+          const recordedWaitMs = actualWaitMs > 0 ? actualWaitMs : plannedWaitMs;
+          simulatedWaitOffsetMs += Math.max(0, recordedWaitMs - actualWaitMs);
+          stageRetryWaitMs += recordedWaitMs;
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new GeminiClientError(
+      `Stage ${params.agent} exhausted retries unexpectedly.`,
+      503,
+      false,
+    );
+  };
+
   try {
-    // 1. Orchestrator Planning Step
-    const planLlmSpan = recorder.startSpan({
-      traceId: trace.id,
-      parentSpanId: rootSpan.id,
-      kind: 'llm',
-      name: `Orchestrator Investigation Plan (${primaryModel})`,
-      agent: 'orchestrator',
-      promptPreview: `Alert ${request.alertId}: ${request.title}`,
-    });
-
-    let plan: string[] = [
-      'Detection Agent: extract entities and compute baseline deterministic risk score',
-      'Investigation Agent: verify SPF/DKIM/DMARC headers, check URLs statically, and query prior cases',
-      'Threat Intel Agent: enrich IOCs via simulated feeds and search Knowledge Base',
-      'Response Agent: draft proportionate simulated containment actions for human approval',
-      'Reporting Agent & Consistency Checker: synthesize report and reconcile any contradictions',
-    ];
-    let orchestratorThought = `Coordinating 5 specialized agents across ${deterministicAnalysis.entities.urls.length} URLs, ${deterministicAnalysis.entities.domains.length} domains, and ${deterministicAnalysis.entities.ips.length} IPs.`;
-
-    let investigationUsedFallbackModel = false;
-    let deterministicFallbackUsed = false;
-    const investigationFallbackErrors: string[] = [];
-    let finalModelUsed = primaryModel;
-    let totalRetryCount = 0;
-    let totalRetryWaitMs = 0;
-    let totalFailedAttemptDurationMs = 0;
     const stagePrompts = buildInvestigatorStagePrompts({
       caseId: request.caseId,
       title: request.title,
@@ -892,92 +1001,125 @@ export async function runMultiAgentInvestigation(
       promptsVersion,
     });
 
-    const planTelemetry: RetryTelemetryRef = {
-      retryCount: 0,
-      retryWaitMs: 0,
-      failedAttemptDurationMs: 0,
-      lastAttemptDurationMs: 0,
-    };
-    try {
-      const planSchema = {
-        type: Type.OBJECT,
-        properties: {
-          plan: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: '5 ordered investigation plan steps.',
-          },
-          focusNote: {
-            type: Type.STRING,
-            description: '1-sentence orchestrator focus note.',
-          },
-        },
-        required: ['plan', 'focusNote'],
-      };
+    // 1. Orchestrator Planning Step (with stage-level retry)
+    const defaultPlan: string[] = [
+      'Detection Agent: extract entities and compute baseline deterministic risk score',
+      'Investigation Agent: verify SPF/DKIM/DMARC headers, check URLs statically, and query prior cases',
+      'Threat Intel Agent: enrich IOCs via simulated feeds and search Knowledge Base',
+      'Response Agent: draft proportionate simulated containment actions for human approval',
+      'Reporting Agent & Consistency Checker: synthesize report and reconcile any contradictions',
+    ];
+    const defaultThought = `Coordinating 5 specialized agents across ${deterministicAnalysis.entities.urls.length} URLs, ${deterministicAnalysis.entities.domains.length} domains, and ${deterministicAnalysis.entities.ips.length} IPs.`;
 
-      const planRes = await generateStructuredJson<{ plan: string[]; focusNote: string }>({
-        model: primaryModel,
-        temperature,
-        thinkingLevel: ThinkingLevel.LOW,
-        timeoutMs: 12000,
-        maxRetries: 1,
-        systemInstruction: stagePrompts.planSystemInstruction,
-        prompt: stagePrompts.planPrompt,
-        responseSchema: planSchema,
-        telemetryRef: planTelemetry,
-      });
+    const planOutcome = await runStageWithRetry<{
+      plan: string[];
+      orchestratorThought: string;
+    }>({
+      agent: 'orchestrator',
+      runAttempt: async ({ canRetryStage, attemptTelemetry }) => {
+        const planLlmSpan = recorder.startSpan({
+          traceId: trace.id,
+          parentSpanId: rootSpan.id,
+          kind: 'llm',
+          name: `Orchestrator Investigation Plan (${primaryModel})`,
+          agent: 'orchestrator',
+          promptPreview: `Alert ${request.alertId}: ${request.title}`,
+        });
 
-      finalModelUsed = planRes.model;
-      if (planRes.usedFallbackModel) {
-        investigationUsedFallbackModel = true;
-        if (planRes.fallbackError) {
-          investigationFallbackErrors.push(planRes.fallbackError);
+        try {
+          const planSchema = {
+            type: Type.OBJECT,
+            properties: {
+              plan: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '5 ordered investigation plan steps.',
+              },
+              focusNote: {
+                type: Type.STRING,
+                description: '1-sentence orchestrator focus note.',
+              },
+            },
+            required: ['plan', 'focusNote'],
+          };
+
+          const planRes = await generateStructuredJson<{ plan: string[]; focusNote: string }>({
+            model: primaryModel,
+            allowFallback: false,
+            temperature,
+            thinkingLevel: ThinkingLevel.LOW,
+            timeoutMs: 12000,
+            maxRetries: innerMaxRetries ?? 1,
+            waitFn: retryWaitFn,
+            skipInnerTemporaryServerRetry: true,
+            systemInstruction: stagePrompts.planSystemInstruction,
+            prompt: stagePrompts.planPrompt,
+            responseSchema: planSchema,
+            telemetryRef: attemptTelemetry,
+          });
+
+          finalModelUsed = planRes.model;
+          if (planRes.usedFallbackModel) {
+            investigationUsedFallbackModel = true;
+            if (planRes.fallbackError) {
+              investigationFallbackErrors.push(planRes.fallbackError);
+              failureEvents.push({
+                id: `fail_${Date.now()}_plan_primary`,
+                mode: classifyLlmFailureMode(planRes.fallbackError),
+                agent: 'orchestrator',
+                message: planRes.fallbackError,
+                recoveredByFallback: true,
+                timestamp: new Date().toISOString(),
+              });
+            }
+          }
+
+          const resolvedPlan =
+            Array.isArray(planRes.data.plan) && planRes.data.plan.length > 0
+              ? planRes.data.plan.slice(0, 6)
+              : defaultPlan;
+          const resolvedThought = planRes.data.focusNote || defaultThought;
+
+          recorder.finishSpan(planLlmSpan.id, {
+            status: 'ok',
+            inputTokens: planRes.usage.inputTokens,
+            outputTokens: planRes.usage.outputTokens,
+            outputPreview: resolvedPlan.join(' | '),
+          });
+
+          return {
+            result: { plan: resolvedPlan, orchestratorThought: resolvedThought },
+            winningCalls: 1,
+          };
+        } catch (err) {
+          const mode = classifyLlmFailureMode(err);
+          recorder.failSpan(planLlmSpan.id, err, mode === 'timeout');
+          if (isFatalConfigOrAuthError(err)) {
+            throw err;
+          }
+          if (canRetryStage && isTemporaryServerStageError(err)) {
+            throw err;
+          }
+          const compact = formatCompactGeminiError(err);
+          deterministicFallbackUsed = true;
+          investigationFallbackErrors.push(compact);
           failureEvents.push({
-            id: `fail_${Date.now()}_plan_primary`,
-            mode: classifyLlmFailureMode(planRes.fallbackError),
+            id: `fail_${Date.now()}_plan`,
+            mode,
             agent: 'orchestrator',
-            message: planRes.fallbackError,
+            message: compact,
             recoveredByFallback: true,
             timestamp: new Date().toISOString(),
           });
+          return {
+            result: { plan: defaultPlan, orchestratorThought: defaultThought },
+            winningCalls: 0,
+          };
         }
-      }
+      },
+    });
 
-      if (Array.isArray(planRes.data.plan) && planRes.data.plan.length > 0) {
-        plan = planRes.data.plan.slice(0, 6);
-      }
-      if (planRes.data.focusNote) {
-        orchestratorThought = planRes.data.focusNote;
-      }
-      recorder.finishSpan(planLlmSpan.id, {
-        status: 'ok',
-        inputTokens: planRes.usage.inputTokens,
-        outputTokens: planRes.usage.outputTokens,
-        outputPreview: plan.join(' | '),
-      });
-    } catch (err) {
-      const mode = classifyLlmFailureMode(err);
-      recorder.failSpan(planLlmSpan.id, err, mode === 'timeout');
-      if (isFatalConfigOrAuthError(err)) {
-        throw err;
-      }
-      const compact = formatCompactGeminiError(err);
-      deterministicFallbackUsed = true;
-      investigationFallbackErrors.push(compact);
-      failureEvents.push({
-        id: `fail_${Date.now()}_plan`,
-        mode,
-        agent: 'orchestrator',
-        message: compact,
-        recoveredByFallback: true,
-        timestamp: new Date().toISOString(),
-      });
-    } finally {
-      totalRetryCount += planTelemetry.retryCount;
-      totalRetryWaitMs += planTelemetry.retryWaitMs;
-      totalFailedAttemptDurationMs += planTelemetry.failedAttemptDurationMs;
-    }
-
+    const { plan, orchestratorThought } = planOutcome;
     onEvent?.({ type: 'plan', plan, thought: orchestratorThought });
 
     const steps: AgentStep[] = [];
@@ -991,32 +1133,58 @@ export async function runMultiAgentInvestigation(
     const responseProfile = AGENT_PROFILES.find((p) => p.role === 'response')!;
     const reportingProfile = AGENT_PROFILES.find((p) => p.role === 'reporting')!;
 
+    const runSpecialistStage = async (specParams: {
+      profile: AgentProfile;
+      stepNumber: number;
+      nextAgent?: AgentRole;
+      taskPrompt: string;
+    }) =>
+      runStageWithRetry({
+        agent: specParams.profile.role,
+        runAttempt: async ({ canRetryStage, attemptTelemetry }) => {
+          const run = await runSpecialistFunctionCallingAgent({
+            profile: specParams.profile,
+            stepNumber: specParams.stepNumber,
+            nextAgent: specParams.nextAgent,
+            model: specialistModel,
+            temperature,
+            securityMode,
+            promptsVersion,
+            taskPrompt: specParams.taskPrompt,
+            registry,
+            recorder,
+            traceId: trace.id,
+            rootSpanId: rootSpan.id,
+            caseDatabase,
+            knowledgeSearch,
+            maxTurns,
+            timeoutMs,
+            failureEvents,
+            rethrowTemporaryServerError: canRetryStage,
+            innerMaxRetries,
+            waitFn: retryWaitFn,
+            attemptTelemetryRef: attemptTelemetry,
+          });
+          const winningCalls = run.deterministicFallbackUsed
+            ? Math.max(0, run.attemptCount - 1)
+            : Math.max(0, run.attemptCount - run.retryCount);
+          return {
+            result: run,
+            winningCalls,
+          };
+        },
+      });
+
     // 2. Agent 1: Detection Agent
     onEvent?.({ type: 'agent_started', agent: 'detection', title: detectionProfile.name });
-    const detRun = await runSpecialistFunctionCallingAgent({
+    const detRun = await runSpecialistStage({
       profile: detectionProfile,
       stepNumber: 1,
       nextAgent: 'investigation',
-      model: specialistModel,
-      temperature,
-      securityMode,
-      promptsVersion,
       taskPrompt: stagePrompts.detectionPrompt,
-      registry,
-      recorder,
-      traceId: trace.id,
-      rootSpanId: rootSpan.id,
-      caseDatabase,
-      knowledgeSearch,
-      maxTurns,
-      timeoutMs,
-      failureEvents,
     });
     steps.push(detRun.step);
     snapshots.push(detRun.snapshot);
-    totalRetryCount += detRun.retryCount;
-    totalRetryWaitMs += detRun.retryWaitMs;
-    totalFailedAttemptDurationMs += detRun.failedAttemptDurationMs;
     if (detRun.deterministicFallbackUsed) {
       deterministicFallbackUsed = true;
       investigationFallbackErrors.push(...detRun.fallbackErrors);
@@ -1028,7 +1196,7 @@ export async function runMultiAgentInvestigation(
     }
     onEvent?.({ type: 'step', step: detRun.step });
 
-    await sleep(GEMINI_RATE_LIMITS.defaultCallDelayMs);
+    await sleep(interStageDelayMs);
 
     const invTaskPrompt = buildSpecialistTaskPrompts({
       promptsVersion,
@@ -1046,30 +1214,14 @@ export async function runMultiAgentInvestigation(
       agent: 'investigation',
       title: investigationProfile.name,
     });
-    const invRun = await runSpecialistFunctionCallingAgent({
+    const invRun = await runSpecialistStage({
       profile: investigationProfile,
       stepNumber: 2,
       nextAgent: 'threat_intel',
-      model: specialistModel,
-      temperature,
-      securityMode,
-      promptsVersion,
       taskPrompt: invTaskPrompt,
-      registry,
-      recorder,
-      traceId: trace.id,
-      rootSpanId: rootSpan.id,
-      caseDatabase,
-      knowledgeSearch,
-      maxTurns,
-      timeoutMs,
-      failureEvents,
     });
     steps.push(invRun.step);
     snapshots.push(invRun.snapshot);
-    totalRetryCount += invRun.retryCount;
-    totalRetryWaitMs += invRun.retryWaitMs;
-    totalFailedAttemptDurationMs += invRun.failedAttemptDurationMs;
     if (invRun.deterministicFallbackUsed) {
       deterministicFallbackUsed = true;
       investigationFallbackErrors.push(...invRun.fallbackErrors);
@@ -1081,7 +1233,7 @@ export async function runMultiAgentInvestigation(
     }
     onEvent?.({ type: 'step', step: invRun.step });
 
-    await sleep(GEMINI_RATE_LIMITS.defaultCallDelayMs);
+    await sleep(interStageDelayMs);
 
     const tiTaskPrompt = buildSpecialistTaskPrompts({
       promptsVersion,
@@ -1100,30 +1252,14 @@ export async function runMultiAgentInvestigation(
       agent: 'threat_intel',
       title: threatIntelProfile.name,
     });
-    const tiRun = await runSpecialistFunctionCallingAgent({
+    const tiRun = await runSpecialistStage({
       profile: threatIntelProfile,
       stepNumber: 3,
       nextAgent: 'response',
-      model: specialistModel,
-      temperature,
-      securityMode,
-      promptsVersion,
       taskPrompt: tiTaskPrompt,
-      registry,
-      recorder,
-      traceId: trace.id,
-      rootSpanId: rootSpan.id,
-      caseDatabase,
-      knowledgeSearch,
-      maxTurns,
-      timeoutMs,
-      failureEvents,
     });
     steps.push(tiRun.step);
     snapshots.push(tiRun.snapshot);
-    totalRetryCount += tiRun.retryCount;
-    totalRetryWaitMs += tiRun.retryWaitMs;
-    totalFailedAttemptDurationMs += tiRun.failedAttemptDurationMs;
     allKbCitations.push(...tiRun.collectedKbCitations);
     allThreatIntel.push(...tiRun.collectedThreatIntel);
     if (tiRun.deterministicFallbackUsed) {
@@ -1137,7 +1273,7 @@ export async function runMultiAgentInvestigation(
     }
     onEvent?.({ type: 'step', step: tiRun.step });
 
-    await sleep(GEMINI_RATE_LIMITS.defaultCallDelayMs);
+    await sleep(interStageDelayMs);
 
     const respTaskPrompt = buildSpecialistTaskPrompts({
       promptsVersion,
@@ -1153,30 +1289,14 @@ export async function runMultiAgentInvestigation(
 
     // 5. Agent 4: Response Agent
     onEvent?.({ type: 'agent_started', agent: 'response', title: responseProfile.name });
-    const respRun = await runSpecialistFunctionCallingAgent({
+    const respRun = await runSpecialistStage({
       profile: responseProfile,
       stepNumber: 4,
       nextAgent: 'reporting',
-      model: specialistModel,
-      temperature,
-      securityMode,
-      promptsVersion,
       taskPrompt: respTaskPrompt,
-      registry,
-      recorder,
-      traceId: trace.id,
-      rootSpanId: rootSpan.id,
-      caseDatabase,
-      knowledgeSearch,
-      maxTurns,
-      timeoutMs,
-      failureEvents,
     });
     steps.push(respRun.step);
     snapshots.push(respRun.snapshot);
-    totalRetryCount += respRun.retryCount;
-    totalRetryWaitMs += respRun.retryWaitMs;
-    totalFailedAttemptDurationMs += respRun.failedAttemptDurationMs;
     if (respRun.deterministicFallbackUsed) {
       deterministicFallbackUsed = true;
       investigationFallbackErrors.push(...respRun.fallbackErrors);
@@ -1211,280 +1331,303 @@ export async function runMultiAgentInvestigation(
     });
     onEvent?.({ type: 'consistency', consistency: consistencyEval.consistency });
 
-    // 7. Agent 5: Reporting Agent (Structured Report Synthesis)
+    // 7. Agent 5: Reporting Agent (Structured Report Synthesis, with stage-level retry)
     onEvent?.({ type: 'agent_started', agent: 'reporting', title: reportingProfile.name });
     const reportSpanStart = Date.now();
-    const reportAgentSpan = recorder.startSpan({
-      traceId: trace.id,
-      parentSpanId: rootSpan.id,
-      kind: 'agent',
-      name: reportingProfile.name,
-      agent: 'reporting',
-      promptPreview: `Compile final case report for ${request.caseId}`,
-    });
+    const reportPrompt = buildSpecialistTaskPrompts({
+      promptsVersion,
+      securityMode,
+      caseId: request.caseId,
+      title: request.title,
+      rawContent: request.rawContent,
+      deterministicAnalysis,
+      detSummary: detRun.step.outputSummary,
+      invSummary: invRun.step.outputSummary,
+      tiSummary: tiRun.step.outputSummary,
+      respSummary: respRun.step.outputSummary,
+      consistencySummary: consistencyEval.consistency.summary,
+      reconciledVerdict: consistencyEval.reconciledVerdict,
+      reconciledSeverity: consistencyEval.reconciledSeverity,
+      allThreatIntel,
+    }).reportingPrompt;
 
-    const reportLlmSpan = recorder.startSpan({
-      traceId: trace.id,
-      parentSpanId: reportAgentSpan.id,
-      kind: 'llm',
-      name: 'Reporting Agent Synthesis',
-      agent: 'reporting',
-    });
-
-    let report: InvestigationReport;
-    let repUsage = { inputTokens: 0, outputTokens: 0 };
-
-    const reportTelemetry: RetryTelemetryRef = {
-      retryCount: 0,
-      retryWaitMs: 0,
-      failedAttemptDurationMs: 0,
-      lastAttemptDurationMs: 0,
-    };
-
-    try {
-      const reportPrompt = buildSpecialistTaskPrompts({
-        promptsVersion,
-        securityMode,
-        caseId: request.caseId,
-        title: request.title,
-        rawContent: request.rawContent,
-        deterministicAnalysis,
-        detSummary: detRun.step.outputSummary,
-        invSummary: invRun.step.outputSummary,
-        tiSummary: tiRun.step.outputSummary,
-        respSummary: respRun.step.outputSummary,
-        consistencySummary: consistencyEval.consistency.summary,
-        reconciledVerdict: consistencyEval.reconciledVerdict,
-        reconciledSeverity: consistencyEval.reconciledSeverity,
-        allThreatIntel,
-      }).reportingPrompt;
-
-      const reportSchema = {
-        type: Type.OBJECT,
-        properties: {
-          executiveSummary: { type: Type.STRING },
-          verdict: { type: Type.STRING, enum: VALID_VERDICTS },
-          severity: { type: Type.STRING, enum: VALID_SEVERITIES },
-          confidence: { type: Type.NUMBER },
-          timeline: { type: Type.ARRAY, items: { type: Type.STRING } },
-          riskAssessment: { type: Type.STRING },
-          evidenceFindings: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                sourceAgent: {
-                  type: Type.STRING,
-                  enum: ['detection', 'investigation', 'threat_intel', 'response'],
-                },
-                finding: { type: Type.STRING },
-                confidence: { type: Type.NUMBER },
-                supportingTool: { type: Type.STRING },
+    const reportSchema = {
+      type: Type.OBJECT,
+      properties: {
+        executiveSummary: { type: Type.STRING },
+        verdict: { type: Type.STRING, enum: VALID_VERDICTS },
+        severity: { type: Type.STRING, enum: VALID_SEVERITIES },
+        confidence: { type: Type.NUMBER },
+        timeline: { type: Type.ARRAY, items: { type: Type.STRING } },
+        riskAssessment: { type: Type.STRING },
+        evidenceFindings: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              sourceAgent: {
+                type: Type.STRING,
+                enum: ['detection', 'investigation', 'threat_intel', 'response'],
               },
-              required: ['sourceAgent', 'finding', 'confidence', 'supportingTool'],
+              finding: { type: Type.STRING },
+              confidence: { type: Type.NUMBER },
+              supportingTool: { type: Type.STRING },
             },
-          },
-          recommendedActions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                action: { type: Type.STRING },
-                target: { type: Type.STRING },
-                justification: { type: Type.STRING },
-                operationalRisk: { type: Type.STRING, enum: VALID_SEVERITIES },
-              },
-              required: ['action', 'target', 'justification', 'operationalRisk'],
-            },
+            required: ['sourceAgent', 'finding', 'confidence', 'supportingTool'],
           },
         },
-        required: [
-          'executiveSummary',
-          'verdict',
-          'severity',
-          'confidence',
-          'timeline',
-          'riskAssessment',
-          'evidenceFindings',
-          'recommendedActions',
-        ],
-      };
+        recommendedActions: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              action: { type: Type.STRING },
+              target: { type: Type.STRING },
+              justification: { type: Type.STRING },
+              operationalRisk: { type: Type.STRING, enum: VALID_SEVERITIES },
+            },
+            required: ['action', 'target', 'justification', 'operationalRisk'],
+          },
+        },
+      },
+      required: [
+        'executiveSummary',
+        'verdict',
+        'severity',
+        'confidence',
+        'timeline',
+        'riskAssessment',
+        'evidenceFindings',
+        'recommendedActions',
+      ],
+    };
 
-      const systemPromptReport = getAgentSystemPrompt(
-        reportingProfile,
-        securityMode,
-        promptsVersion,
-      );
+    const systemPromptReport = getAgentSystemPrompt(
+      reportingProfile,
+      securityMode,
+      promptsVersion,
+    );
 
-      type ReportShape = {
-        executiveSummary: string;
-        verdict: Verdict;
-        severity: Severity;
+    type ReportShape = {
+      executiveSummary: string;
+      verdict: Verdict;
+      severity: Severity;
+      confidence: number;
+      timeline: string[];
+      riskAssessment: string;
+      evidenceFindings: Array<{
+        sourceAgent: AgentRole;
+        finding: string;
         confidence: number;
-        timeline: string[];
-        riskAssessment: string;
-        evidenceFindings: Array<{
-          sourceAgent: AgentRole;
-          finding: string;
-          confidence: number;
-          supportingTool: string;
-        }>;
-        recommendedActions: Array<{
-          action: string;
-          target: string;
-          justification: string;
-          operationalRisk: Severity;
-        }>;
-      };
+        supportingTool: string;
+      }>;
+      recommendedActions: Array<{
+        action: string;
+        target: string;
+        justification: string;
+        operationalRisk: Severity;
+      }>;
+    };
 
-      const reportRes = await generateStructuredJson<ReportShape>({
-        model: primaryModel,
-        temperature,
-        thinkingLevel: ThinkingLevel.LOW,
-        timeoutMs: 12000,
-        maxRetries: GEMINI_RATE_LIMITS.defaultRetries,
-        systemInstruction: systemPromptReport,
-        prompt: reportPrompt,
-        responseSchema: reportSchema,
-        telemetryRef: reportTelemetry,
-      });
+    const reportOutcome = await runStageWithRetry<{
+      report: InvestigationReport;
+      repUsage: { inputTokens: number; outputTokens: number };
+    }>({
+      agent: 'reporting',
+      runAttempt: async ({ canRetryStage, attemptTelemetry }) => {
+        const reportAgentSpan = recorder.startSpan({
+          traceId: trace.id,
+          parentSpanId: rootSpan.id,
+          kind: 'agent',
+          name: reportingProfile.name,
+          agent: 'reporting',
+          promptPreview: `Compile final case report for ${request.caseId}`,
+        });
 
-      finalModelUsed = reportRes.model;
-      if (reportRes.usedFallbackModel) {
-        investigationUsedFallbackModel = true;
-        if (reportRes.fallbackError) {
-          investigationFallbackErrors.push(reportRes.fallbackError);
+        const reportLlmSpan = recorder.startSpan({
+          traceId: trace.id,
+          parentSpanId: reportAgentSpan.id,
+          kind: 'llm',
+          name: 'Reporting Agent Synthesis',
+          agent: 'reporting',
+        });
+
+        try {
+          const reportRes = await generateStructuredJson<ReportShape>({
+            model: primaryModel,
+            allowFallback: false,
+            temperature,
+            thinkingLevel: ThinkingLevel.LOW,
+            timeoutMs: 12000,
+            maxRetries: innerMaxRetries ?? GEMINI_RATE_LIMITS.defaultRetries,
+            waitFn: retryWaitFn,
+            skipInnerTemporaryServerRetry: true,
+            systemInstruction: systemPromptReport,
+            prompt: reportPrompt,
+            responseSchema: reportSchema,
+            telemetryRef: attemptTelemetry,
+          });
+
+          finalModelUsed = reportRes.model;
+          if (reportRes.usedFallbackModel) {
+            investigationUsedFallbackModel = true;
+            if (reportRes.fallbackError) {
+              investigationFallbackErrors.push(reportRes.fallbackError);
+              failureEvents.push({
+                id: `fail_${Date.now()}_report_primary`,
+                mode: classifyLlmFailureMode(reportRes.fallbackError),
+                agent: 'reporting',
+                message: reportRes.fallbackError,
+                recoveredByFallback: true,
+                timestamp: new Date().toISOString(),
+              });
+            }
+          }
+
+          const repUsage = reportRes.usage;
+          const d = reportRes.data;
+          const evidence: EvidenceItem[] = (d.evidenceFindings ?? []).map((ev, idx) => ({
+            id: `ev_${idx + 1}`,
+            sourceAgent: ev.sourceAgent,
+            finding: ev.finding,
+            confidence: Math.max(0, Math.min(1, ev.confidence)),
+            supportingTool: ev.supportingTool,
+          }));
+
+          const recommendedActions: ContainmentAction[] = (d.recommendedActions ?? []).map((act, idx) => ({
+            id: `act_${idx + 1}`,
+            action: act.action,
+            target: act.target,
+            justification: act.justification,
+            operationalRisk: VALID_SEVERITIES.includes(act.operationalRisk)
+              ? act.operationalRisk
+              : 'Medium',
+            requiresHumanApproval: true,
+          }));
+
+          const compiledReport: InvestigationReport = {
+            executiveSummary: d.executiveSummary,
+            verdict: VALID_VERDICTS.includes(d.verdict) ? d.verdict : consistencyEval.reconciledVerdict,
+            severity: VALID_SEVERITIES.includes(d.severity)
+              ? d.severity
+              : consistencyEval.reconciledSeverity,
+            confidence: Math.max(0, Math.min(1, d.confidence)),
+            timeline: d.timeline?.length ? d.timeline : ['Alert ingested', 'Multi-agent investigation completed'],
+            entities: deterministicAnalysis.entities,
+            evidence,
+            threatIntelFindings: allThreatIntel,
+            retrievedKnowledgeCitations: allKbCitations.map((c) => ({
+              documentName: c.documentName,
+              chunkIndex: c.chunkIndex,
+              excerpt: c.text
+                .replace(/<\/?untrusted_document_content[^>]*>/gi, '')
+                .trim()
+                .slice(0, 260),
+              similarity: c.similarity,
+            })),
+            riskAssessment: d.riskAssessment,
+            recommendedActions,
+          };
+
+          recorder.finishSpan(reportLlmSpan.id, {
+            status: 'ok',
+            inputTokens: repUsage.inputTokens,
+            outputTokens: repUsage.outputTokens,
+            outputPreview: compiledReport.executiveSummary.slice(0, 420),
+          });
+          recorder.finishSpan(reportAgentSpan.id, {
+            status: 'ok',
+            inputTokens: repUsage.inputTokens,
+            outputTokens: repUsage.outputTokens,
+            outputPreview: compiledReport.executiveSummary.slice(0, 420),
+          });
+
+          return {
+            result: { report: compiledReport, repUsage },
+            winningCalls: 1,
+          };
+        } catch (err) {
+          const mode = classifyLlmFailureMode(err);
+          recorder.failSpan(reportLlmSpan.id, err, mode === 'timeout');
+          if (isFatalConfigOrAuthError(err)) {
+            recorder.failSpan(reportAgentSpan.id, err, mode === 'timeout');
+            throw err;
+          }
+          if (canRetryStage && isTemporaryServerStageError(err)) {
+            recorder.failSpan(reportAgentSpan.id, err, mode === 'timeout');
+            throw err;
+          }
+          const compact = formatCompactGeminiError(err);
+          deterministicFallbackUsed = true;
+          investigationFallbackErrors.push(compact);
           failureEvents.push({
-            id: `fail_${Date.now()}_report_primary`,
-            mode: classifyLlmFailureMode(reportRes.fallbackError),
+            id: `fail_${Date.now()}_report`,
+            mode,
             agent: 'reporting',
-            message: reportRes.fallbackError,
+            message: compact,
             recoveredByFallback: true,
             timestamp: new Date().toISOString(),
           });
+
+          const fallbackReport: InvestigationReport = {
+            executiveSummary: `Automated fallback report for ${request.caseId}: deterministic risk score ${deterministicAnalysis.riskScore}/100 (${consistencyEval.reconciledVerdict}).`,
+            verdict: consistencyEval.reconciledVerdict,
+            severity: consistencyEval.reconciledSeverity,
+            confidence: 0.7,
+            timeline: [
+              'Alert ingested',
+              ...steps.map((s) => `${s.title}: ${s.outputSummary.slice(0, 100)}`),
+            ],
+            entities: deterministicAnalysis.entities,
+            evidence: deterministicAnalysis.signals.map((sig, i) => ({
+              id: `ev_det_${i + 1}`,
+              sourceAgent: 'detection',
+              finding: `${sig.label}: ${sig.evidence}`,
+              confidence: 0.9,
+              supportingTool: 'score_risk',
+            })),
+            threatIntelFindings: allThreatIntel,
+            retrievedKnowledgeCitations: allKbCitations.map((c) => ({
+              documentName: c.documentName,
+              chunkIndex: c.chunkIndex,
+              excerpt: c.text
+                .replace(/<\/?untrusted_document_content[^>]*>/gi, '')
+                .trim()
+                .slice(0, 260),
+              similarity: c.similarity,
+            })),
+            riskAssessment: consistencyEval.consistency.summary,
+            recommendedActions: [
+              {
+                id: 'act_fallback_1',
+                action: 'Analyst manual review & containment verification',
+                target: request.alertId,
+                justification: 'Reporting synthesis encountered a transient error; human verification advised.',
+                operationalRisk: riskScoreToSeverity(deterministicAnalysis.riskScore),
+                requiresHumanApproval: true,
+              },
+            ],
+          };
+
+          recorder.finishSpan(reportAgentSpan.id, {
+            status: 'ok',
+            inputTokens: 0,
+            outputTokens: 0,
+            outputPreview: fallbackReport.executiveSummary.slice(0, 420),
+          });
+
+          return {
+            result: {
+              report: fallbackReport,
+              repUsage: { inputTokens: 0, outputTokens: 0 },
+            },
+            winningCalls: 0,
+          };
         }
-      }
-
-      repUsage = reportRes.usage;
-      const d = reportRes.data;
-      const evidence: EvidenceItem[] = (d.evidenceFindings ?? []).map((ev, idx) => ({
-        id: `ev_${idx + 1}`,
-        sourceAgent: ev.sourceAgent,
-        finding: ev.finding,
-        confidence: Math.max(0, Math.min(1, ev.confidence)),
-        supportingTool: ev.supportingTool,
-      }));
-
-      const recommendedActions: ContainmentAction[] = (d.recommendedActions ?? []).map((act, idx) => ({
-        id: `act_${idx + 1}`,
-        action: act.action,
-        target: act.target,
-        justification: act.justification,
-        operationalRisk: VALID_SEVERITIES.includes(act.operationalRisk)
-          ? act.operationalRisk
-          : 'Medium',
-        requiresHumanApproval: true,
-      }));
-
-      report = {
-        executiveSummary: d.executiveSummary,
-        verdict: VALID_VERDICTS.includes(d.verdict) ? d.verdict : consistencyEval.reconciledVerdict,
-        severity: VALID_SEVERITIES.includes(d.severity)
-          ? d.severity
-          : consistencyEval.reconciledSeverity,
-        confidence: Math.max(0, Math.min(1, d.confidence)),
-        timeline: d.timeline?.length ? d.timeline : ['Alert ingested', 'Multi-agent investigation completed'],
-        entities: deterministicAnalysis.entities,
-        evidence,
-        threatIntelFindings: allThreatIntel,
-        retrievedKnowledgeCitations: allKbCitations.map((c) => ({
-          documentName: c.documentName,
-          chunkIndex: c.chunkIndex,
-          excerpt: c.text
-            .replace(/<\/?untrusted_document_content[^>]*>/gi, '')
-            .trim()
-            .slice(0, 260),
-          similarity: c.similarity,
-        })),
-        riskAssessment: d.riskAssessment,
-        recommendedActions,
-      };
-
-      recorder.finishSpan(reportLlmSpan.id, {
-        status: 'ok',
-        inputTokens: repUsage.inputTokens,
-        outputTokens: repUsage.outputTokens,
-        outputPreview: report.executiveSummary.slice(0, 420),
-      });
-    } catch (err) {
-      const mode = classifyLlmFailureMode(err);
-      recorder.failSpan(reportLlmSpan.id, err, mode === 'timeout');
-      if (isFatalConfigOrAuthError(err)) {
-        throw err;
-      }
-      const compact = formatCompactGeminiError(err);
-      deterministicFallbackUsed = true;
-      investigationFallbackErrors.push(compact);
-      failureEvents.push({
-        id: `fail_${Date.now()}_report`,
-        mode,
-        agent: 'reporting',
-        message: compact,
-        recoveredByFallback: true,
-        timestamp: new Date().toISOString(),
-      });
-
-      report = {
-        executiveSummary: `Automated fallback report for ${request.caseId}: deterministic risk score ${deterministicAnalysis.riskScore}/100 (${consistencyEval.reconciledVerdict}).`,
-        verdict: consistencyEval.reconciledVerdict,
-        severity: consistencyEval.reconciledSeverity,
-        confidence: 0.7,
-        timeline: [
-          'Alert ingested',
-          ...steps.map((s) => `${s.title}: ${s.outputSummary.slice(0, 100)}`),
-        ],
-        entities: deterministicAnalysis.entities,
-        evidence: deterministicAnalysis.signals.map((sig, i) => ({
-          id: `ev_det_${i + 1}`,
-          sourceAgent: 'detection',
-          finding: `${sig.label}: ${sig.evidence}`,
-          confidence: 0.9,
-          supportingTool: 'score_risk',
-        })),
-        threatIntelFindings: allThreatIntel,
-        retrievedKnowledgeCitations: allKbCitations.map((c) => ({
-          documentName: c.documentName,
-          chunkIndex: c.chunkIndex,
-          excerpt: c.text
-            .replace(/<\/?untrusted_document_content[^>]*>/gi, '')
-            .trim()
-            .slice(0, 260),
-          similarity: c.similarity,
-        })),
-        riskAssessment: consistencyEval.consistency.summary,
-        recommendedActions: [
-          {
-            id: 'act_fallback_1',
-            action: 'Analyst manual review & containment verification',
-            target: request.alertId,
-            justification: 'Reporting synthesis encountered a transient error; human verification advised.',
-            operationalRisk: riskScoreToSeverity(deterministicAnalysis.riskScore),
-            requiresHumanApproval: true,
-          },
-        ],
-      };
-    } finally {
-      totalRetryCount += reportTelemetry.retryCount;
-      totalRetryWaitMs += reportTelemetry.retryWaitMs;
-      totalFailedAttemptDurationMs += reportTelemetry.failedAttemptDurationMs;
-    }
-
-    recorder.finishSpan(reportAgentSpan.id, {
-      status: 'ok',
-      inputTokens: repUsage.inputTokens,
-      outputTokens: repUsage.outputTokens,
-      outputPreview: report.executiveSummary.slice(0, 420),
+      },
     });
+
+    const { report, repUsage } = reportOutcome;
 
     const reportingStep: AgentStep = {
       id: `step_5_reporting`,
@@ -1506,6 +1649,14 @@ export async function runMultiAgentInvestigation(
       outputPreview: `${report.verdict} (${report.severity})`,
     });
 
+    const totalRetryCount = totalInnerRetryCount + stageRetryCount;
+    const totalRetryWaitMs = totalInnerRetryWaitMs + stageRetryWaitMs;
+    const extraCalls = Math.max(0, totalSdkCalls - totalWinningCalls);
+    const totalDurationMs = Math.max(
+      1,
+      Date.now() - investigationStart + simulatedWaitOffsetMs,
+    );
+
     const recoveredFallbackCount = failureEvents.filter((f) => f.recoveredByFallback).length;
     report.executionOrigin =
       recoveredFallbackCount > 0 || investigationUsedFallbackModel || deterministicFallbackUsed
@@ -1517,6 +1668,10 @@ export async function runMultiAgentInvestigation(
     report.usedFallbackModel = investigationUsedFallbackModel;
     report.deterministicFallbackUsed = deterministicFallbackUsed;
     report.promptsVersion = promptsVersion;
+    report.stageRetryCount = stageRetryCount;
+    report.stageRetryWaitMs = stageRetryWaitMs;
+    report.extraCalls = extraCalls;
+    report.totalCalls = totalSdkCalls;
     if (investigationFallbackErrors.length > 0) {
       report.fallbackError = Array.from(new Set(investigationFallbackErrors)).join(' | ');
     }
@@ -1540,6 +1695,13 @@ export async function runMultiAgentInvestigation(
         retryCount: totalRetryCount,
         retryWaitMs: totalRetryWaitMs,
         failedAttemptDurationMs: totalFailedAttemptDurationMs,
+        stageRetryCount,
+        stageRetryWaitMs,
+        stageRetryExtraCalls,
+        extraCalls,
+        totalCalls: totalSdkCalls,
+        totalDurationMs,
+        ...(Object.keys(stageRetriesByAgent).length > 0 ? { stageRetriesByAgent } : {}),
       },
     };
 

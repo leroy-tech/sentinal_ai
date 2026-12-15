@@ -64,6 +64,36 @@ test('TraceRecorder tracks spans, token counts, duration, and cost', async () =>
   }), 0.75);
 });
 
+test('TraceRecorder.discardSpansFrom removes failed-attempt spans and recomputes clean token totals', () => {
+  const recorder = new TraceRecorder();
+  const trace = recorder.createTrace({ label: 'Rollback trace test' });
+
+  const s1 = recorder.startSpan({ traceId: trace.id, kind: 'llm', name: 'Orchestrator', agent: 'orchestrator' });
+  recorder.finishSpan(s1.id, { status: 'ok', inputTokens: 120, outputTokens: 30 });
+
+  const watermark = recorder.getSpanCount(trace.id);
+  assert.equal(watermark, 1);
+
+  const s2 = recorder.startSpan({ traceId: trace.id, kind: 'agent', name: 'Investigation', agent: 'investigation' });
+  const s3 = recorder.startSpan({ traceId: trace.id, parentSpanId: s2.id, kind: 'llm', name: 'Turn 1', agent: 'investigation' });
+  recorder.finishSpan(s3.id, { status: 'ok', inputTokens: 900, outputTokens: 150 });
+  const s4 = recorder.startSpan({ traceId: trace.id, parentSpanId: s2.id, kind: 'llm', name: 'Turn 2', agent: 'investigation' });
+  recorder.failSpan(s4.id, new Error('503 high demand'), false);
+  recorder.failSpan(s2.id, new Error('503 high demand'), false);
+
+  const removed = recorder.discardSpansFrom(trace.id, watermark);
+  assert.equal(removed, 3);
+
+  const s5 = recorder.startSpan({ traceId: trace.id, kind: 'llm', name: 'Investigation Retry', agent: 'investigation' });
+  recorder.finishSpan(s5.id, { status: 'ok', inputTokens: 200, outputTokens: 40 });
+
+  const finished = recorder.finishTrace(trace.id);
+  assert.equal(finished.status, 'ok');
+  assert.equal(finished.spans.length, 2);
+  assert.equal(finished.totalInputTokens, 320);
+  assert.equal(finished.totalOutputTokens, 70);
+});
+
 test('ToolRegistry enforces allowlist, schema validation, and timeouts with trace spans', async () => {
   const recorder = new TraceRecorder();
   const trace = recorder.createTrace({ label: 'Tool registry verification' });

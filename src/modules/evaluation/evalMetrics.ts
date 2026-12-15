@@ -1014,6 +1014,11 @@ export interface EvalAttemptRecord {
   finalAttemptLatencyMs?: number;
   retryCount?: number;
   retryWaitMs?: number;
+  stageRetryCount?: number;
+  stageRetryWaitMs?: number;
+  extraCalls?: number;
+  stageRetryExtraCalls?: number;
+  totalCalls?: number;
   inputTokens: number;
   outputTokens: number;
   trace: ExecutionTrace;
@@ -1078,6 +1083,10 @@ export function finalizeEvalRunFromAttempts(params: {
     const contaminated = reasons.length > 0;
     const retryWaitMs = r.retryWaitMs ?? 0;
     const retryCount = r.retryCount ?? 0;
+    const stageRetryCount = r.stageRetryCount ?? 0;
+    const stageRetryWaitMs = r.stageRetryWaitMs ?? 0;
+    const extraCalls = r.extraCalls ?? retryCount;
+    const stageRetryExtraCalls = r.stageRetryExtraCalls ?? 0;
     const finalAttemptLatencyMs =
       typeof r.finalAttemptLatencyMs === 'number'
         ? Math.max(1, r.finalAttemptLatencyMs)
@@ -1086,6 +1095,11 @@ export function finalizeEvalRunFromAttempts(params: {
       ...r,
       retryCount,
       retryWaitMs,
+      stageRetryCount,
+      stageRetryWaitMs,
+      extraCalls,
+      stageRetryExtraCalls,
+      hasStageRetryTelemetry: typeof r.stageRetryCount === 'number',
       finalAttemptLatencyMs,
       contaminated,
       contaminationReason: reasons.length > 0 ? reasons.join(', ') : undefined,
@@ -1105,7 +1119,7 @@ export function finalizeEvalRunFromAttempts(params: {
     const chosen = sorted.find((g) => !g.contaminated) ?? sorted[0];
     return {
       ...chosen,
-      hadAnyRetry: group.some((g) => g.retryCount > 0),
+      hadAnyRetry: group.some((g) => g.retryCount > 0 || g.stageRetryCount > 0),
     };
   });
 
@@ -1205,6 +1219,14 @@ export function finalizeEvalRunFromAttempts(params: {
   const retriedAlertsCount = primaryAttempts.filter((r) => r.hadAnyRetry).length;
   const totalRetryCount = annotatedAttempts.reduce((acc, r) => acc + r.retryCount, 0);
   const totalRetryWaitMs = annotatedAttempts.reduce((acc, r) => acc + r.retryWaitMs, 0);
+  const stageRetryCount = annotatedAttempts.reduce((acc, r) => acc + r.stageRetryCount, 0);
+  const stageRetryWaitMs = annotatedAttempts.reduce((acc, r) => acc + r.stageRetryWaitMs, 0);
+  const stageRetryExtraCalls = annotatedAttempts.reduce((acc, r) => acc + r.stageRetryExtraCalls, 0);
+  const totalExtraCalls = annotatedAttempts.reduce((acc, r) => acc + r.extraCalls, 0);
+  const hasTotalCalls = annotatedAttempts.some((r) => typeof r.totalCalls === 'number');
+  const totalCalls = hasTotalCalls
+    ? annotatedAttempts.reduce((acc, r) => acc + (r.totalCalls ?? 0), 0)
+    : undefined;
 
   const cleanInputTokens = cleanAttempts.reduce((acc, r) => acc + r.inputTokens, 0);
   const cleanOutputTokens = cleanAttempts.reduce((acc, r) => acc + r.outputTokens, 0);
@@ -1252,6 +1274,17 @@ export function finalizeEvalRunFromAttempts(params: {
       finalAttemptLatencyMs: r.finalAttemptLatencyMs,
       retryCount: r.retryCount,
       retryWaitMs: r.retryWaitMs,
+      ...(r.hasStageRetryTelemetry || r.stageRetryCount > 0
+        ? {
+            stageRetryCount: r.stageRetryCount,
+            stageRetryWaitMs: r.stageRetryWaitMs,
+            extraCalls: r.extraCalls,
+            stageRetryExtraCalls: r.stageRetryExtraCalls,
+          }
+        : r.extraCalls > 0
+          ? { extraCalls: r.extraCalls }
+          : {}),
+      ...(typeof r.totalCalls === 'number' ? { totalCalls: r.totalCalls } : {}),
       inputTokens: r.inputTokens,
       outputTokens: r.outputTokens,
       costUsd: calculateEstimatedCost(r.inputTokens, r.outputTokens, pricing),
@@ -1427,6 +1460,11 @@ export function finalizeEvalRunFromAttempts(params: {
       retriedAlertsCount,
       totalRetryCount,
       totalRetryWaitMs,
+      stageRetryCount,
+      stageRetryWaitMs,
+      stageRetryExtraCalls,
+      totalExtraCalls,
+      ...(typeof totalCalls === 'number' ? { totalCalls } : {}),
       latencyVarianceMs2: Math.round(latStats.variance),
       latencyStdDevMs: Math.round(latStats.stdDev),
       totalInputTokens,
@@ -1869,6 +1907,9 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
     'p95_latency_excl_retries_ms',
     'retried_alerts_count',
     'total_retry_wait_ms',
+    'stage_retry_count',
+    'stage_retry_wait_ms',
+    'total_extra_calls',
     'clean_input_tokens',
     'clean_output_tokens',
     'clean_cost_usd',
@@ -1962,6 +2003,9 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       run.metrics.p95LatencyExcludingRetriesMs ?? '',
       run.metrics.retriedAlertsCount ?? 0,
       run.metrics.totalRetryWaitMs ?? 0,
+      run.metrics.stageRetryCount ?? 0,
+      run.metrics.stageRetryWaitMs ?? 0,
+      run.metrics.totalExtraCalls ?? run.metrics.totalRetryCount ?? 0,
       cIn,
       cOut,
       cCost,
@@ -2556,7 +2600,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       );
     }
     lines.push(
-      `- **Reliability & Latency (n=${perAlert.n} clean alerts)**: Repeat Consistency=${(m.consistencyRate * 100).toFixed(1)}% (${run.config.repeatCount}x) · Total Avg=${m.avgLatencyMs}ms (StdDev=${m.latencyStdDevMs ?? 0}ms, p50=${m.p50LatencyMs}ms, p95=${m.p95LatencyMs}ms) · Excl. Retries Avg=${perAlert.avgLatencyExclMs}ms, p50=${p50Ex}ms, p95=${p95Ex}ms · Alerts needing retries=${m.retriedAlertsCount ?? 0} (${m.totalRetryCount ?? 0} retries, ${m.totalRetryWaitMs ?? 0}ms wait)`,
+      `- **Reliability & Latency (n=${perAlert.n} clean alerts)**: Repeat Consistency=${(m.consistencyRate * 100).toFixed(1)}% (${run.config.repeatCount}x) · Total Avg=${m.avgLatencyMs}ms (StdDev=${m.latencyStdDevMs ?? 0}ms, p50=${m.p50LatencyMs}ms, p95=${m.p95LatencyMs}ms) · Excl. Retries Avg=${perAlert.avgLatencyExclMs}ms, p50=${p50Ex}ms, p95=${p95Ex}ms · Alerts needing retries=${m.retriedAlertsCount ?? 0} (${m.totalRetryCount ?? 0} retries, ${m.totalRetryWaitMs ?? 0}ms wait${(m.stageRetryCount ?? 0) > 0 || (m.totalExtraCalls ?? 0) > 0 ? `; stage retries=${m.stageRetryCount ?? 0}, stage retry wait=${m.stageRetryWaitMs ?? 0}ms, extra calls=${m.totalExtraCalls ?? 0}` : ''})`,
     );
     lines.push(
       `- **Cost Split (n=${perAlert.n} clean alerts)**: Clean=$${(m.cleanCostUsd ?? m.totalCostUsd).toFixed(5)} ($${perAlert.costPerAlertUsd.toFixed(5)}/alert · ${perAlert.inTokensPerAlert} in / ${perAlert.outTokensPerAlert} out per alert) · Contaminated=$${(m.contaminatedCostUsd ?? 0).toFixed(5)} (${m.contaminatedInputTokens ?? 0} in / ${m.contaminatedOutputTokens ?? 0} out) · StdDev=$${(m.costStdDevUsd ?? 0).toFixed(6)}`,
