@@ -1,11 +1,6 @@
 import type { Request } from 'express';
-import { getPacificDateKey } from '../src/utils/geminiQuota.ts';
 
 export const DEFAULT_GLOBAL_DAILY_BUDGET = 300;
-export const TEMPORARY_DAILY_BUDGET_OVERRIDE = {
-  datePt: '2026-12-15',
-  budget: 400,
-} as const;
 export const DEFAULT_RATE_LIMIT_PER_MIN = 20;
 export const DEFAULT_RATE_LIMIT_PER_HOUR = 80;
 
@@ -28,10 +23,27 @@ export function getGlobalDailyCallBudget(): number {
   if (Number.isFinite(raw) && raw >= 1 && raw <= 50_000) {
     return Math.round(raw);
   }
-  if (getPacificDateKey() === TEMPORARY_DAILY_BUDGET_OVERRIDE.datePt) {
-    return TEMPORARY_DAILY_BUDGET_OVERRIDE.budget;
-  }
   return DEFAULT_GLOBAL_DAILY_BUDGET;
+}
+
+export function findOversizedKnowledgeDoc(
+  docs: unknown,
+  maxChars: number = INPUT_LIMITS.maxKbDocChars,
+): string | null {
+  if (!Array.isArray(docs)) return null;
+  for (const item of docs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { name?: unknown; rawText?: unknown; text?: unknown; content?: unknown };
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : 'unnamed';
+    const rawLen =
+      (typeof rec.rawText === 'string' ? rec.rawText.length : 0) ||
+      (typeof rec.text === 'string' ? rec.text.length : 0) ||
+      (typeof rec.content === 'string' ? rec.content.length : 0);
+    if (rawLen > maxChars) {
+      return name;
+    }
+  }
+  return null;
 }
 
 export function getPerMinRateLimit(): number {

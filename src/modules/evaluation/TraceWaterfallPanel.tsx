@@ -241,7 +241,13 @@ export function TraceWaterfallPanel({
                   )}
                   <span>{evt.message}</span>
                   <span className="text-[11px] text-slate-400">
-                    ({evt.recoveredByFallback ? 'recovered via fallback' : 'unrecovered'})
+                    (
+                    {evt.mode === 'contradictory_agents' || evt.agent === 'consistency_checker'
+                      ? 'consistency escalation — not a fallback'
+                      : evt.recoveredByFallback
+                        ? 'recovered via fallback'
+                        : 'unrecovered'}
+                    )
                   </span>
                 </li>
               ))}

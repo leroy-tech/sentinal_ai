@@ -635,6 +635,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
                 traceId: payload.trace.id,
                 executionOrigin: payload.report.executionOrigin,
                 fallbackCount: payload.report.fallbackCount,
+                consistencyEscalations: payload.report.consistencyEscalations,
                 modelUsed: payload.report.modelUsed,
                 requestedModel: payload.report.requestedModel,
                 usedFallbackModel: payload.report.usedFallbackModel,

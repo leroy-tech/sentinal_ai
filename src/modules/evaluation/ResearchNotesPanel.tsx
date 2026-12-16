@@ -179,7 +179,7 @@ function renderMarkdownLines(lines: string[]) {
                         cIdx === 0 ? 'font-sans font-medium text-slate-100' : 'text-slate-300'
                       }`}
                     >
-                      {cell.replace(/`/g, '')}
+                      {cell.replace(/\*\*/g, '').replace(/`/g, '')}
                     </td>
                   ))}
                 </tr>

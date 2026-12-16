@@ -115,7 +115,9 @@ export function formatFriendlyApiError(err: unknown, contextLabel = 'Live Gemini
     lower.includes('gemini_api_key is not configured') ||
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
-    lower.includes('invalid api key')
+    lower.includes('invalid api key') ||
+    lower.includes('gemini api key rejected') ||
+    lower.includes('api key expired')
   ) {
     return 'Gemini API key is missing or invalid on the server. Set GEMINI_API_KEY in server secrets, or switch to Demo mode to explore recorded data.';
   }

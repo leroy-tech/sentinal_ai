@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  DEFAULT_GLOBAL_DAILY_BUDGET,
   SlidingWindowRateLimiter,
   clampModelInput,
+  findOversizedKnowledgeDoc,
+  getGlobalDailyCallBudget,
   redactSensitiveSecrets,
 } from '../../server/abuseProtection.ts';
 import {
@@ -115,6 +118,21 @@ describe('Public Demo Safety, Demo Mode, Abuse Protection, and Exports', () => {
     );
   });
 
+  it('getGlobalDailyCallBudget defaults to 300 and findOversizedKnowledgeDoc flags oversized docs', () => {
+    delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET;
+    assert.equal(getGlobalDailyCallBudget(), DEFAULT_GLOBAL_DAILY_BUDGET);
+    assert.equal(DEFAULT_GLOBAL_DAILY_BUDGET, 300);
+
+    assert.equal(
+      findOversizedKnowledgeDoc([{ name: 'small.md', rawText: 'ok' }], 100),
+      null,
+    );
+    assert.equal(
+      findOversizedKnowledgeDoc([{ name: 'huge.md', rawText: 'x'.repeat(101) }], 100),
+      'huge.md',
+    );
+  });
+
   it('formatFriendlyApiError maps unreachable backend, quota, rate limit, and key errors cleanly', () => {
     assert.match(
       formatFriendlyApiError(new TypeError('Failed to fetch')),
@@ -134,6 +152,10 @@ describe('Public Demo Safety, Demo Mode, Abuse Protection, and Exports', () => {
     );
     assert.match(
       formatFriendlyApiError(new Error('GEMINI_API_KEY is not configured on the server')),
+      /Gemini API key is missing or invalid/i,
+    );
+    assert.match(
+      formatFriendlyApiError(new Error('Gemini API key rejected (HTTP 400). Verify your key.')),
       /Gemini API key is missing or invalid/i,
     );
   });

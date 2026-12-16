@@ -53,6 +53,7 @@ import {
   formatPctWithCount,
   getExpectedToolsForEvidenceSource,
   getLatestByArchitecture,
+  getRunConsistencyEscalations,
   parsePromptVersion,
   PROMPT_VERSION_OPTIONS,
   type PromptVersionId,
@@ -2072,6 +2073,10 @@ export function EvaluationObservabilityView() {
                               3
                             ).toFixed(2)
                           : '—';
+                        const consistencyEsc = getRunConsistencyEscalations(run);
+                        const realFallbacks =
+                          run.fallbackCount ??
+                          (run.fallbackModelCount ?? 0) + (run.deterministicFallbackCount ?? 0);
                         return (
                           <tr
                             key={run.id}
@@ -2099,9 +2104,20 @@ export function EvaluationObservabilityView() {
                                     >
                                       {run.executionOrigin === 'live_gemini'
                                         ? 'Live Gemini'
-                                        : `Contaminated (${contamCount} unique excl.)`}
+                                        : contamCount > 0
+                                          ? `Mixed Fallback (${contamCount} contam. excl.)`
+                                          : `Mixed Fallback (${realFallbacks})`}
                                     </span>
                                   )
+                                )}
+                                {consistencyEsc > 0 && (
+                                  <span
+                                    data-testid={`consistency-escalations-badge-${run.id}`}
+                                    title="Live multi-agent disagreements escalated by Consistency Checker (not a fallback or contamination)"
+                                    className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-sky-500/10 border-sky-500/30 text-sky-300"
+                                  >
+                                    {consistencyEsc} consistency escalation{consistencyEsc === 1 ? '' : 's'}
+                                  </span>
                                 )}
                                 {run.usedFallbackModel && (
                                   <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
@@ -2112,7 +2128,7 @@ export function EvaluationObservabilityView() {
                               <div className="text-[11px] font-mono text-slate-400">
                                 Pinned: {run.config.model} · {run.config.promptsVersion ?? 'unspecified'} · T={run.config.temperature ?? 0} ·{' '}
                                 {(m.consistencyRate * 100).toFixed(0)}% ({run.config.repeatCount}x) ·{' '}
-                                {totalTok.toLocaleString()} tok
+                                {totalTok.toLocaleString()} tok · Fallbacks: {realFallbacks} · Cons. Esc.: {consistencyEsc}
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
@@ -2255,6 +2271,11 @@ export function EvaluationObservabilityView() {
                                 {(run.metrics.leakedContextAlerts?.length ?? 0) > 0 && (
                                   <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-mono rounded border bg-amber-500/10 border-amber-500/30 text-amber-300">
                                     CTX-2021 excl.
+                                  </span>
+                                )}
+                                {getRunConsistencyEscalations(run) > 0 && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-mono rounded border bg-sky-500/10 border-sky-500/30 text-sky-300">
+                                    {getRunConsistencyEscalations(run)} cons. esc.
                                   </span>
                                 )}
                               </td>
@@ -3001,6 +3022,22 @@ export function EvaluationObservabilityView() {
                               : '0'}
                           </span>
                         </div>
+                        <div>
+                          Origin &amp; Escalations:{' '}
+                          <span className="font-mono text-slate-300">
+                            {inspectedRun.executionOrigin ?? 'live_gemini'} · Real Fallbacks{' '}
+                            {inspectedRun.fallbackCount ??
+                              (inspectedRun.fallbackModelCount ?? 0) +
+                                (inspectedRun.deterministicFallbackCount ?? 0)}{' '}
+                            · Consistency Escalations{' '}
+                            <span
+                              data-testid="inspected-consistency-escalations"
+                              className="text-sky-300 font-semibold"
+                            >
+                              {getRunConsistencyEscalations(inspectedRun)}
+                            </span>
+                          </span>
+                        </div>
                         {inspectedRun.sampleComposition && (
                           <div>
                             Sample Composition:{' '}
@@ -3147,6 +3184,15 @@ export function EvaluationObservabilityView() {
                             </div>
                           );
                         })}
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-800/70 text-xs">
+                        <span className="text-sky-300">
+                          Consistency-Checker Escalations (non-fallback)
+                        </span>
+                        <span className="font-mono tabular-nums text-sky-300 font-semibold">
+                          {getRunConsistencyEscalations(inspectedRun)} /{' '}
+                          {globalFailureTotals.contradictory_agents ?? 0}
+                        </span>
+                      </div>
                       </div>
                     </div>
                   </div>

@@ -219,13 +219,18 @@ export function PhishingAnalyzerView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 shrink-0">
+            {(isDemoMode || llmResult?.isRecordedDemo) && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300 font-medium">
+                Recorded demo data
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Cpu className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>Real Static Logic</span>
             </span>
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Bot className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-              <span>Gemini Structured JSON</span>
+              <span>{isDemoMode ? 'Recorded Demo Reasoning' : 'Gemini Structured JSON'}</span>
             </span>
           </div>
         </div>

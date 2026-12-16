@@ -27,6 +27,8 @@ import {
   generateResearchNotesMarkdown,
   getExpectedToolsForEvidenceSource,
   getLeakyContextAlertReason,
+  getRunConsistencyEscalations,
+  isConsistencyEscalationEvent,
   isPromptVersionV23,
   parsePromptVersion,
   PROMPT_VERSIONS,
@@ -39,6 +41,7 @@ import {
   SMALL_SUBSET_SIGNIFICANCE_NOTE,
   verdictToPositivePrediction,
 } from './evalMetrics';
+import { evaluateAgentConsistency } from '../investigator/consistencyChecker';
 import { GEMINI_MODELS } from '../../config/geminiModels';
 import {
   ALERT_TEMPLATE_COUNT,
@@ -2758,4 +2761,409 @@ test('STAGE RETRY EXHAUSTION & EVAL METRICS: 3 failed stage retries (30s/60s/120
     assert.ok(notes.includes('stage retries=4'));
     assert.ok(notes.includes('extra calls=5'));
   });
+});
+
+test('CONSISTENCY ESCALATIONS VS FALLBACKS: evaluateAgentConsistency, multi-agent report, finalizeEvalRunFromAttempts, CSV, Research Notes, and contamination guard remain strictly separate', async () => {
+  // 1. evaluateAgentConsistency emits recoveredByFallback: false on contradictory_agents
+  const consistency = evaluateAgentConsistency({
+    snapshots: [
+      { agent: 'detection', verdict: 'Legit', severity: 'Low', confidence: 0.95, summary: 'Headers passed' },
+      { agent: 'investigation', verdict: 'Legit', severity: 'Low', confidence: 0.95, summary: 'No prior hits' },
+      { agent: 'threat_intel', verdict: 'Phishing', severity: 'High', confidence: 0.95, summary: 'KB hit' },
+      { agent: 'response', verdict: 'Phishing', severity: 'High', confidence: 0.95, summary: 'Escalate' },
+    ],
+    deterministicScore: 0,
+  });
+  assert.equal(consistency.consistency.status, 'escalated_disagreement');
+  assert.equal(consistency.failureEvent?.mode, 'contradictory_agents');
+  assert.equal(consistency.failureEvent?.agent, 'consistency_checker');
+  assert.equal(consistency.failureEvent?.recoveredByFallback, false);
+  assert.equal(isConsistencyEscalationEvent(consistency.failureEvent!), true);
+
+  // 2. End-to-end mocked runMultiAgentInvestigation with agent disagreement -> live_gemini, fallbackCount=0, consistencyEscalations=1
+  const sampleAlert = getContextDependentAlerts()[0];
+  const mockAi = {
+    models: {
+      generateContent: async (params: {
+        model: string;
+        contents?: unknown;
+        config?: { systemInstruction?: unknown };
+      }) => {
+        const stage = classifyMockMultiAgentCall(params);
+        const rawText = JSON.stringify(params.contents ?? '');
+        if (stage === 'orchestrator') {
+          return {
+            text: JSON.stringify({
+              plan: ['Detection', 'Investigation', 'Threat Intel', 'Response', 'Reporting'],
+              focusNote: 'Correlate indicators.',
+            }),
+            usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 30 },
+          };
+        }
+        if (stage === 'detection' || stage === 'investigation') {
+          return {
+            text: JSON.stringify({
+              thought: 'Surface checks clean.',
+              summary: 'Passing SPF/DKIM/DMARC.',
+              verdict: 'Legit',
+              severity: 'Low',
+              confidence: 0.95,
+            }),
+            usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30 },
+          };
+        }
+        if (stage === 'threat_intel') {
+          if (!rawText.includes('functionResponse')) {
+            return {
+              text: '',
+              functionCalls: [
+                {
+                  id: 'fc_kb_1',
+                  name: 'search_knowledge_base',
+                  args: { query: 'meridian-clearing.com', top_k: 2 },
+                },
+              ],
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [
+                      {
+                        functionCall: {
+                          id: 'fc_kb_1',
+                          name: 'search_knowledge_base',
+                          args: { query: 'meridian-clearing.com', top_k: 2 },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 110, candidatesTokenCount: 25 },
+            };
+          }
+          return {
+            text: JSON.stringify({
+              thought: 'Advisory hit.',
+              summary: 'KB advisory matches meridian-clearing.com.',
+              verdict: 'Phishing',
+              severity: 'High',
+              confidence: 0.95,
+            }),
+            usageMetadata: { promptTokenCount: 130, candidatesTokenCount: 30 },
+          };
+        }
+        if (stage === 'response') {
+          return {
+            text: JSON.stringify({
+              thought: 'Containment needed.',
+              summary: 'Escalating phishing advisory match.',
+              verdict: 'Phishing',
+              severity: 'High',
+              confidence: 0.9,
+            }),
+            usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 25 },
+          };
+        }
+        return {
+          text: JSON.stringify({
+            executiveSummary: 'Reconciled conflicting agent verdicts to Suspicious.',
+            verdict: 'Suspicious',
+            severity: 'Medium',
+            confidence: 0.8,
+            timeline: ['Detected', 'Escalated disagreement'],
+            riskAssessment: 'Needs analyst verification.',
+            evidenceFindings: [
+              {
+                sourceAgent: 'threat_intel',
+                finding: 'KB match',
+                confidence: 0.95,
+                supportingTool: 'search_knowledge_base',
+              },
+            ],
+            recommendedActions: [
+              {
+                action: 'Analyst verify',
+                target: sampleAlert.id,
+                justification: 'Disagreement escalated',
+                operationalRisk: 'Medium',
+              },
+            ],
+          }),
+          usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 40 },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await withIsolatedStageRetryMock(mockAi, async () => {
+    const res = await runMultiAgentInvestigation({
+      caseId: 'CASE-CONS-ESC-1',
+      alertId: sampleAlert.id,
+      title: sampleAlert.title,
+      rawContent: sampleAlert.rawContent,
+      model: GEMINI_MODELS.lite,
+      pinSingleModel: true,
+      promptsVersion: PROMPT_VERSIONS.v2_2,
+      temperature: 0,
+      interStageDelayMs: 0,
+      waitFn: async () => {},
+    });
+
+    assert.equal(res.consistencyCheck.status, 'escalated_disagreement');
+    assert.equal(res.report.executionOrigin, 'live_gemini');
+    assert.equal(res.report.fallbackCount, 0);
+    assert.equal(res.report.consistencyEscalations, 1);
+    assert.equal(res.report.usedFallbackModel, false);
+    assert.equal(res.report.deterministicFallbackUsed, false);
+    assert.equal(res.trace.failureEvents?.length, 1);
+    assert.equal(res.trace.failureEvents?.[0].mode, 'contradictory_agents');
+    assert.equal(res.trace.failureEvents?.[0].recoveredByFallback, false);
+  });
+
+  // 3. finalizeEvalRunFromAttempts never counts contradictory_agents (even with legacy recoveredByFallback: true) as fallback or contamination
+  const ctxAlerts = getContextDependentAlerts().slice(0, 3);
+  const mkTrace = (
+    id: string,
+    events: ExecutionTrace['failureEvents'],
+  ): ExecutionTrace => ({
+    id,
+    label: id,
+    startedAt: '2026-12-15T00:00:00Z',
+    totalDurationMs: 1000,
+    totalInputTokens: 2000,
+    totalOutputTokens: 400,
+    estimatedCostUsd: 0.0005,
+    status: 'ok',
+    spans: [],
+    failureEvents: events,
+  });
+
+  const cleanEscalatedRun = finalizeEvalRunFromAttempts({
+    runId: 'test_live_with_escalations',
+    config: {
+      id: 'cfg_m',
+      name: 'Multi',
+      architecture: 'multi_agent',
+      model: GEMINI_MODELS.lite,
+      promptsVersion: PROMPT_VERSIONS.v2_2,
+      samplePreset: 'context_dependent',
+      temperature: 0,
+      concurrency: 1,
+      repeatCount: 1,
+      inputCostPerMillion: 0.15,
+      outputCostPerMillion: 0.6,
+    },
+    requestedModel: GEMINI_MODELS.lite,
+    startedAt: '2026-12-15T00:00:00Z',
+    wallTimeMs: 3000,
+    attemptResults: [
+      {
+        alert: ctxAlerts[0],
+        rep: 1,
+        verdict: 'Suspicious',
+        predictedPositive: true,
+        explanation: 'Escalated disagreement.',
+        latencyMs: 1000,
+        inputTokens: 2000,
+        outputTokens: 400,
+        trace: mkTrace('t_esc_1', [
+          {
+            id: 'f_esc_1',
+            mode: 'contradictory_agents',
+            agent: 'consistency_checker',
+            message: 'Escalated',
+            recoveredByFallback: false,
+            timestamp: '2026-12-15T00:00:01Z',
+          },
+        ]),
+        failureEvents: [],
+        modelUsed: GEMINI_MODELS.lite,
+        usedFallbackModel: false,
+        deterministicFallbackUsed: false,
+      },
+      {
+        alert: ctxAlerts[1],
+        rep: 1,
+        verdict: 'Phishing',
+        predictedPositive: true,
+        explanation: 'All agreed.',
+        latencyMs: 1000,
+        inputTokens: 2000,
+        outputTokens: 400,
+        trace: mkTrace('t_ok_2', []),
+        failureEvents: [],
+        modelUsed: GEMINI_MODELS.lite,
+        usedFallbackModel: false,
+        deterministicFallbackUsed: false,
+      },
+      {
+        alert: ctxAlerts[2],
+        rep: 1,
+        verdict: 'Suspicious',
+        predictedPositive: true,
+        explanation: 'Legacy trace with stale recoveredByFallback=true on contradictory_agents.',
+        latencyMs: 1000,
+        inputTokens: 2000,
+        outputTokens: 400,
+        trace: mkTrace('t_esc_3', [
+          {
+            id: 'f_esc_3',
+            mode: 'contradictory_agents',
+            agent: 'consistency_checker',
+            message: 'Escalated',
+            recoveredByFallback: true,
+            timestamp: '2026-12-15T00:00:03Z',
+          },
+        ]),
+        failureEvents: [],
+        modelUsed: GEMINI_MODELS.lite,
+        usedFallbackModel: false,
+        deterministicFallbackUsed: false,
+      },
+    ],
+  });
+
+  assert.equal(cleanEscalatedRun.executionOrigin, 'live_gemini');
+  assert.equal(cleanEscalatedRun.fallbackCount, 0);
+  assert.equal(cleanEscalatedRun.consistencyEscalations, 2);
+  assert.equal(cleanEscalatedRun.metrics.consistencyEscalations, 2);
+  assert.equal(cleanEscalatedRun.metrics.failuresByMode.contradictory_agents, 2);
+  assert.equal(cleanEscalatedRun.cleanCount, 3);
+  assert.equal(cleanEscalatedRun.contaminatedCount, 0);
+  assert.equal(cleanEscalatedRun.outcomes?.every((o) => o.contaminated === false), true);
+
+  // 4. Contamination guard & mixed_fallback still trigger ONLY for real model switches or deterministic recoveries
+  const mixedFallbackRun = finalizeEvalRunFromAttempts({
+    runId: 'test_real_fallbacks',
+    config: cleanEscalatedRun.config,
+    requestedModel: GEMINI_MODELS.lite,
+    startedAt: '2026-12-15T00:00:00Z',
+    wallTimeMs: 3000,
+    attemptResults: [
+      {
+        alert: ctxAlerts[0],
+        rep: 1,
+        verdict: 'Suspicious',
+        predictedPositive: true,
+        explanation: 'Consistency escalation only (clean).',
+        latencyMs: 1000,
+        inputTokens: 2000,
+        outputTokens: 400,
+        trace: mkTrace('t_m1', [
+          {
+            id: 'f_m1',
+            mode: 'contradictory_agents',
+            agent: 'consistency_checker',
+            message: 'Escalated',
+            recoveredByFallback: false,
+            timestamp: '2026-12-15T00:00:01Z',
+          },
+        ]),
+        failureEvents: [],
+        modelUsed: GEMINI_MODELS.lite,
+        usedFallbackModel: false,
+        deterministicFallbackUsed: false,
+      },
+      {
+        alert: ctxAlerts[1],
+        rep: 1,
+        verdict: 'Legit',
+        predictedPositive: false,
+        explanation: 'Switched model.',
+        latencyMs: 1000,
+        inputTokens: 1000,
+        outputTokens: 200,
+        trace: mkTrace('t_m2', [
+          {
+            id: 'f_m2',
+            mode: 'quota_429',
+            agent: 'detection',
+            message: '429 model switch',
+            recoveredByFallback: true,
+            timestamp: '2026-12-15T00:00:02Z',
+          },
+        ]),
+        failureEvents: [],
+        modelUsed: GEMINI_MODELS.fallbackGeneration,
+        usedFallbackModel: true,
+        deterministicFallbackUsed: false,
+      },
+      {
+        alert: ctxAlerts[2],
+        rep: 1,
+        verdict: 'Legit',
+        predictedPositive: false,
+        explanation: 'Deterministic recovery.',
+        latencyMs: 1000,
+        inputTokens: 0,
+        outputTokens: 0,
+        trace: mkTrace('t_m3', [
+          {
+            id: 'f_m3',
+            mode: 'server_error',
+            agent: 'reporting',
+            message: '503 deterministic fallback',
+            recoveredByFallback: true,
+            timestamp: '2026-12-15T00:00:03Z',
+          },
+        ]),
+        failureEvents: [],
+        modelUsed: GEMINI_MODELS.lite,
+        usedFallbackModel: false,
+        deterministicFallbackUsed: true,
+      },
+    ],
+  });
+
+  assert.equal(mixedFallbackRun.executionOrigin, 'mixed_fallback');
+  assert.equal(mixedFallbackRun.fallbackCount, 2);
+  assert.equal(mixedFallbackRun.fallbackModelCount, 1);
+  assert.equal(mixedFallbackRun.deterministicFallbackCount, 1);
+  assert.equal(mixedFallbackRun.consistencyEscalations, 1);
+  assert.equal(mixedFallbackRun.cleanCount, 1);
+  assert.equal(mixedFallbackRun.contaminatedCount, 2);
+  assert.deepEqual(mixedFallbackRun.excludedAlertIds, [ctxAlerts[1].id, ctxAlerts[2].id]);
+
+  // 5. CSV & Research Notes surface consistencyEscalations and live_gemini
+  const csv = buildEvalRunsCsv([cleanEscalatedRun]);
+  const [headerLine, rowLine] = csv.split('\n');
+  const headers = headerLine.split(',');
+  const values = rowLine.split(',');
+  assert.equal(values[headers.indexOf('fallback_count')], '0');
+  assert.equal(values[headers.indexOf('consistency_escalations')], '2');
+  assert.equal(values[headers.indexOf('execution_origin')], 'live_gemini');
+
+  const notes = generateResearchNotesMarkdown({ evalRuns: [cleanEscalatedRun], traces: [] });
+  assert.ok(notes.includes('Consistency-Checker Escalations=2'));
+  assert.ok(notes.includes('`live_gemini`'));
+  assert.ok(notes.includes('Consistency-Checker Escalations (`consistencyEscalations`'));
+  assert.ok(notes.includes('**not** a model switch or deterministic fallback recovery'));
+
+  // 6. Verify saved smoke-test export JSON files are relabelled live_gemini with 2 consistency escalations & 0 fallbacks
+  for (const relPath of [
+    'eval_exports/multi_agent_smoke_v22_summary.json',
+    'eval_exports/multi_agent_smoke_v22_checkpoint.json',
+  ]) {
+    const absPath = path.resolve(process.cwd(), relPath);
+    assert.ok(fs.existsSync(absPath), `Expected export file to exist: ${relPath}`);
+    const parsed = JSON.parse(fs.readFileSync(absPath, 'utf8'));
+    assert.equal(parsed.evalRun.executionOrigin, 'live_gemini');
+    assert.equal(parsed.evalRun.fallbackCount, 0);
+    assert.equal(parsed.evalRun.consistencyEscalations, 2);
+    assert.equal(parsed.evalRun.metrics.consistencyEscalations, 2);
+    assert.equal(parsed.evalRun.metrics.failuresByMode.contradictory_agents, 2);
+    assert.equal(parsed.evalRun.cleanCount, 3);
+    assert.equal(parsed.evalRun.contaminatedCount, 0);
+    assert.equal(parsed.evalRun.fallbackModelCount, 0);
+    assert.equal(parsed.evalRun.deterministicFallbackCount, 0);
+    assert.equal(getRunConsistencyEscalations(parsed.evalRun), 2);
+    for (const detail of parsed.perAlertDetails) {
+      for (const evt of detail.failureEvents ?? []) {
+        if (evt.mode === 'contradictory_agents') {
+          assert.equal(evt.recoveredByFallback, false);
+        }
+      }
+    }
+  }
 });

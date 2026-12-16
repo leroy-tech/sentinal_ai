@@ -33,6 +33,7 @@ export function DashboardOverview() {
     geminiProbeResult,
     isTestingGemini,
     testGeminiConnection,
+    setSettingsOpen,
     localTools,
   } = useSentinel();
 
@@ -313,12 +314,29 @@ export function DashboardOverview() {
           </div>
           <button
             type="button"
-            onClick={() => void testGeminiConnection()}
+            onClick={() => {
+              if (isDemoMode) {
+                setSettingsOpen(true);
+              } else {
+                void testGeminiConnection();
+              }
+            }}
             disabled={isTestingGemini}
+            title={
+              isDemoMode
+                ? 'Demo mode active (0 quota spent) — open Settings to test or switch to Live mode'
+                : 'Send live generation & embedding connectivity probe'
+            }
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start"
           >
             <Activity className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-            <span>{isTestingGemini ? 'Verifying Gemini...' : 'Verify Gemini Connection'}</span>
+            <span>
+              {isDemoMode
+                ? 'Live Readiness & Settings'
+                : isTestingGemini
+                  ? 'Verifying Gemini...'
+                  : 'Verify Gemini Connection'}
+            </span>
           </button>
         </div>
 

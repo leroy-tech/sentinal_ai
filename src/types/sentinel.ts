@@ -207,6 +207,7 @@ export interface InvestigationReport {
   recommendedActions: ContainmentAction[];
   executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo';
   fallbackCount?: number;
+  consistencyEscalations?: number;
   deterministicFallbackUsed?: boolean;
   modelUsed?: string;
   requestedModel?: string;
@@ -242,6 +243,7 @@ export interface SecurityCase {
   llmAnalysis?: LLMAnalysisResult;
   executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo';
   fallbackCount?: number;
+  consistencyEscalations?: number;
   modelUsed?: string;
   requestedModel?: string;
   usedFallbackModel?: boolean;
@@ -666,6 +668,7 @@ export interface EvalMetrics {
   costVarianceUsd2?: number;
   costStdDevUsd?: number;
   throughputPerMin: number;
+  consistencyEscalations?: number;
   failuresByMode: Record<FailureMode, number>;
   judgeScores?: {
     evidenceSupport: number;
@@ -732,6 +735,7 @@ export interface EvalRunResult {
   outcomes?: EvalAlertOutcome[];
   executionOrigin?: ExecutionOrigin;
   fallbackCount?: number;
+  consistencyEscalations?: number;
   modelUsed?: string;
   requestedModel?: string;
   usedFallbackModel?: boolean;

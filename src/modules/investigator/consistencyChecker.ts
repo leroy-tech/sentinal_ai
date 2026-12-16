@@ -118,7 +118,7 @@ export function evaluateAgentConsistency(params: {
         mode: 'contradictory_agents',
         agent: 'consistency_checker',
         message: summary,
-        recoveredByFallback: true,
+        recoveredByFallback: false,
         timestamp: new Date().toISOString(),
       }
     : undefined;

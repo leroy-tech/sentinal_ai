@@ -213,6 +213,21 @@ export function createEmptyFailureRecord(): Record<FailureMode, number> {
   };
 }
 
+export function isConsistencyEscalationEvent(
+  evt: Pick<FailureEvent, 'mode' | 'agent'>,
+): boolean {
+  return evt.mode === 'contradictory_agents' || evt.agent === 'consistency_checker';
+}
+
+export function getRunConsistencyEscalations(run: EvalRunResult): number {
+  return (
+    run.consistencyEscalations ??
+    run.metrics.consistencyEscalations ??
+    run.metrics.failuresByMode?.contradictory_agents ??
+    0
+  );
+}
+
 export function classifyApiFailureMode(errOrMessage: unknown): FailureMode {
   const statusCode =
     typeof errOrMessage === 'object' &&
@@ -1350,8 +1365,18 @@ export function finalizeEvalRunFromAttempts(params: {
   const deterministicFallbackCount = annotatedAttempts.filter(
     (r) => r.deterministicFallbackUsed,
   ).length;
+  const consistencyEscalations = traces.reduce(
+    (sum, t) =>
+      sum + (t.failureEvents ?? []).filter((f) => isConsistencyEscalationEvent(f)).length,
+    0,
+  );
+  // Real fallbacks only: model switches or deterministic recoveries (never consistency-checker escalations)
   const recoveredEventsCount = traces.reduce(
-    (sum, t) => sum + (t.failureEvents ?? []).filter((f) => f.recoveredByFallback).length,
+    (sum, t) =>
+      sum +
+      (t.failureEvents ?? []).filter(
+        (f) => f.recoveredByFallback && !isConsistencyEscalationEvent(f),
+      ).length,
     0,
   );
   const fallbackCount = Math.max(
@@ -1495,6 +1520,7 @@ export function finalizeEvalRunFromAttempts(params: {
       throughputPerMin: Number(
         ((annotatedAttempts.length / Math.max(1, wallTimeMs)) * 60000).toFixed(2),
       ),
+      consistencyEscalations,
       failuresByMode: aggregateFailureModes(traces),
       judgeScores,
     },
@@ -1507,6 +1533,7 @@ export function finalizeEvalRunFromAttempts(params: {
         ? 'mixed_fallback'
         : 'live_gemini',
     fallbackCount,
+    consistencyEscalations,
     modelUsed,
     requestedModel,
     usedFallbackModel,
@@ -1873,6 +1900,9 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
     'contaminated_count',
     'fallback_model_count',
     'deterministic_fallback_count',
+    'fallback_count',
+    'consistency_escalations',
+    'execution_origin',
     'suspicious_count',
     'accuracy',
     'accuracy_ci95_low',
@@ -1951,6 +1981,16 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
     const cIn = run.metrics.cleanInputTokens ?? run.metrics.totalInputTokens;
     const cOut = run.metrics.cleanOutputTokens ?? run.metrics.totalOutputTokens;
     const cCost = run.metrics.cleanCostUsd ?? run.metrics.totalCostUsd;
+    const consistencyEscalations = getRunConsistencyEscalations(run);
+    const realFallbackCount =
+      run.fallbackCount ?? (run.fallbackModelCount ?? 0) + (run.deterministicFallbackCount ?? 0);
+    const executionOriginVal =
+      run.executionOrigin ??
+      (realFallbackCount > 0 ||
+      Boolean(run.usedFallbackModel) ||
+      (run.deterministicFallbackCount ?? 0) > 0
+        ? 'mixed_fallback'
+        : 'live_gemini');
     return [
       run.id,
       run.config.name,
@@ -1969,6 +2009,9 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       run.contaminatedCount ?? 0,
       run.fallbackModelCount ?? 0,
       run.deterministicFallbackCount ?? 0,
+      realFallbackCount,
+      consistencyEscalations,
+      executionOriginVal,
       run.metrics.suspiciousCount ?? 0,
       run.metrics.accuracy,
       accCi.lower,
@@ -2158,8 +2201,16 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       `- **Worker Concurrency**: \`${refCfg.concurrency}\` · **Call Pacing Delay**: \`${refCfg.callDelayMs ?? 0}ms\``,
     );
     lines.push(`- **Repeat Runs per Alert**: \`${refCfg.repeatCount}x\``);
+    const totalRealFallbacks = comparisonRuns.reduce(
+      (s, r) => s + (r.fallbackCount ?? (r.fallbackModelCount ?? 0) + (r.deterministicFallbackCount ?? 0)),
+      0,
+    );
+    const totalConsistencyEscalations = comparisonRuns.reduce(
+      (s, r) => s + getRunConsistencyEscalations(r),
+      0,
+    );
     lines.push(
-      `- **Alerts per Configuration**: \`${refRun.totalAttemptedCount ?? refRun.alertCount}\` · **Alert IDs Match Across Configs**: \`${fairness.alertIdsMatch ? 'Yes' : 'No'}\` (Total across ${comparisonRuns.length} run(s): Clean=${totalClean}, Contaminated Alerts Excluded=${totalContaminated}${leakedCount > 0 ? `, Flagged Leaky Context Alerts Excluded=${leakedCount}/run` : ''})`,
+      `- **Alerts per Configuration**: \`${refRun.totalAttemptedCount ?? refRun.alertCount}\` · **Alert IDs Match Across Configs**: \`${fairness.alertIdsMatch ? 'Yes' : 'No'}\` (Total across ${comparisonRuns.length} run(s): Clean=${totalClean}, Contaminated Alerts Excluded=${totalContaminated}, Real Fallbacks=${totalRealFallbacks}, Consistency-Checker Escalations=${totalConsistencyEscalations}${leakedCount > 0 ? `, Flagged Leaky Context Alerts Excluded=${leakedCount}/run` : ''})`,
     );
     lines.push(
       `- **LLM-as-Judge**: ${refCfg.enableJudge || refRun.metrics.judgeScores ? `Enabled (sample cap=${refCfg.judgeSampleSize ?? refRun.judgeSampleCount ?? 10} clean alerts/run, graded blindly)` : 'Disabled (opt-in OFF)'}`,
@@ -2201,8 +2252,11 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
         compParts.push(`Context-Dependent=${cd.total} (${cd.truePositives} TP/${cd.falsePositives} FP · KB=${cd.knowledgeBase}/TI-Hist=${cd.threatIntelOrCaseHistory}/Allow=${cd.allowlistContext})`);
       }
       const compStr = compParts.length > 0 ? ` · Composition: ${compParts.join(' + ')}` : '';
+      const consEsc = getRunConsistencyEscalations(run);
+      const realFb =
+        run.fallbackCount ?? (run.fallbackModelCount ?? 0) + (run.deterministicFallbackCount ?? 0);
       lines.push(
-        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: model=\`${c.model}\`, prompts=\`${c.promptsVersion ?? 'unspecified'}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, pricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok${compStr}`,
+        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: model=\`${c.model}\`, origin=\`${run.executionOrigin ?? 'live_gemini'}\`, prompts=\`${c.promptsVersion ?? 'unspecified'}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`, fallbacks=\`${realFb}\`, consistencyEscalations=\`${consEsc}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, pricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok${compStr}`,
       );
     }
   }
@@ -2227,10 +2281,10 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   lines.push('## 2. Baseline & Ablation Comparison (Standard Corpus — Clean Non-Contaminated Runs)');
   lines.push('');
   lines.push(
-    '| Configuration | Model | Std Clean / Att. | Contaminated | Acc (c/t) [Wilson 95% CI] | Prec (tp/pred+) | Rec (tp/actual+) | F1 (Susp+ / Susp-) | Consistency (c/t) | Avg ± SD Lat. (n) | Per-Alert Lat. Incl./Excl. (n) | Per-Alert In/Out Tok (n) | Per-Alert Clean Cost (n) | Batch Clean / Contam. Cost | Judge Avg |',
+    '| Configuration | Model | Origin | Std Clean / Att. | Contaminated | Cons. Esc. | Acc (c/t) [Wilson 95% CI] | Prec (tp/pred+) | Rec (tp/actual+) | F1 (Susp+ / Susp-) | Consistency (c/t) | Avg ± SD Lat. (n) | Per-Alert Lat. Incl./Excl. (n) | Per-Alert In/Out Tok (n) | Per-Alert Clean Cost (n) | Batch Clean / Contam. Cost | Judge Avg |',
   );
   lines.push(
-    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   );
 
   for (const run of comparisonRuns) {
@@ -2260,6 +2314,8 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       run.sampleComposition?.standardSummary?.total ??
       (isPureContextOnly ? 0 : (run.totalAttemptedCount ?? run.alertCount));
     const contaminatedCount = run.contaminatedCount ?? run.excludedAlertIds?.length ?? 0;
+    const consEsc = getRunConsistencyEscalations(run);
+    const originVal = run.executionOrigin ?? 'live_gemini';
     const judgeAvgText = m.judgeScores
       ? `${(
           (m.judgeScores.evidenceSupport +
@@ -2306,7 +2362,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
           }`;
 
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | ${stdCount}/${totalAttempted} | ${contaminatedCount} | ${accStr} | ${precStr} | ${recStr} | ${f1Str} | ${consStr} | ${latText} | ${perAlert.avgLatencyMs} / ${perAlert.avgLatencyExclMs}ms (n=${perAlert.n}) | ${perAlert.inTokensPerAlert} / ${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${perAlert.costPerAlertUsd.toFixed(5)} (n=${perAlert.n}) | $${cleanCost.toFixed(4)} / $${contamCost.toFixed(4)} | ${judgeAvgText} |`,
+      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | \`${originVal}\` | ${stdCount}/${totalAttempted} | ${contaminatedCount} | ${consEsc} | ${accStr} | ${precStr} | ${recStr} | ${f1Str} | ${consStr} | ${latText} | ${perAlert.avgLatencyMs} / ${perAlert.avgLatencyExclMs}ms (n=${perAlert.n}) | ${perAlert.inTokensPerAlert} / ${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${perAlert.costPerAlertUsd.toFixed(5)} (n=${perAlert.n}) | $${cleanCost.toFixed(4)} / $${contamCost.toFixed(4)} | ${judgeAvgText} |`,
     );
   }
   lines.push('');
@@ -2588,9 +2644,15 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     const p95Ex = m.p95LatencyExcludingRetriesMs ?? m.p95LatencyMs;
     const perAlert = getRunPerAlertMetrics(run);
     const leakedRun = m.leakedContextAlerts ?? [];
+    const consEsc = getRunConsistencyEscalations(run);
+    const realFallbacks =
+      run.fallbackCount ?? (run.fallbackModelCount ?? 0) + (run.deterministicFallbackCount ?? 0);
     lines.push(`### ${ARCHITECTURE_LABELS[run.config.architecture]}`);
     lines.push(
       `- **Clean Non-Leaked Matrix (Suspicious = Positive)**: TP=${cm.tp}, FP=${cm.fp}, TN=${cm.tn}, FN=${cm.fn} (Clean=${run.cleanCount ?? run.alertCount}, Contaminated Excluded=${contaminatedCount}, Flagged Leaky Excluded=${leakedRun.length}, Suspicious=${m.suspiciousCount ?? 0})`,
+    );
+    lines.push(
+      `- **Execution Origin & Escalations**: Origin=\`${run.executionOrigin ?? 'live_gemini'}\` · Real Fallbacks=${realFallbacks} (model=${run.fallbackModelCount ?? 0}, deterministic=${run.deterministicFallbackCount ?? 0}) · Consistency-Checker Escalations (\`consistencyEscalations\`)=${consEsc}`,
     );
     if (m.metricsSuspiciousAsNegative) {
       const negCm = m.metricsSuspiciousAsNegative.confusionMatrix;
@@ -2630,10 +2692,14 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     lines.push('');
   }
 
-  lines.push('## 5. Observed Failure Modes');
+  lines.push('## 5. Observed Failure Modes & Consistency-Checker Escalations');
   lines.push('');
+  const tableConsistencyEscalations = comparisonRuns.reduce(
+    (sum, run) => sum + getRunConsistencyEscalations(run),
+    0,
+  );
   const globalFailures = aggregateFailureModes(traces);
-  lines.push('| Failure Category | Table Runs Count | All Stored Traces Count |');
+  lines.push('| Failure / Escalation Category | Table Runs Count | All Stored Traces Count |');
   lines.push('| --- | ---: | ---: |');
   for (const mode of ALL_FAILURE_MODES) {
     const tableCount = comparisonRuns.reduce(
@@ -2644,6 +2710,13 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       `| ${FAILURE_MODE_LABELS[mode]} (\`${mode}\`) | ${tableCount} | ${globalFailures[mode] ?? 0} |`,
     );
   }
+  lines.push(
+    `| **Consistency-Checker Escalations** (\`consistencyEscalations\`, non-fallback live disagreements) | ${tableConsistencyEscalations} | ${globalFailures.contradictory_agents ?? 0} |`,
+  );
+  lines.push('');
+  lines.push(
+    '> **Distinction:** `contradictory_agents` (\`consistencyEscalations\`) records live multi-agent verdict disagreements escalated for human review. It is **not** a model switch or deterministic fallback recovery (\`recoveredByFallback=false\`), does **not** trigger \`executionOrigin="mixed_fallback"\`, and does **not** contaminate clean metrics.',
+  );
   lines.push('');
 
   lines.push('## 6. Empirical Conclusions & Limitations');

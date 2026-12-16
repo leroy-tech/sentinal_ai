@@ -21,6 +21,7 @@ import {
 import {
   clampModelInput,
   extractClientIp,
+  findOversizedKnowledgeDoc,
   INPUT_LIMITS,
   redactSensitiveSecrets,
   SlidingWindowRateLimiter,
@@ -275,10 +276,17 @@ async function startServer() {
         return;
       }
 
+      if (alerts.length > INPUT_LIMITS.maxTriageAlertsBatch) {
+        res.status(400).json({
+          ok: false,
+          error: `At most ${INPUT_LIMITS.maxTriageAlertsBatch} alerts may be triaged per request (${alerts.length} supplied).`,
+        });
+        return;
+      }
+
       const model = clampModelInput(req.body?.model, DEFAULT_LITE_MODEL);
 
-      // Process in bounded batches of up to 15 alerts for reliable structured responses
-      const batch = alerts.slice(0, INPUT_LIMITS.maxTriageAlertsBatch);
+      const batch = alerts;
       const oversized = batch.find(
         (a) => typeof a?.rawContent === 'string' && a.rawContent.length > MAX_ALERT_CHARS,
       );
@@ -324,6 +332,14 @@ async function startServer() {
           errorCode: 'INVALID_PROMPT_VERSION',
           error:
             'Explicit promptsVersion is required for investigator run (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+        });
+        return;
+      }
+      const oversizedInvDoc = findOversizedKnowledgeDoc(body.knowledgeDocs);
+      if (oversizedInvDoc) {
+        res.status(400).json({
+          ok: false,
+          error: `Knowledge Base document "${oversizedInvDoc}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
         });
         return;
       }
@@ -377,6 +393,14 @@ async function startServer() {
         errorCode: 'INVALID_PROMPT_VERSION',
         error:
           'Explicit promptsVersion is required for investigator stream (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+      });
+      return;
+    }
+    const oversizedInvStreamDoc = findOversizedKnowledgeDoc(body.knowledgeDocs);
+    if (oversizedInvStreamDoc) {
+      res.status(400).json({
+        ok: false,
+        error: `Knowledge Base document "${oversizedInvStreamDoc}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
       });
       return;
     }
@@ -491,6 +515,14 @@ async function startServer() {
         return;
       }
 
+      const oversizedQueryDoc = findOversizedKnowledgeDoc(req.body?.documents);
+      if (oversizedQueryDoc) {
+        res.status(400).json({
+          ok: false,
+          error: `Document "${oversizedQueryDoc}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
+        });
+        return;
+      }
       const docs = Array.isArray(req.body?.documents)
         ? (req.body.documents as KnowledgeDocument[]).slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
         : [];
@@ -526,12 +558,23 @@ async function startServer() {
 
   app.post('/api/knowledge/benchmark', guardLiveGeminiRoute, async (req, res) => {
     try {
-      const bodyDocs = Array.isArray(req.body?.documents)
-        ? (req.body.documents as Array<{ id: string; name: string; mimeType: string; content: string }>).slice(
-            0,
-            MAX_KB_BATCH_DOCS,
-          )
-        : [];
+      const rawBodyDocs = Array.isArray(req.body?.documents) ? req.body.documents : [];
+      if (rawBodyDocs.length > MAX_KB_BATCH_DOCS) {
+        res.status(400).json({
+          ok: false,
+          error: `At most ${MAX_KB_BATCH_DOCS} documents may be benchmarked in one request.`,
+        });
+        return;
+      }
+      const oversizedBenchDoc = findOversizedKnowledgeDoc(rawBodyDocs);
+      if (oversizedBenchDoc) {
+        res.status(400).json({
+          ok: false,
+          error: `Document "${oversizedBenchDoc}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
+        });
+        return;
+      }
+      const bodyDocs = rawBodyDocs as Array<{ id: string; name: string; mimeType: string; content: string }>;
       const rawDocuments =
         bodyDocs.length > 0 ? bodyDocs : SEED_KNOWLEDGE_DOCUMENTS;
 
@@ -705,6 +748,14 @@ async function startServer() {
         });
         return;
       }
+      const oversizedEvalDoc = findOversizedKnowledgeDoc(body.knowledgeDocs);
+      if (oversizedEvalDoc) {
+        res.status(400).json({
+          ok: false,
+          error: `Knowledge Base document "${oversizedEvalDoc}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
+        });
+        return;
+      }
 
       const samplePreset =
         body.samplePreset === 'context_dependent' ||
@@ -857,6 +908,14 @@ async function startServer() {
         errorCode: 'INVALID_PROMPT_VERSION',
         error:
           'Explicit promptsVersion is required for evaluation stream (choose v2.2-hardened-soc or v2.3-hardened-soc).',
+      });
+      return;
+    }
+    const oversizedEvalStreamDoc = findOversizedKnowledgeDoc(body.knowledgeDocs);
+    if (oversizedEvalStreamDoc) {
+      res.status(400).json({
+        ok: false,
+        error: `Knowledge Base document "${oversizedEvalStreamDoc}" exceeds ${MAX_KB_DOC_CHARS.toLocaleString()} character limit.`,
       });
       return;
     }

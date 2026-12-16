@@ -707,7 +707,7 @@ async function runSingleAgentAlertEval(params: {
             makeFailureEvent(
               'looping_agent',
               `Prevented duplicate call to ${toolName} with identical args.`,
-              true,
+              false,
               'investigation',
               toolName,
             ),
@@ -772,7 +772,7 @@ async function runSingleAgentAlertEval(params: {
         makeFailureEvent(
           'malformed_output',
           'Single agent final output lacked strict JSON schema; parsed via fallback regex.',
-          true,
+          false,
           'investigation',
         ),
       );

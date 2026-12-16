@@ -662,7 +662,7 @@ After running any necessary tools, conclude with a concise JSON block:
             agent: profile.role,
             toolName: callName,
             message: `${profile.name} repeated identical call ${callName}(${JSON.stringify(callArgs)})`,
-            recoveredByFallback: true,
+            recoveredByFallback: false,
             timestamp: new Date().toISOString(),
           });
           responseParts.push({
@@ -695,7 +695,7 @@ After running any necessary tools, conclude with a concise JSON block:
             agent: profile.role,
             toolName: callName,
             message: execRecord.error ?? 'Tool call rejected',
-            recoveredByFallback: true,
+            recoveredByFallback: false,
             timestamp: new Date().toISOString(),
           });
         } else if (execRecord.status === 'timeout') {
@@ -705,7 +705,7 @@ After running any necessary tools, conclude with a concise JSON block:
             agent: profile.role,
             toolName: callName,
             message: execRecord.error ?? 'Tool timed out',
-            recoveredByFallback: true,
+            recoveredByFallback: false,
             timestamp: new Date().toISOString(),
           });
         }
@@ -1657,12 +1657,25 @@ export async function runMultiAgentInvestigation(
       Date.now() - investigationStart + simulatedWaitOffsetMs,
     );
 
-    const recoveredFallbackCount = failureEvents.filter((f) => f.recoveredByFallback).length;
-    report.executionOrigin =
-      recoveredFallbackCount > 0 || investigationUsedFallbackModel || deterministicFallbackUsed
-        ? 'mixed_fallback'
-        : 'live_gemini';
-    report.fallbackCount = recoveredFallbackCount;
+    const isConsistencyEscalation = (f: FailureEvent) =>
+      f.mode === 'contradictory_agents' || f.agent === 'consistency_checker';
+    const consistencyEscalations =
+      consistencyEval.consistency.status === 'escalated_disagreement'
+        ? Math.max(1, failureEvents.filter(isConsistencyEscalation).length)
+        : failureEvents.filter(isConsistencyEscalation).length;
+    const recoveredFallbackCount = failureEvents.filter(
+      (f) => f.recoveredByFallback && !isConsistencyEscalation(f),
+    ).length;
+    const hasRealFallback =
+      investigationUsedFallbackModel || deterministicFallbackUsed || recoveredFallbackCount > 0;
+    report.executionOrigin = hasRealFallback ? 'mixed_fallback' : 'live_gemini';
+    report.fallbackCount = hasRealFallback
+      ? Math.max(
+          recoveredFallbackCount,
+          (investigationUsedFallbackModel ? 1 : 0) + (deterministicFallbackUsed ? 1 : 0),
+        )
+      : 0;
+    report.consistencyEscalations = consistencyEscalations;
     report.requestedModel = requestedModel;
     report.modelUsed = finalModelUsed;
     report.usedFallbackModel = investigationUsedFallbackModel;

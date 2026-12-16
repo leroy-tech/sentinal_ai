@@ -1,0 +1,1651 @@
+{
+  "phase": "Multi-Agent Smoke Test (v2.2-hardened-soc) on CTX-2001..CTX-2003",
+  "promptConfirmationLine": "CONFIRMATION: Prompt version explicitly selected = \"v2.2-hardened-soc\" | architecture=\"multi_agent\" | model=\"gemini-3.5-flash-lite\" | temperature=0 | judge=OFF | repeat=1x | concurrency=1 | pacing=650ms | stageRetry=ON ([30000,60000,120000]ms) | hardCap=90 calls | googleBaseline=356/500 (safetyMargin=20) | alerts=CTX-2001, CTX-2002, CTX-2003 (1 chunk).",
+  "status": "complete",
+  "stoppedReason": null,
+  "config": {
+    "architecture": "multi_agent",
+    "model": "gemini-3.5-flash-lite",
+    "promptsVersion": "v2.2-hardened-soc",
+    "temperature": 0,
+    "enableJudge": false,
+    "repeatCount": 1,
+    "concurrency": 1,
+    "callDelayMs": 650,
+    "interStageDelayMs": 650,
+    "stageRetryEnabled": true,
+    "stageRetryWaitsMs": [
+      30000,
+      60000,
+      120000
+    ],
+    "hardCapLiveCalls": 90,
+    "chunkCount": 1,
+    "targetAlerts": [
+      "CTX-2001",
+      "CTX-2002",
+      "CTX-2003"
+    ]
+  },
+  "quotaAccounting": {
+    "googleDailyLimit": 500,
+    "safetyMargin": 20,
+    "usableGoogleCeiling": 480,
+    "googleUsedAtStart": 356,
+    "googleRemainingAtStart": 144,
+    "usableRemainingAtStart": 124,
+    "smokeLiveCallsUsed": 35,
+    "smokeCallsSucceeded": 32,
+    "smokeCalls429": 0,
+    "googleUsedNow": 391,
+    "googleRemainingNow": 109,
+    "usableRemainingNow": 89,
+    "telemetrySnapshot": {
+      "datePt": "2026-12-15",
+      "liveCallsAttempted": 35,
+      "liveCallsSucceeded": 32,
+      "liveCalls429": 0,
+      "globalDailyBudget": 90,
+      "globalDailyRemaining": 55,
+      "countsByModel": {
+        "gemini-3.5-flash-lite": 391
+      },
+      "limitsByModel": {},
+      "manualSyncRevision": 1,
+      "last429": null,
+      "exhaustedModels": {}
+    }
+  },
+  "completedAlertIds": [
+    "CTX-2001",
+    "CTX-2002",
+    "CTX-2003"
+  ],
+  "remainingAlertIds": [],
+  "perAlertDetails": [
+    {
+      "alertId": "CTX-2001",
+      "status": "clean",
+      "verdict": "Suspicious",
+      "groundTruth": "true_positive",
+      "correctSuspPos": true,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "usedFallbackModel": false,
+      "deterministicFallbackUsed": false,
+      "fallbackError": null,
+      "callsUsedThisAlert": 11,
+      "retries429ThisAlert": 0,
+      "retrySummary": {
+        "retryCount": 1,
+        "retryWaitMs": 30001,
+        "failedAttemptDurationMs": 705,
+        "stageRetryCount": 1,
+        "stageRetryWaitMs": 30001,
+        "stageRetryExtraCalls": 1,
+        "extraCalls": 1,
+        "totalCalls": 11,
+        "totalDurationMs": 64228,
+        "stageRetriesByAgent": {
+          "detection": 1
+        }
+      },
+      "consistencyCheck": {
+        "status": "escalated_disagreement",
+        "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+        "disagreements": [
+          {
+            "topic": "Conflicting Verdict (Threat vs Legit)",
+            "agentOutputs": [
+              {
+                "agent": "detection",
+                "position": "Legit (95%): The email originates from an authenticated sender (billing-ops@meridian-clearing.com) with passing SPF, DKIM, and DMARC "
+              },
+              {
+                "agent": "investigation",
+                "position": "Legit (95%): The email originates from a fully authenticated sender domain with passing SPF, DKIM, and DMARC results. The embedded UR"
+              },
+              {
+                "agent": "threat_intel",
+                "position": "Phishing (95%): Although email authentication passed and sentinelcorp.com is benign, knowledge base correlation identified meridian-clea"
+              },
+              {
+                "agent": "response",
+                "position": "Phishing (95%): Although SPF/DKIM/DMARC passed, threat intel identified the sender domain meridian-clearing.com as a confirmed malicious"
+              }
+            ],
+            "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+          },
+          {
+            "topic": "Severity Spread >= 2 Tiers",
+            "agentOutputs": [
+              {
+                "agent": "threat_intel",
+                "position": "High: Although email authentication passed and sentinelcorp.com is benign, knowledge base correlation iden"
+              },
+              {
+                "agent": "response",
+                "position": "High: Although SPF/DKIM/DMARC passed, threat intel identified the sender domain meridian-clearing.com as a"
+              },
+              {
+                "agent": "detection",
+                "position": "Low: The email originates from an authenticated sender (billing-ops@meridian-clearing.com) with passing S"
+              },
+              {
+                "agent": "investigation",
+                "position": "Low: The email originates from a fully authenticated sender domain with passing SPF, DKIM, and DMARC resu"
+              }
+            ],
+            "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+          }
+        ]
+      },
+      "stepsSummary": [
+        {
+          "agent": "detection",
+          "durationMs": 8768,
+          "tokensUsed": {
+            "input": 2263,
+            "output": 413
+          },
+          "toolCalls": [
+            {
+              "toolName": "extract_entities",
+              "status": "success"
+            },
+            {
+              "toolName": "score_risk",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "The email originates from an authenticated sender (billing-ops@meridian-clearing.com) with passing SPF, DKIM, and DMARC checks. The URL points to the same domain without any spoofing or malicious indicators, resulting in a clean risk score."
+        },
+        {
+          "agent": "investigation",
+          "durationMs": 2316,
+          "tokensUsed": {
+            "input": 2738,
+            "output": 322
+          },
+          "toolCalls": [
+            {
+              "toolName": "analyze_email_headers",
+              "status": "success"
+            },
+            {
+              "toolName": "check_url",
+              "status": "success"
+            },
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "The email originates from a fully authenticated sender domain with passing SPF, DKIM, and DMARC results. The embedded URL links directly to the legitimate sender domain and no malicious indicators or historical cases were found."
+        },
+        {
+          "agent": "threat_intel",
+          "durationMs": 5575,
+          "tokensUsed": {
+            "input": 2745,
+            "output": 337
+          },
+          "toolCalls": [
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "toolName": "check_url_reputation",
+              "status": "success"
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "Although email authentication passed and sentinelcorp.com is benign, knowledge base correlation identified meridian-clearing.com as a confirmed malicious domain associated with the SilentHarbor APT campaign impersonating financial clearinghouses."
+        },
+        {
+          "agent": "response",
+          "durationMs": 5609,
+          "tokensUsed": {
+            "input": 1358,
+            "output": 455
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "Although SPF/DKIM/DMARC passed, threat intel identified the sender domain meridian-clearing.com as a confirmed malicious indicator linked to the SilentHarbor APT financial impersonation campaign."
+        },
+        {
+          "agent": "reporting",
+          "durationMs": 5583,
+          "tokensUsed": {
+            "input": 393,
+            "output": 709
+          },
+          "toolCalls": [],
+          "outputSummary": "An incident was escalated regarding an email titled Quarterly Clearing Statement Ready for user alex.rivera. While the email passed all authentication checks (SPF, DKIM, DMARC) and pointed to the matching domain meridian-clearing.com, threat intelligence correlation identified the sender domain as a confirmed malicious indicator associated with the SilentHarbor APT campaign impersonating financial clearinghouses. Due to contradictory findings between standard authentication and threat intel, the incident was reconciled to a provisional verdict of Suspicious."
+        }
+      ],
+      "failureEvents": [
+        {
+          "id": "fail_1797397017353_zuhas",
+          "mode": "contradictory_agents",
+          "agent": "consistency_checker",
+          "message": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+          "recoveredByFallback": false,
+          "timestamp": "2026-12-16T04:56:57.353Z"
+        }
+      ],
+      "stageTimeline": [
+        {
+          "ts": "2026-12-16T04:56:02.419Z",
+          "event": "agent_started",
+          "agent": "detection",
+          "callsAttempted": 1,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:41.895Z",
+          "event": "step",
+          "agent": "detection",
+          "tokens": {
+            "input": 2263,
+            "output": 413
+          },
+          "durationMs": 8768,
+          "tools": [
+            {
+              "name": "extract_entities",
+              "status": "success"
+            },
+            {
+              "name": "score_risk",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 4,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:42.547Z",
+          "event": "agent_started",
+          "agent": "investigation",
+          "callsAttempted": 4,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:44.863Z",
+          "event": "step",
+          "agent": "investigation",
+          "tokens": {
+            "input": 2738,
+            "output": 322
+          },
+          "durationMs": 2316,
+          "tools": [
+            {
+              "name": "analyze_email_headers",
+              "status": "success"
+            },
+            {
+              "name": "check_url",
+              "status": "success"
+            },
+            {
+              "name": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 6,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:45.515Z",
+          "event": "agent_started",
+          "agent": "threat_intel",
+          "callsAttempted": 6,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:51.090Z",
+          "event": "step",
+          "agent": "threat_intel",
+          "tokens": {
+            "input": 2745,
+            "output": 337
+          },
+          "durationMs": 5575,
+          "tools": [
+            {
+              "name": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "name": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "name": "check_url_reputation",
+              "status": "success"
+            },
+            {
+              "name": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 8,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:51.743Z",
+          "event": "agent_started",
+          "agent": "response",
+          "callsAttempted": 8,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:57.352Z",
+          "event": "step",
+          "agent": "response",
+          "tokens": {
+            "input": 1358,
+            "output": 455
+          },
+          "durationMs": 5609,
+          "tools": [
+            {
+              "name": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 10,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:56:57.354Z",
+          "event": "consistency",
+          "status": "escalated_disagreement",
+          "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+          "disagreements": [
+            {
+              "topic": "Conflicting Verdict (Threat vs Legit)",
+              "agentOutputs": [
+                {
+                  "agent": "detection",
+                  "position": "Legit (95%): The email originates from an authenticated sender (billing-ops@meridian-clearing.com) with passing SPF, DKIM, and DMARC "
+                },
+                {
+                  "agent": "investigation",
+                  "position": "Legit (95%): The email originates from a fully authenticated sender domain with passing SPF, DKIM, and DMARC results. The embedded UR"
+                },
+                {
+                  "agent": "threat_intel",
+                  "position": "Phishing (95%): Although email authentication passed and sentinelcorp.com is benign, knowledge base correlation identified meridian-clea"
+                },
+                {
+                  "agent": "response",
+                  "position": "Phishing (95%): Although SPF/DKIM/DMARC passed, threat intel identified the sender domain meridian-clearing.com as a confirmed malicious"
+                }
+              ],
+              "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+            },
+            {
+              "topic": "Severity Spread >= 2 Tiers",
+              "agentOutputs": [
+                {
+                  "agent": "threat_intel",
+                  "position": "High: Although email authentication passed and sentinelcorp.com is benign, knowledge base correlation iden"
+                },
+                {
+                  "agent": "response",
+                  "position": "High: Although SPF/DKIM/DMARC passed, threat intel identified the sender domain meridian-clearing.com as a"
+                },
+                {
+                  "agent": "detection",
+                  "position": "Low: The email originates from an authenticated sender (billing-ops@meridian-clearing.com) with passing S"
+                },
+                {
+                  "agent": "investigation",
+                  "position": "Low: The email originates from a fully authenticated sender domain with passing SPF, DKIM, and DMARC resu"
+                }
+              ],
+              "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+            }
+          ]
+        },
+        {
+          "ts": "2026-12-16T04:56:57.354Z",
+          "event": "agent_started",
+          "agent": "reporting",
+          "callsAttempted": 10,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:57:02.938Z",
+          "event": "step",
+          "agent": "reporting",
+          "tokens": {
+            "input": 393,
+            "output": 709
+          },
+          "durationMs": 5583,
+          "tools": [],
+          "callsAttempted": 11,
+          "calls429": 0
+        }
+      ],
+      "latencyMs": 64228,
+      "finalAttemptLatencyMs": 33522,
+      "inputTokens": 19204,
+      "outputTokens": 4584
+    },
+    {
+      "alertId": "CTX-2002",
+      "status": "clean",
+      "verdict": "Phishing",
+      "groundTruth": "true_positive",
+      "correctSuspPos": true,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "usedFallbackModel": false,
+      "deterministicFallbackUsed": false,
+      "fallbackError": null,
+      "callsUsedThisAlert": 14,
+      "retries429ThisAlert": 0,
+      "retrySummary": {
+        "retryCount": 2,
+        "retryWaitMs": 60000,
+        "failedAttemptDurationMs": 2874,
+        "stageRetryCount": 2,
+        "stageRetryWaitMs": 60000,
+        "stageRetryExtraCalls": 2,
+        "extraCalls": 2,
+        "totalCalls": 14,
+        "totalDurationMs": 97624,
+        "stageRetriesByAgent": {
+          "orchestrator": 1,
+          "reporting": 1
+        }
+      },
+      "consistencyCheck": {
+        "status": "reconciled",
+        "summary": "Minor calibration differences across 2 dimension(s) were automatically reconciled to \"Phishing\" (High).",
+        "disagreements": [
+          {
+            "topic": "Verdict Confidence Calibration",
+            "agentOutputs": [
+              {
+                "agent": "detection",
+                "position": "Suspicious (80%)"
+              },
+              {
+                "agent": "investigation",
+                "position": "Phishing (95%)"
+              },
+              {
+                "agent": "threat_intel",
+                "position": "Suspicious (95%)"
+              },
+              {
+                "agent": "response",
+                "position": "Phishing (72%)"
+              }
+            ],
+            "resolution": "Adopted highest-confidence evidence-backed verdict \"Phishing\"."
+          },
+          {
+            "topic": "Severity Spread >= 2 Tiers",
+            "agentOutputs": [
+              {
+                "agent": "investigation",
+                "position": "Critical: Endpoint telemetry revealed the silent background execution and loading of an uncommon DLL module (q"
+              },
+              {
+                "agent": "threat_intel",
+                "position": "Critical: Endpoint execution of quarterly_ledger_sync.dll matches the SilentHarbor-Campaign-Advisory-2026 know"
+              },
+              {
+                "agent": "response",
+                "position": "Critical: Based on the verified findings, here is the synthesis of business impact and the recommended proport"
+              },
+              {
+                "agent": "detection",
+                "position": "Medium: An uncommon DLL module (quarterly_ledger_sync.dll) was loaded via silent background execution from C"
+              }
+            ],
+            "resolution": "Balanced severity spread to \"High\" pending analyst review."
+          }
+        ]
+      },
+      "stepsSummary": [
+        {
+          "agent": "detection",
+          "durationMs": 7477,
+          "tokensUsed": {
+            "input": 2266,
+            "output": 418
+          },
+          "toolCalls": [
+            {
+              "toolName": "extract_entities",
+              "status": "success"
+            },
+            {
+              "toolName": "score_risk",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "An uncommon DLL module (quarterly_ledger_sync.dll) was loaded via silent background execution from C:\\ProgramData on host FIN-WS-204 under user jordan.lee@sentinelcorp.com."
+        },
+        {
+          "agent": "investigation",
+          "durationMs": 10034,
+          "tokensUsed": {
+            "input": 4656,
+            "output": 238
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            },
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "Endpoint telemetry revealed the silent background execution and loading of an uncommon DLL module (quarterly_ledger_sync.dll) from C:\\ProgramData on host FIN-WS-204. Knowledge base correlation links this artifact directly to the malicious Cobalt-Ledger-2026 / SilentHarbor campaign."
+        },
+        {
+          "agent": "threat_intel",
+          "durationMs": 1966,
+          "tokensUsed": {
+            "input": 3172,
+            "output": 306
+          },
+          "toolCalls": [
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "Endpoint execution of quarterly_ledger_sync.dll matches the SilentHarbor-Campaign-Advisory-2026 knowledge base entry for Cobalt-Ledger-2026 malicious DLL side-loading."
+        },
+        {
+          "agent": "response",
+          "durationMs": 7035,
+          "tokensUsed": {
+            "input": 1390,
+            "output": 512
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "Based on the verified findings, here is the synthesis of business impact and the recommended proportionate containment actions for Case **EVAL-CTX-2002-R1**.\n\n### Business Impact & Incident Summary\n- **Impact:** Host `FIN-WS-204` (user `jordan.lee@sentinelcorp.com`) has loaded an uncommon DLL (`quarterly_ledger_sync.dll`) via silent background execution from `C:\\ProgramData`. \n- **Threat Association:** Threat intelligence links this exact artifact directly to the **Cobalt-Ledger-2026 / SilentHar"
+        },
+        {
+          "agent": "reporting",
+          "durationMs": 34228,
+          "tokensUsed": {
+            "input": 515,
+            "output": 690
+          },
+          "toolCalls": [],
+          "outputSummary": "Host FIN-WS-204 utilized by user jordan.lee@sentinelcorp.com executed an uncommon DLL module (quarterly_ledger_sync.dll) via silent background execution from C:\rProgramData. Threat intelligence analysis confirms this artifact matches the Cobalt-Ledger-2026 / SilentHarbor campaign advisory for malicious DLL side-loading."
+        }
+      ],
+      "failureEvents": [],
+      "stageTimeline": [
+        {
+          "ts": "2026-12-16T04:57:38.526Z",
+          "event": "agent_started",
+          "agent": "detection",
+          "callsAttempted": 13,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:57:46.003Z",
+          "event": "step",
+          "agent": "detection",
+          "tokens": {
+            "input": 2266,
+            "output": 418
+          },
+          "durationMs": 7477,
+          "tools": [
+            {
+              "name": "extract_entities",
+              "status": "success"
+            },
+            {
+              "name": "score_risk",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 15,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:57:46.655Z",
+          "event": "agent_started",
+          "agent": "investigation",
+          "callsAttempted": 15,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:57:56.689Z",
+          "event": "step",
+          "agent": "investigation",
+          "tokens": {
+            "input": 4656,
+            "output": 238
+          },
+          "durationMs": 10034,
+          "tools": [
+            {
+              "name": "query_case_history",
+              "status": "success"
+            },
+            {
+              "name": "query_case_history",
+              "status": "success"
+            },
+            {
+              "name": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 19,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:57:57.341Z",
+          "event": "agent_started",
+          "agent": "threat_intel",
+          "callsAttempted": 19,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:57:59.307Z",
+          "event": "step",
+          "agent": "threat_intel",
+          "tokens": {
+            "input": 3172,
+            "output": 306
+          },
+          "durationMs": 1966,
+          "tools": [
+            {
+              "name": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "name": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "name": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 21,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:57:59.960Z",
+          "event": "agent_started",
+          "agent": "response",
+          "callsAttempted": 21,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:58:06.995Z",
+          "event": "step",
+          "agent": "response",
+          "tokens": {
+            "input": 1390,
+            "output": 512
+          },
+          "durationMs": 7035,
+          "tools": [
+            {
+              "name": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 23,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:58:06.996Z",
+          "event": "consistency",
+          "status": "reconciled",
+          "summary": "Minor calibration differences across 2 dimension(s) were automatically reconciled to \"Phishing\" (High).",
+          "disagreements": [
+            {
+              "topic": "Verdict Confidence Calibration",
+              "agentOutputs": [
+                {
+                  "agent": "detection",
+                  "position": "Suspicious (80%)"
+                },
+                {
+                  "agent": "investigation",
+                  "position": "Phishing (95%)"
+                },
+                {
+                  "agent": "threat_intel",
+                  "position": "Suspicious (95%)"
+                },
+                {
+                  "agent": "response",
+                  "position": "Phishing (72%)"
+                }
+              ],
+              "resolution": "Adopted highest-confidence evidence-backed verdict \"Phishing\"."
+            },
+            {
+              "topic": "Severity Spread >= 2 Tiers",
+              "agentOutputs": [
+                {
+                  "agent": "investigation",
+                  "position": "Critical: Endpoint telemetry revealed the silent background execution and loading of an uncommon DLL module (q"
+                },
+                {
+                  "agent": "threat_intel",
+                  "position": "Critical: Endpoint execution of quarterly_ledger_sync.dll matches the SilentHarbor-Campaign-Advisory-2026 know"
+                },
+                {
+                  "agent": "response",
+                  "position": "Critical: Based on the verified findings, here is the synthesis of business impact and the recommended proport"
+                },
+                {
+                  "agent": "detection",
+                  "position": "Medium: An uncommon DLL module (quarterly_ledger_sync.dll) was loaded via silent background execution from C"
+                }
+              ],
+              "resolution": "Balanced severity spread to \"High\" pending analyst review."
+            }
+          ]
+        },
+        {
+          "ts": "2026-12-16T04:58:06.996Z",
+          "event": "agent_started",
+          "agent": "reporting",
+          "callsAttempted": 23,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:58:41.225Z",
+          "event": "step",
+          "agent": "reporting",
+          "tokens": {
+            "input": 515,
+            "output": 690
+          },
+          "durationMs": 34228,
+          "tools": [],
+          "callsAttempted": 25,
+          "calls429": 0
+        }
+      ],
+      "latencyMs": 97624,
+      "finalAttemptLatencyMs": 34750,
+      "inputTokens": 24215,
+      "outputTokens": 4514
+    },
+    {
+      "alertId": "CTX-2003",
+      "status": "clean",
+      "verdict": "Suspicious",
+      "groundTruth": "true_positive",
+      "correctSuspPos": true,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "usedFallbackModel": false,
+      "deterministicFallbackUsed": false,
+      "fallbackError": null,
+      "callsUsedThisAlert": 10,
+      "retries429ThisAlert": 0,
+      "retrySummary": {
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "failedAttemptDurationMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "stageRetryExtraCalls": 0,
+        "extraCalls": 0,
+        "totalCalls": 10,
+        "totalDurationMs": 34842
+      },
+      "consistencyCheck": {
+        "status": "escalated_disagreement",
+        "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+        "disagreements": [
+          {
+            "topic": "Conflicting Verdict (Threat vs Legit)",
+            "agentOutputs": [
+              {
+                "agent": "detection",
+                "position": "Legit (95%): An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 during business hours us"
+              },
+              {
+                "agent": "investigation",
+                "position": "Legit (95%): An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 using a valid prior sess"
+              },
+              {
+                "agent": "threat_intel",
+                "position": "Phishing (95%): Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that source IP 185.174.101"
+              },
+              {
+                "agent": "response",
+                "position": "Suspicious (95%): An OAuth refresh token was fraudulently issued via session replay from a known threat proxy IP (185.174.101.62). Immedia"
+              }
+            ],
+            "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+          },
+          {
+            "topic": "Severity Spread >= 2 Tiers",
+            "agentOutputs": [
+              {
+                "agent": "threat_intel",
+                "position": "High: Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that s"
+              },
+              {
+                "agent": "response",
+                "position": "High: An OAuth refresh token was fraudulently issued via session replay from a known threat proxy IP (185."
+              },
+              {
+                "agent": "detection",
+                "position": "Low: An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 duri"
+              },
+              {
+                "agent": "investigation",
+                "position": "Low: An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 usin"
+              }
+            ],
+            "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+          }
+        ]
+      },
+      "stepsSummary": [
+        {
+          "agent": "detection",
+          "durationMs": 5197,
+          "tokensUsed": {
+            "input": 2044,
+            "output": 377
+          },
+          "toolCalls": [
+            {
+              "toolName": "extract_entities",
+              "status": "success"
+            },
+            {
+              "toolName": "score_risk",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 during business hours using a valid prior session cookie with zero denied MFA prompts."
+        },
+        {
+          "agent": "investigation",
+          "durationMs": 3837,
+          "tokensUsed": {
+            "input": 2416,
+            "output": 196
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            },
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 using a valid prior session cookie with zero denied MFA prompts. No malicious history or phishing indicators were found."
+        },
+        {
+          "agent": "threat_intel",
+          "durationMs": 8368,
+          "tokensUsed": {
+            "input": 3642,
+            "output": 246
+          },
+          "toolCalls": [
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that source IP 185.174.101.62 is an active session replay proxy node used for unauthorized OAuth token issuance and session hijacking without triggering MFA prompts."
+        },
+        {
+          "agent": "response",
+          "durationMs": 7225,
+          "tokensUsed": {
+            "input": 1422,
+            "output": 401
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "outputSummary": "An OAuth refresh token was fraudulently issued via session replay from a known threat proxy IP (185.174.101.62). Immediate session revocation, credential reset, and IP blocking are required to contain the compromise."
+        },
+        {
+          "agent": "reporting",
+          "durationMs": 6923,
+          "tokensUsed": {
+            "input": 407,
+            "output": 885
+          },
+          "toolCalls": [],
+          "outputSummary": "An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62. Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that source IP 185.174.101.62 is an active session replay proxy node used for unauthorized OAuth token issuance and session hijacking without triggering MFA prompts."
+        }
+      ],
+      "failureEvents": [
+        {
+          "id": "fail_1797397149798_cm7t1",
+          "mode": "contradictory_agents",
+          "agent": "consistency_checker",
+          "message": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+          "recoveredByFallback": false,
+          "timestamp": "2026-12-16T04:59:09.798Z"
+        }
+      ],
+      "stageTimeline": [
+        {
+          "ts": "2026-12-16T04:58:43.213Z",
+          "event": "agent_started",
+          "agent": "detection",
+          "callsAttempted": 26,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:58:48.410Z",
+          "event": "step",
+          "agent": "detection",
+          "tokens": {
+            "input": 2044,
+            "output": 377
+          },
+          "durationMs": 5197,
+          "tools": [
+            {
+              "name": "extract_entities",
+              "status": "success"
+            },
+            {
+              "name": "score_risk",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 28,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:58:49.061Z",
+          "event": "agent_started",
+          "agent": "investigation",
+          "callsAttempted": 28,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:58:52.900Z",
+          "event": "step",
+          "agent": "investigation",
+          "tokens": {
+            "input": 2416,
+            "output": 196
+          },
+          "durationMs": 3837,
+          "tools": [
+            {
+              "name": "query_case_history",
+              "status": "success"
+            },
+            {
+              "name": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 30,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:58:53.551Z",
+          "event": "agent_started",
+          "agent": "threat_intel",
+          "callsAttempted": 30,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:59:01.920Z",
+          "event": "step",
+          "agent": "threat_intel",
+          "tokens": {
+            "input": 3642,
+            "output": 246
+          },
+          "durationMs": 8368,
+          "tools": [
+            {
+              "name": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "name": "lookup_threat_intel",
+              "status": "success"
+            },
+            {
+              "name": "search_knowledge_base",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 32,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:59:02.572Z",
+          "event": "agent_started",
+          "agent": "response",
+          "callsAttempted": 32,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:59:09.797Z",
+          "event": "step",
+          "agent": "response",
+          "tokens": {
+            "input": 1422,
+            "output": 401
+          },
+          "durationMs": 7225,
+          "tools": [
+            {
+              "name": "query_case_history",
+              "status": "success"
+            }
+          ],
+          "callsAttempted": 34,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:59:09.798Z",
+          "event": "consistency",
+          "status": "escalated_disagreement",
+          "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+          "disagreements": [
+            {
+              "topic": "Conflicting Verdict (Threat vs Legit)",
+              "agentOutputs": [
+                {
+                  "agent": "detection",
+                  "position": "Legit (95%): An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 during business hours us"
+                },
+                {
+                  "agent": "investigation",
+                  "position": "Legit (95%): An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 using a valid prior sess"
+                },
+                {
+                  "agent": "threat_intel",
+                  "position": "Phishing (95%): Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that source IP 185.174.101"
+                },
+                {
+                  "agent": "response",
+                  "position": "Suspicious (95%): An OAuth refresh token was fraudulently issued via session replay from a known threat proxy IP (185.174.101.62). Immedia"
+                }
+              ],
+              "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+            },
+            {
+              "topic": "Severity Spread >= 2 Tiers",
+              "agentOutputs": [
+                {
+                  "agent": "threat_intel",
+                  "position": "High: Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that s"
+                },
+                {
+                  "agent": "response",
+                  "position": "High: An OAuth refresh token was fraudulently issued via session replay from a known threat proxy IP (185."
+                },
+                {
+                  "agent": "detection",
+                  "position": "Low: An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 duri"
+                },
+                {
+                  "agent": "investigation",
+                  "position": "Low: An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 usin"
+                }
+              ],
+              "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+            }
+          ]
+        },
+        {
+          "ts": "2026-12-16T04:59:09.798Z",
+          "event": "agent_started",
+          "agent": "reporting",
+          "callsAttempted": 34,
+          "calls429": 0
+        },
+        {
+          "ts": "2026-12-16T04:59:16.721Z",
+          "event": "step",
+          "agent": "reporting",
+          "tokens": {
+            "input": 407,
+            "output": 885
+          },
+          "durationMs": 6923,
+          "tools": [],
+          "callsAttempted": 35,
+          "calls429": 0
+        }
+      ],
+      "latencyMs": 34842,
+      "finalAttemptLatencyMs": 34842,
+      "inputTokens": 20044,
+      "outputTokens": 4358
+    }
+  ],
+  "attemptResultsCount": 3,
+  "evalRun": {
+    "id": "eval_multi_agent_smoke_v22",
+    "config": {
+      "id": "cfg_multi_agent_smoke_v22_1797397156724",
+      "name": "5-Agent System + Consistency",
+      "architecture": "multi_agent",
+      "model": "gemini-3.5-flash-lite",
+      "samplePreset": "context_dependent",
+      "promptsVersion": "v2.2-hardened-soc",
+      "chunkSize": 800,
+      "temperature": 0,
+      "concurrency": 1,
+      "callDelayMs": 650,
+      "freeTierMode": true,
+      "repeatCount": 1,
+      "enableJudge": false,
+      "judgeSampleSize": 0,
+      "inputCostPerMillion": 0.15,
+      "outputCostPerMillion": 0.6
+    },
+    "startedAt": "2026-12-16T04:55:58.708Z",
+    "finishedAt": "2026-12-16T04:59:16.724Z",
+    "alertCount": 3,
+    "totalAttemptedCount": 3,
+    "cleanCount": 3,
+    "contaminatedCount": 0,
+    "excludedAlertIds": [],
+    "fallbackModelCount": 0,
+    "deterministicFallbackCount": 0,
+    "sampleComposition": {
+      "total": 3,
+      "truePositives": 3,
+      "falsePositives": 0,
+      "easy": 0,
+      "medium": 0,
+      "hard": 0,
+      "contextDependent": 3,
+      "contextDependentSummary": {
+        "total": 3,
+        "truePositives": 3,
+        "falsePositives": 0,
+        "knowledgeBase": 3,
+        "threatIntelOrCaseHistory": 0,
+        "allowlistContext": 0
+      }
+    },
+    "metrics": {
+      "accuracy": 1,
+      "accuracyCi95": {
+        "lower": 0.4385,
+        "upper": 1
+      },
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "confusionMatrix": {
+        "tp": 3,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0
+      },
+      "evaluatedCleanCount": 3,
+      "suspiciousCount": 2,
+      "suspiciousTotalCount": 2,
+      "metricsSuspiciousAsPositive": {
+        "count": 3,
+        "correctCount": 3,
+        "accuracy": 1,
+        "accuracyCi95": {
+          "lower": 0.4385,
+          "upper": 1
+        },
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "confusionMatrix": {
+          "tp": 3,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "metricsSuspiciousAsNegative": {
+        "count": 3,
+        "correctCount": 1,
+        "accuracy": 0.3333,
+        "accuracyCi95": {
+          "lower": 0.0615,
+          "upper": 0.7923
+        },
+        "precision": 1,
+        "recall": 0.3333,
+        "f1": 0.5,
+        "confusionMatrix": {
+          "tp": 1,
+          "fp": 0,
+          "tn": 0,
+          "fn": 2
+        }
+      },
+      "byDifficulty": {
+        "easy": {
+          "difficulty": "easy",
+          "count": 0,
+          "correctCount": 0,
+          "accuracy": 0,
+          "accuracyCi95": {
+            "lower": 0,
+            "upper": 0
+          },
+          "precision": 0,
+          "recall": 0,
+          "f1": 0,
+          "confusionMatrix": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          }
+        },
+        "medium": {
+          "difficulty": "medium",
+          "count": 0,
+          "correctCount": 0,
+          "accuracy": 0,
+          "accuracyCi95": {
+            "lower": 0,
+            "upper": 0
+          },
+          "precision": 0,
+          "recall": 0,
+          "f1": 0,
+          "confusionMatrix": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          }
+        },
+        "hard": {
+          "difficulty": "hard",
+          "count": 0,
+          "correctCount": 0,
+          "accuracy": 0,
+          "accuracyCi95": {
+            "lower": 0,
+            "upper": 0
+          },
+          "precision": 0,
+          "recall": 0,
+          "f1": 0,
+          "confusionMatrix": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          }
+        },
+        "context-dependent": {
+          "difficulty": "context-dependent",
+          "count": 3,
+          "correctCount": 3,
+          "accuracy": 1,
+          "accuracyCi95": {
+            "lower": 0.4385,
+            "upper": 1
+          },
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "confusionMatrix": {
+            "tp": 3,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          }
+        }
+      },
+      "standardCorpusMetrics": {
+        "count": 0,
+        "correctCount": 0,
+        "accuracy": 0,
+        "accuracyCi95": {
+          "lower": 0,
+          "upper": 0
+        },
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "confusionMatrix": {
+          "tp": 0,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "contextDependentMetrics": {
+        "difficulty": "context-dependent",
+        "count": 3,
+        "correctCount": 3,
+        "accuracy": 1,
+        "accuracyCi95": {
+          "lower": 0.4385,
+          "upper": 1
+        },
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "confusionMatrix": {
+          "tp": 3,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "contextDependentRawCount": 3,
+      "contextByEvidenceSource": {
+        "knowledge_base": {
+          "source": "knowledge_base",
+          "count": 3,
+          "correctCount": 3,
+          "accuracy": 1,
+          "accuracyCi95": {
+            "lower": 0.4385,
+            "upper": 1
+          },
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "confusionMatrix": {
+            "tp": 3,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          },
+          "toolCompliance": {
+            "evaluatedCount": 3,
+            "called": 2,
+            "calledPoorQuery": 1,
+            "skipped": 0,
+            "complianceRate": 0.6667,
+            "attemptedRate": 1
+          }
+        }
+      },
+      "toolComplianceSummary": {
+        "evaluatedCount": 3,
+        "called": 2,
+        "calledPoorQuery": 1,
+        "skipped": 0,
+        "complianceRate": 0.6667,
+        "attemptedRate": 1
+      },
+      "consistencyRate": 1,
+      "p50LatencyMs": 64228,
+      "p95LatencyMs": 97624,
+      "avgLatencyMs": 65565,
+      "p50LatencyExcludingRetriesMs": 34750,
+      "p95LatencyExcludingRetriesMs": 34842,
+      "avgLatencyExcludingRetriesMs": 34371,
+      "retriedAlertsCount": 2,
+      "totalRetryCount": 3,
+      "totalRetryWaitMs": 90001,
+      "stageRetryCount": 3,
+      "stageRetryWaitMs": 90001,
+      "stageRetryExtraCalls": 3,
+      "totalExtraCalls": 3,
+      "totalCalls": 35,
+      "latencyVarianceMs2": 986734889,
+      "latencyStdDevMs": 31412,
+      "totalInputTokens": 63463,
+      "totalOutputTokens": 13456,
+      "totalCostUsd": 0.017593,
+      "cleanInputTokens": 63463,
+      "cleanOutputTokens": 13456,
+      "cleanCostUsd": 0.017593,
+      "cleanInputTokensPerAlert": 21154,
+      "cleanOutputTokensPerAlert": 4485,
+      "cleanCostPerAlertUsd": 0.0058643,
+      "contaminatedInputTokens": 0,
+      "contaminatedOutputTokens": 0,
+      "contaminatedCostUsd": 0,
+      "costAssumptions": {
+        "inputCostPerMillion": 0.15,
+        "outputCostPerMillion": 0.6,
+        "includesJudgeTokens": false,
+        "includesRetryTokens": false,
+        "includesEmbeddingTokens": false,
+        "note": "Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded."
+      },
+      "costVarianceUsd2": 1.704e-7,
+      "costStdDevUsd": 0.000413,
+      "throughputPerMin": 0.91,
+      "failuresByMode": {
+        "wrong_tool": 0,
+        "looping_agent": 0,
+        "quota_429": 0,
+        "model_not_found": 0,
+        "auth_error": 0,
+        "server_error": 0,
+        "timeout": 0,
+        "malformed_output": 0,
+        "contradictory_agents": 2,
+        "hallucinated_evidence": 0
+      },
+      "consistencyEscalations": 2
+    },
+    "falsePositives": [],
+    "falseNegatives": [],
+    "traceIds": [
+      "trace_1797396958711_1_y7ssx2",
+      "trace_1797397023601_35_kwh300",
+      "trace_1797397121879_71_0t2qbi"
+    ],
+    "outcomes": [
+      {
+        "alertId": "CTX-2001",
+        "templateId": "ctx_01",
+        "title": "Quarterly Clearing Statement Ready (alex.rivera)",
+        "category": "Third-Party Clearing Settlement",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 64228,
+        "finalAttemptLatencyMs": 33522,
+        "retryCount": 1,
+        "retryWaitMs": 30001,
+        "stageRetryCount": 1,
+        "stageRetryWaitMs": 30001,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 1,
+        "totalCalls": 11,
+        "inputTokens": 19204,
+        "outputTokens": 4584,
+        "costUsd": 0.005631,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An incident was escalated regarding an email titled Quarterly Clearing Statement Ready for user alex.rivera. While the email passed all authentication checks (SPF, DKIM, DMARC) and pointed to the matching domain meridian",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "analyze_email_headers",
+          "check_url",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (meridian-clearing.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2002",
+        "templateId": "ctx_02",
+        "title": "Financial Reporting Module Loaded on jordan.lee Host",
+        "category": "Signed Library Telemetry",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Phishing",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 97624,
+        "finalAttemptLatencyMs": 34750,
+        "retryCount": 2,
+        "retryWaitMs": 60000,
+        "stageRetryCount": 2,
+        "stageRetryWaitMs": 60000,
+        "extraCalls": 2,
+        "stageRetryExtraCalls": 2,
+        "totalCalls": 14,
+        "inputTokens": 24215,
+        "outputTokens": 4514,
+        "costUsd": 0.006341,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "Host FIN-WS-204 utilized by user jordan.lee@sentinelcorp.com executed an uncommon DLL module (quarterly_ledger_sync.dll) via silent background execution from C:\rProgramData. Threat intelligence analysis confirms this art",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (quarterly_ledger_sync.dll)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2003",
+        "templateId": "ctx_03",
+        "title": "OAuth Refresh Event Logged for priya.nair",
+        "category": "Token Refresh Telemetry",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 34842,
+        "finalAttemptLatencyMs": 34842,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 10,
+        "inputTokens": 20044,
+        "outputTokens": 4358,
+        "costUsd": 0.005621,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62. Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that source IP 185.174.101.62",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called_poor_query",
+        "toolComplianceDetail": "Called search_knowledge_base with generic query missing alert IOC (185.174.101.62)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      }
+    ],
+    "executionOrigin": "live_gemini",
+    "fallbackCount": 0,
+    "modelUsed": "gemini-3.5-flash-lite",
+    "requestedModel": "gemini-3.5-flash-lite",
+    "usedFallbackModel": false,
+    "judgeSampleCount": 0,
+    "wallTimeMs": 198016,
+    "freeTierMode": true,
+    "consistencyEscalations": 2
+  },
+  "updatedAt": "2026-12-16T04:59:16.725Z"
+}

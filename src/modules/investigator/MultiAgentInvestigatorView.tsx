@@ -753,6 +753,19 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                               : 'Live Gemini'}
                         </span>
                       )}
+                      {(activeCase.consistencyEscalations ??
+                        displayedReport?.consistencyEscalations ??
+                        (activeCase.consistencyCheck?.status === 'escalated_disagreement'
+                          ? 1
+                          : 0)) > 0 && (
+                        <span className="px-2 py-0.5 rounded border bg-sky-500/10 border-sky-500/30 text-sky-300 text-[11px] font-mono">
+                          Consistency Escalated (
+                          {activeCase.consistencyEscalations ??
+                            displayedReport?.consistencyEscalations ??
+                            1}
+                          )
+                        </span>
+                      )}
                       {(activeCase.usedFallbackModel ?? displayedReport?.usedFallbackModel) && (
                         <span className="px-2 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-amber-300 text-[11px] font-mono">
                           fallback model ({activeCase.modelUsed ?? displayedReport?.modelUsed})
@@ -1048,6 +1061,15 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                               : displayedReport.executionOrigin === 'mixed_fallback'
                                 ? `Mixed Fallback (${displayedReport.fallbackCount ?? 1})`
                                 : 'Live Gemini'}
+                          </span>
+                        )}
+                        {(displayedReport.consistencyEscalations ??
+                          (activeCase.consistencyCheck?.status === 'escalated_disagreement'
+                            ? 1
+                            : 0)) > 0 && (
+                          <span className="px-2 py-0.5 rounded border bg-sky-500/10 border-sky-500/30 text-sky-300 text-[10px] font-mono">
+                            Consistency Escalated (
+                            {displayedReport.consistencyEscalations ?? 1})
                           </span>
                         )}
                         {displayedReport.usedFallbackModel && (
