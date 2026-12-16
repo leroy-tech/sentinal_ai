@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import dotenv from 'dotenv';
 import {
   DEFAULT_GLOBAL_DAILY_BUDGET,
   SlidingWindowRateLimiter,
@@ -33,6 +34,7 @@ describe('Public Demo Safety, Demo Mode, Abuse Protection, and Exports', () => {
   after(() => {
     delete process.env.SENTINEL_QUOTA_STATE_FILE;
     delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET;
+    delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT;
     delete process.env.GEMINI_API_KEY;
     try {
       if (fs.existsSync(tempQuotaFile)) {
@@ -131,6 +133,72 @@ describe('Public Demo Safety, Demo Mode, Abuse Protection, and Exports', () => {
       findOversizedKnowledgeDoc([{ name: 'huge.md', rawText: 'x'.repeat(101) }], 100),
       'huge.md',
     );
+  });
+
+  it('temporary budget override is env-only, date-scoped in PT, ignored after expiration, and respects real env precedence', () => {
+    const prevBudget = process.env.SENTINEL_GLOBAL_DAILY_BUDGET;
+    const prevDate = process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT;
+    const tempEnvFile = path.join(
+      os.tmpdir(),
+      `sentinel-dotenv-test-${Date.now()}-${Math.random().toString(36).slice(2)}.env`,
+    );
+
+    try {
+      // Deployed demo: neither variable is set -> defaults cleanly to 300
+      delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET;
+      delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT;
+      assert.equal(getGlobalDailyCallBudget(Date.UTC(2026, 11, 16, 6, 0, 0)), 300);
+
+      // Date-scoped override active only on matching Pacific date (2026-12-15 PT)
+      process.env.SENTINEL_GLOBAL_DAILY_BUDGET = '400';
+      process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT = '2026-12-15';
+      const duringTargetPtDayMs = Date.UTC(2026, 11, 16, 6, 0, 0); // 2026-12-15T22:00:00-08:00
+      const afterTargetPtDayMs = Date.UTC(2026, 11, 16, 8, 1, 0); // 2026-12-16T00:01:00-08:00
+      assert.equal(getGlobalDailyCallBudget(duringTargetPtDayMs), 400);
+      assert.equal(getGlobalDailyCallBudget(afterTargetPtDayMs), DEFAULT_GLOBAL_DAILY_BUDGET);
+
+      // Malformed date scope falls back to default 300
+      process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT = 'invalid-date';
+      assert.equal(getGlobalDailyCallBudget(duringTargetPtDayMs), DEFAULT_GLOBAL_DAILY_BUDGET);
+
+      // Default dotenv.config() behavior (as used by `import 'dotenv/config'` in server.ts):
+      // 1) Local run picks up .env when real env vars are unset
+      fs.writeFileSync(
+        tempEnvFile,
+        'SENTINEL_GLOBAL_DAILY_BUDGET=400\nSENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT=2026-12-15\n',
+        'utf8',
+      );
+      delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET;
+      delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT;
+      dotenv.config({ path: tempEnvFile, quiet: true });
+      assert.equal(process.env.SENTINEL_GLOBAL_DAILY_BUDGET, '400');
+      assert.equal(process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT, '2026-12-15');
+      assert.equal(getGlobalDailyCallBudget(duringTargetPtDayMs), 400);
+
+      // 2) Real env vars take precedence over .env when already set
+      process.env.SENTINEL_GLOBAL_DAILY_BUDGET = '250';
+      delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT;
+      dotenv.config({ path: tempEnvFile, quiet: true });
+      assert.equal(process.env.SENTINEL_GLOBAL_DAILY_BUDGET, '250');
+      assert.equal(process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT, '2026-12-15');
+      assert.equal(getGlobalDailyCallBudget(duringTargetPtDayMs), 250);
+
+      // Verify .gitignore ignores .env and .sentinel-quota-state.json while keeping .env.example
+      const gitignore = fs.readFileSync(path.resolve(process.cwd(), '.gitignore'), 'utf8');
+      assert.match(gitignore, /^\.env\*$/m);
+      assert.match(gitignore, /^!\.env\.example$/m);
+      assert.match(gitignore, /^\.sentinel-quota-state\.json$/m);
+    } finally {
+      if (prevBudget === undefined) delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET;
+      else process.env.SENTINEL_GLOBAL_DAILY_BUDGET = prevBudget;
+      if (prevDate === undefined) delete process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT;
+      else process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT = prevDate;
+      try {
+        if (fs.existsSync(tempEnvFile)) fs.unlinkSync(tempEnvFile);
+      } catch {
+        // Ignore temp file cleanup failure
+      }
+    }
   });
 
   it('formatFriendlyApiError maps unreachable backend, quota, rate limit, and key errors cleanly', () => {

@@ -21,7 +21,10 @@ export const INPUT_LIMITS = {
 
 export function getGlobalDailyCallBudget(nowMs = Date.now()): number {
   const scopedDatePt = process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT?.trim();
-  if (scopedDatePt && getPacificDateKey(nowMs) !== scopedDatePt) {
+  if (
+    scopedDatePt &&
+    (!/^\d{4}-\d{2}-\d{2}$/.test(scopedDatePt) || getPacificDateKey(nowMs) !== scopedDatePt)
+  ) {
     return DEFAULT_GLOBAL_DAILY_BUDGET;
   }
   const raw = Number(process.env.SENTINEL_GLOBAL_DAILY_BUDGET);
