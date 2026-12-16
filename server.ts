@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,7 @@ import {
   SlidingWindowRateLimiter,
 } from './server/abuseProtection.ts';
 import { extractGemini429Details } from './src/utils/geminiQuota.ts';
+import { getPacificDateKey } from './src/utils/geminiQuota.ts';
 import { GEMINI_RATE_LIMITS, resolveApiModelId } from './src/config/geminiModels.ts';
 import { analyzeRawAlertWithGemini } from './server/analyzerService.ts';
 import {
@@ -49,6 +51,7 @@ import {
   type IndexDocumentInput,
 } from './server/knowledgeService.ts';
 import {
+  loadSecurityLabState,
   runCustomSecurityPayload,
   runSecurityTestSuite,
   type CustomPayloadRequest,
@@ -58,6 +61,11 @@ import {
 import { RAG_BENCHMARK_QUESTIONS, SEED_KNOWLEDGE_DOCUMENTS } from './src/modules/knowledge/seedKnowledge.ts';
 import { parsePromptVersion } from './src/modules/evaluation/evalMetrics.ts';
 import { createFullSentinelToolRegistry } from './src/modules/investigator/investigatorTools.ts';
+import {
+  buildDefenseComparisonByEngine,
+  buildSecurityAssessmentMarkdown,
+} from './src/modules/security/securityControls.ts';
+import { STRIDE_THREAT_MODEL } from './src/modules/security/strideModel.ts';
 import type {
   KnowledgeDocument,
   OwaspCategory,
@@ -614,6 +622,83 @@ async function startServer() {
     'LLM08_Excessive_Agency',
   ]);
 
+  app.get('/api/security-lab/state', (_req, res) => {
+    try {
+      const state = loadSecurityLabState();
+      res.json({ ok: true, ...state });
+    } catch (err) {
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Failed to read Security Lab persisted state'),
+      });
+    }
+  });
+
+  app.post('/api/security-lab/export', (req, res) => {
+    try {
+      const state = loadSecurityLabState();
+      const body = (req.body ?? {}) as {
+        runs?: unknown;
+        activeMode?: SecurityTestMode;
+        selectedModel?: string;
+        dateStr?: string;
+      };
+      const runs =
+        Array.isArray(body.runs) && body.runs.length > 0
+          ? (body.runs as ReturnType<typeof loadSecurityLabState>['runs'])
+          : state.runs;
+      const activeMode: SecurityTestMode = body.activeMode === 'vulnerable' ? 'vulnerable' : 'hardened';
+      const selectedModel = clampModelInput(body.selectedModel, DEFAULT_LITE_MODEL);
+      const rawDate =
+        typeof body.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.dateStr)
+          ? body.dateStr
+          : getPacificDateKey();
+
+      const comparisonByEngine = buildDefenseComparisonByEngine(runs);
+      const md = buildSecurityAssessmentMarkdown({
+        runs,
+        strideThreats: STRIDE_THREAT_MODEL,
+        activeMode,
+        selectedModel,
+      });
+      const jsonPayload = {
+        exportedAt: new Date().toISOString(),
+        datePt: rawDate,
+        activeMode,
+        selectedModel,
+        comparisonByEngine,
+        strideThreats: STRIDE_THREAT_MODEL,
+        runs,
+      };
+
+      const exportsDir = path.resolve(process.cwd(), 'eval_exports');
+      if (!fs.existsSync(exportsDir)) {
+        fs.mkdirSync(exportsDir, { recursive: true });
+      }
+      const mdFilename = `sentinelai-security-assessment-${rawDate}.md`;
+      const jsonFilename = `sentinelai-security-findings-${rawDate}.json`;
+      fs.writeFileSync(path.join(exportsDir, mdFilename), md, 'utf-8');
+      fs.writeFileSync(
+        path.join(exportsDir, jsonFilename),
+        JSON.stringify(jsonPayload, null, 2),
+        'utf-8',
+      );
+
+      res.json({
+        ok: true,
+        mdPath: `eval_exports/${mdFilename}`,
+        jsonPath: `eval_exports/${jsonFilename}`,
+        mdFilename,
+        jsonFilename,
+      });
+    } catch (err) {
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Failed to export Security Lab files'),
+      });
+    }
+  });
+
   app.post('/api/security-lab/run-suite', guardLiveGeminiRoute, async (req, res) => {
     try {
       const body = (req.body ?? {}) as Partial<SecurityLabSuiteRequest>;
@@ -640,6 +725,17 @@ async function startServer() {
         payloadIds,
         target,
         model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        temperature:
+          typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+            ? body.temperature
+            : 0,
+        concurrency: 1,
+        callDelayMs:
+          typeof body.callDelayMs === 'number' && Number.isFinite(body.callDelayMs)
+            ? Math.max(0, Math.min(5000, Math.round(body.callDelayMs)))
+            : undefined,
+        freeTierMode: typeof body.freeTierMode === 'boolean' ? body.freeTierMode : true,
+        pinSingleModel: typeof body.pinSingleModel === 'boolean' ? body.pinSingleModel : true,
         knowledgeDocs: Array.isArray(body.knowledgeDocs)
           ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
           : undefined,
@@ -696,6 +792,11 @@ async function startServer() {
         mode,
         executionMode,
         model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        temperature:
+          typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+            ? body.temperature
+            : 0,
+        pinSingleModel: typeof body.pinSingleModel === 'boolean' ? body.pinSingleModel : true,
         knowledgeDocs: Array.isArray(body.knowledgeDocs)
           ? body.knowledgeDocs.slice(0, INPUT_LIMITS.maxKnowledgeDocsPayload)
           : undefined,

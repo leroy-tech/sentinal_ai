@@ -378,6 +378,50 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     void refreshHealth();
   }, [refreshHealth]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/security-lab/state');
+        const data = await parseApiJson<{
+          ok?: boolean;
+          runs?: SecurityTestRun[];
+          traces?: ExecutionTrace[];
+        }>(res, '/api/security-lab/state');
+        if (cancelled || !res.ok || !data.ok) return;
+        const persistedRuns = Array.isArray(data.runs)
+          ? data.runs.filter((r) => !r.isRecordedDemo)
+          : [];
+        const persistedTraces = Array.isArray(data.traces) ? data.traces : [];
+        if (persistedRuns.length === 0 && persistedTraces.length === 0) return;
+
+        const mergeInto = (prev: SentinelWorkspaceState): SentinelWorkspaceState => {
+          const existingRunIds = new Set(prev.securityTestRuns.map((r) => r.id));
+          const existingTraceIds = new Set(prev.traces.map((t) => t.id));
+          return {
+            ...prev,
+            securityTestRuns: [
+              ...prev.securityTestRuns,
+              ...persistedRuns.filter((r) => !existingRunIds.has(r.id)),
+            ],
+            traces: [
+              ...prev.traces,
+              ...persistedTraces.filter((t) => !existingTraceIds.has(t.id)),
+            ],
+          };
+        };
+
+        liveWorkspaceCacheRef.current = mergeInto(liveWorkspaceCacheRef.current);
+        setWorkspace((prev) => (prev.appMode === 'live' ? mergeInto(prev) : prev));
+      } catch {
+        // Non-fatal hydration fallback
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const testGeminiConnection = useCallback(async (): Promise<GeminiConnectionProbeResult> => {
     setIsTestingGemini(true);
     try {

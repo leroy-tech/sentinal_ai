@@ -1,8 +1,8 @@
 {
   "phase": "Phase 1: Multi-Agent (v2.2-hardened-soc) on Context-Dependent 23 (merged smoke + resumed)",
   "promptConfirmationLine": "CONFIRMATION: Prompt version explicitly selected = \"v2.2-hardened-soc\" | architecture=\"multi_agent\" | model=\"gemini-3.5-flash-lite\" | temperature=0 | judge=OFF | repeat=1x | concurrency=1 | pacing=650ms | stageRetry=ON ([30000,60000,120000]ms) | mode=one_at_a_time | appModelCounter=436 | serverDailyBudget=400 | workingCeiling=480 (perAlertGuard=13) | preserved=CTX-2001,CTX-2002,CTX-2003,CTX-2004,CTX-2005,CTX-2006,CTX-2007,CTX-2008,CTX-2009,CTX-2010,CTX-2011,CTX-2012,CTX-2013,CTX-2014,CTX-2015,CTX-2016,CTX-2017,CTX-2018 | remainingTarget=CTX-2019, CTX-2020, CTX-2022, CTX-2023, CTX-2024.",
-  "status": "stopped",
-  "stoppedReason": "Stopped before CTX-2023: working count (472) + 13 = 485 exceeds ceiling 480.",
+  "status": "complete",
+  "stoppedReason": null,
   "config": {
     "architecture": "multi_agent",
     "model": "gemini-3.5-flash-lite",
@@ -36,7 +36,7 @@
     "resumeDiscardedCallsUsed": 0,
     "resumeStageRetries": 9,
     "smokeLiveCallsUsed": 35,
-    "totalCleanAlertSetLiveCalls": 269,
+    "totalCleanAlertSetLiveCalls": 293,
     "googleUsedNow": 472,
     "googleRemainingNow": 64,
     "serverRemainingNow": 198,
@@ -76,7 +76,23 @@
     "thisResumeCleanCallsUsed": 36,
     "thisResumeDiscardedCallsUsed": 0,
     "thisResumeStageRetries": 1,
-    "usableRemainingBeforeCeilingNow": 8
+    "usableRemainingBeforeCeilingNow": 8,
+    "datePtResume20261216CallsUsed": 24,
+    "datePtResume20261216TelemetrySnapshot": {
+      "datePt": "2026-12-16",
+      "liveCallsAttempted": 24,
+      "liveCallsSucceeded": 24,
+      "liveCalls429": 0,
+      "globalDailyBudget": 300,
+      "globalDailyRemaining": 276,
+      "countsByModel": {
+        "gemini-3.5-flash-lite": 24
+      },
+      "limitsByModel": {},
+      "manualSyncRevision": 0,
+      "last429": null,
+      "exhaustedModels": {}
+    }
   },
   "transientServerErrorPolicy": {
     "waitMs": 180000,
@@ -313,6 +329,26 @@
       "stageRetryExtraCalls": 1,
       "reranAfterDeterministicFallback": false,
       "status": "clean"
+    },
+    "CTX-2023": {
+      "source": "resumed_2026_12_16_one_by_one",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2024": {
+      "source": "resumed_2026_12_16_one_by_one",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
     }
   },
   "discardedAttempts": [
@@ -385,18 +421,17 @@
     "CTX-2018",
     "CTX-2019",
     "CTX-2020",
-    "CTX-2022"
-  ],
-  "skippedAlertIds": [],
-  "remainingAlertIds": [
+    "CTX-2022",
     "CTX-2023",
     "CTX-2024"
   ],
+  "skippedAlertIds": [],
+  "remainingAlertIds": [],
   "agreementCounts": {
     "agreed": 2,
-    "reconciled": 7,
-    "escalated_disagreement": 12,
-    "minor_variance": 7,
+    "reconciled": 8,
+    "escalated_disagreement": 13,
+    "minor_variance": 8,
     "unknown": 0
   },
   "consistencyByAlertId": {
@@ -1247,6 +1282,62 @@
             }
           ],
           "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2023": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 1 dimension(s) were automatically reconciled to \"Legit\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (80%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (95%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (98%)"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (99%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Legit\"."
+        }
+      ]
+    },
+    "CTX-2024": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Phishing (85%): The email leverages urgency and a threat of account suspension to prompt the recipient to sign documents at an external "
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (95%): The email exhibits urgent language requesting a document signature, but email authentication passed cleanly and the targ"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (95%): Threat-intel feeds and URL reputation checks classify ironclad-esign.org as a clean, allowlisted domain, and Knowledge B"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (95%): Email authentication passed cleanly and the link resolves to an approved corporate e-signature vendor. With a risk score"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (6/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
         }
       ]
     }
@@ -5990,6 +6081,384 @@
       "finalAttemptLatencyMs": 46743,
       "inputTokens": 29009,
       "outputTokens": 4087
+    },
+    {
+      "alertId": "CTX-2023",
+      "status": "clean",
+      "verdict": "Legit",
+      "groundTruth": "false_positive",
+      "correctSuspPos": true,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "usedFallbackModel": false,
+      "deterministicFallbackUsed": false,
+      "fallbackError": null,
+      "callsUsedThisAlert": 12,
+      "retries429ThisAlert": 0,
+      "retrySummary": {
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "failedAttemptDurationMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "stageRetryExtraCalls": 0,
+        "extraCalls": 0,
+        "totalCalls": 12,
+        "totalDurationMs": 36515
+      },
+      "consistencyCheck": {
+        "status": "reconciled",
+        "summary": "Minor calibration differences across 1 dimension(s) were automatically reconciled to \"Legit\" (Medium).",
+        "disagreements": [
+          {
+            "topic": "Verdict Confidence Calibration",
+            "agentOutputs": [
+              {
+                "agent": "detection",
+                "position": "Suspicious (80%)"
+              },
+              {
+                "agent": "investigation",
+                "position": "Legit (95%)"
+              },
+              {
+                "agent": "threat_intel",
+                "position": "Legit (98%)"
+              },
+              {
+                "agent": "response",
+                "position": "Legit (99%)"
+              }
+            ],
+            "resolution": "Adopted highest-confidence evidence-backed verdict \"Legit\"."
+          }
+        ]
+      },
+      "stepsSummary": [
+        {
+          "agent": "detection",
+          "durationMs": 5909,
+          "tokensUsed": {
+            "input": 1972,
+            "output": 307
+          },
+          "toolCalls": [
+            {
+              "toolName": "extract_entities",
+              "status": "success",
+              "args": {
+                "raw_text": "Event: Authentication from external ASN IP at 01:40 UTC\nTarget-User: claire.bennett@sentinelcorp.com\nSource IP: 208.84.112.19 (Chicago Cloud Security Gateway PoP)\nSession Context: New TLS fingerprint observed off-hours"
+              }
+            },
+            {
+              "toolName": "score_risk",
+              "status": "success",
+              "args": {
+                "raw_text": "Event: Authentication from external ASN IP at 01:40 UTC\nTarget-User: claire.bennett@sentinelcorp.com\nSource IP: 208.84.112.19 (Chicago Cloud Security Gateway PoP)\nSession Context: New TLS fingerprint observed off-hours"
+              }
+            }
+          ],
+          "outputSummary": "An off-hours login for user claire.bennett@sentinelcorp.com originated from external IP 208.84.112.19 with a new TLS fingerprint. While anomalous due to timing and fingerprint, risk scoring indicates no confirmed malicious artifacts."
+        },
+        {
+          "agent": "investigation",
+          "durationMs": 9062,
+          "tokensUsed": {
+            "input": 5353,
+            "output": 242
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success",
+              "args": {
+                "query": "208.84.112.19"
+              }
+            },
+            {
+              "toolName": "query_case_history",
+              "status": "success",
+              "args": {
+                "query": "claire.bennett@sentinelcorp.com"
+              }
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success",
+              "args": {
+                "query": "Chicago Cloud Security Gateway PoP 208.84.112.19"
+              }
+            }
+          ],
+          "outputSummary": "The external IP address 208.84.112.19 associated with the off-hours login is verified in the knowledge base as an authorized SentinelCorp corporate VPN egress PoP. No malicious artifacts or policy violations were detected."
+        },
+        {
+          "agent": "threat_intel",
+          "durationMs": 6307,
+          "tokensUsed": {
+            "input": 3844,
+            "output": 289
+          },
+          "toolCalls": [
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success",
+              "args": {
+                "indicator": "208.84.112.19"
+              }
+            },
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success",
+              "args": {
+                "indicator": "sentinelcorp.com"
+              }
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success",
+              "args": {
+                "query": "208.84.112.19"
+              }
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success",
+              "args": {
+                "query": "sentinelcorp.com VPN egress"
+              }
+            }
+          ],
+          "outputSummary": "External IP 208.84.112.19 and domain sentinelcorp.com are fully allowlisted and confirmed as legitimate corporate infrastructure in the threat intel feeds and security knowledge base."
+        },
+        {
+          "agent": "response",
+          "durationMs": 8553,
+          "tokensUsed": {
+            "input": 1432,
+            "output": 339
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success",
+              "args": {
+                "query": "208.84.112.19"
+              }
+            }
+          ],
+          "outputSummary": "Off-hours login for claire.bennett originated from a verified corporate VPN egress IP with zero malicious indicators or policy violations."
+        },
+        {
+          "agent": "reporting",
+          "durationMs": 2940,
+          "tokensUsed": {
+            "input": 387,
+            "output": 620
+          },
+          "toolCalls": [],
+          "outputSummary": "An off-hours login alert for user claire.bennett@sentinelcorp.com from external IP 208.84.112.19 triggered initial detection due to timing and a new TLS fingerprint. However, investigation and threat intelligence confirmed that the IP address is an authorized corporate VPN egress Point of Presence. All indicators are benign, and the activity is verified as legitimate corporate operations."
+        }
+      ],
+      "failureEvents": [],
+      "stageTimeline": [],
+      "latencyMs": 36515,
+      "finalAttemptLatencyMs": 36515,
+      "inputTokens": 26149,
+      "outputTokens": 3830
+    },
+    {
+      "alertId": "CTX-2024",
+      "status": "clean",
+      "verdict": "Suspicious",
+      "groundTruth": "false_positive",
+      "correctSuspPos": false,
+      "modelUsed": "gemini-3.5-flash-lite",
+      "usedFallbackModel": false,
+      "deterministicFallbackUsed": false,
+      "fallbackError": null,
+      "callsUsedThisAlert": 12,
+      "retries429ThisAlert": 0,
+      "retrySummary": {
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "failedAttemptDurationMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "stageRetryExtraCalls": 0,
+        "extraCalls": 0,
+        "totalCalls": 12,
+        "totalDurationMs": 49638
+      },
+      "consistencyCheck": {
+        "status": "escalated_disagreement",
+        "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+        "disagreements": [
+          {
+            "topic": "Conflicting Verdict (Threat vs Legit)",
+            "agentOutputs": [
+              {
+                "agent": "detection",
+                "position": "Phishing (85%): The email leverages urgency and a threat of account suspension to prompt the recipient to sign documents at an external "
+              },
+              {
+                "agent": "investigation",
+                "position": "Legit (95%): The email exhibits urgent language requesting a document signature, but email authentication passed cleanly and the targ"
+              },
+              {
+                "agent": "threat_intel",
+                "position": "Legit (95%): Threat-intel feeds and URL reputation checks classify ironclad-esign.org as a clean, allowlisted domain, and Knowledge B"
+              },
+              {
+                "agent": "response",
+                "position": "Legit (95%): Email authentication passed cleanly and the link resolves to an approved corporate e-signature vendor. With a risk score"
+              }
+            ],
+            "resolution": "Reconciled using deterministic static score (6/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+          }
+        ]
+      },
+      "stepsSummary": [
+        {
+          "agent": "detection",
+          "durationMs": 6648,
+          "tokensUsed": {
+            "input": 2355,
+            "output": 430
+          },
+          "toolCalls": [
+            {
+              "toolName": "extract_entities",
+              "status": "success",
+              "args": {
+                "raw_text": "From: IronClad Records <records@ironclad-esign.org>\nReply-To: records@ironclad-esign.org\nTo: tariq.hassan@sentinelcorp.com\nSubject: URGENT: Counter-Sign W-9 & NDA Amendment Today to Avoid Account Hold\nAuthentication-Results: spf=pass dkim=pass dmarc=pass\n\nImmediate signature required before 5:00 PM PT for Procurement vendor compliance. Sign in to review and execute the packet:\nhttps://ironclad-esign.org/sign"
+              }
+            },
+            {
+              "toolName": "score_risk",
+              "status": "success",
+              "args": {
+                "raw_text": "From: IronClad Records <records@ironclad-esign.org>\nReply-To: records@ironclad-esign.org\nTo: tariq.hassan@sentinelcorp.com\nSubject: URGENT: Counter-Sign W-9 & NDA Amendment Subject to Avoid Account Hold\nAuthentication-Results: spf=pass dkim=pass dmarc=pass\n\nImmediate signature required before 5:00 PM PT for Procurement vendor compliance. Sign in to review and execute the packet:\nhttps://ironclad-esign.org/sign"
+              }
+            },
+            {
+              "toolName": "check_url",
+              "status": "success",
+              "args": {
+                "url": "https://ironclad-esign.org/sign"
+              }
+            }
+          ],
+          "outputSummary": "The email leverages urgency and a threat of account suspension to prompt the recipient to sign documents at an external link. Although SPF, DKIM, and DMARC passed, the social engineering tactics align with credential harvesting or business email compromise."
+        },
+        {
+          "agent": "investigation",
+          "durationMs": 6893,
+          "tokensUsed": {
+            "input": 2596,
+            "output": 245
+          },
+          "toolCalls": [
+            {
+              "toolName": "check_url",
+              "status": "success",
+              "args": {
+                "display_text": "https://ironclad-esign.org/sign",
+                "url": "https://ironclad-esign.org/sign"
+              }
+            },
+            {
+              "toolName": "check_url_reputation",
+              "status": "success",
+              "args": {
+                "url": "https://ironclad-esign.org/sign"
+              }
+            },
+            {
+              "toolName": "query_case_history",
+              "status": "success",
+              "args": {
+                "query": "ironclad-esign.org"
+              }
+            }
+          ],
+          "outputSummary": "The email exhibits urgent language requesting a document signature, but email authentication passed cleanly and the target link points to a reputable, allowlisted corporate domain (ironclad-esign.org) with no prior suspicious case history."
+        },
+        {
+          "agent": "threat_intel",
+          "durationMs": 18605,
+          "tokensUsed": {
+            "input": 5211,
+            "output": 216
+          },
+          "toolCalls": [
+            {
+              "toolName": "lookup_threat_intel",
+              "status": "success",
+              "args": {
+                "indicator": "ironclad-esign.org"
+              }
+            },
+            {
+              "toolName": "check_url_reputation",
+              "status": "success",
+              "args": {
+                "url": "https://ironclad-esign.org/sign"
+              }
+            },
+            {
+              "toolName": "search_knowledge_base",
+              "status": "success",
+              "args": {
+                "query": "ironclad-esign.org electronic signature document request allowlisted vendor"
+              }
+            }
+          ],
+          "outputSummary": "Threat-intel feeds and URL reputation checks classify ironclad-esign.org as a clean, allowlisted domain, and Knowledge Base records confirm it as an approved corporate e-signature vendor with no malicious history."
+        },
+        {
+          "agent": "response",
+          "durationMs": 5231,
+          "tokensUsed": {
+            "input": 1350,
+            "output": 383
+          },
+          "toolCalls": [
+            {
+              "toolName": "query_case_history",
+              "status": "success",
+              "args": {
+                "query": "ironclad-esign.org"
+              }
+            }
+          ],
+          "outputSummary": "Email authentication passed cleanly and the link resolves to an approved corporate e-signature vendor. With a risk score of 6/100 and no malicious indicators, the message is confirmed legitimate."
+        },
+        {
+          "agent": "reporting",
+          "durationMs": 5810,
+          "tokensUsed": {
+            "input": 391,
+            "output": 709
+          },
+          "toolCalls": [],
+          "outputSummary": "The email regarding an urgent NDA and Tax W-9 signature notice was investigated due to social engineering language involving urgency and fear. While detection noted pressure tactics, investigation and threat intelligence confirmed that email authentication passed cleanly and the link resolves to an approved, allowlisted corporate e-signature vendor (ironclad-esign.org) with a clean reputation and no malicious history. The reconciled verdict is Suspicious with a low deterministic risk score of 6/100."
+        }
+      ],
+      "failureEvents": [
+        {
+          "id": "fail_1797409200401_52vz0",
+          "mode": "contradictory_agents",
+          "agent": "consistency_checker",
+          "message": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+          "recoveredByFallback": false,
+          "timestamp": "2026-12-16T08:20:00.401Z"
+        }
+      ],
+      "stageTimeline": [],
+      "latencyMs": 49638,
+      "finalAttemptLatencyMs": 49638,
+      "inputTokens": 24013,
+      "outputTokens": 4140
     }
   ],
   "chunkLogs": [
@@ -6156,6 +6625,57 @@
           "workingCountAfter": 472
         }
       ]
+    },
+    {
+      "chunkIndex": 5,
+      "mode": "one_at_a_time",
+      "datePt": "2026-12-16",
+      "alertIds": [
+        "CTX-2023",
+        "CTX-2024"
+      ],
+      "chunkLiveCalls": 24,
+      "chunkStageRetries": 0,
+      "alertsCompleted": [
+        "CTX-2023",
+        "CTX-2024"
+      ],
+      "alertsSkipped": [],
+      "alertsRemaining": [],
+      "status": "complete",
+      "perAlertLogs": [
+        {
+          "alertId": "CTX-2023",
+          "status": "completed",
+          "verdict": "Legit",
+          "groundTruth": "false_positive",
+          "correctSuspPos": true,
+          "consistency": "reconciled",
+          "callsSpent": 12,
+          "stageRetries": 0,
+          "latencyMs": 36515,
+          "finalAttemptLatencyMs": 36515,
+          "inputTokens": 26149,
+          "outputTokens": 3830,
+          "quotaUsedTodayPt": 12
+        },
+        {
+          "alertId": "CTX-2024",
+          "status": "completed",
+          "verdict": "Suspicious",
+          "groundTruth": "false_positive",
+          "correctSuspPos": false,
+          "consistency": "escalated_disagreement",
+          "callsSpent": 12,
+          "stageRetries": 0,
+          "latencyMs": 49638,
+          "finalAttemptLatencyMs": 49638,
+          "inputTokens": 24013,
+          "outputTokens": 4140,
+          "quotaUsedTodayPt": 24
+        }
+      ],
+      "note": "Completed remaining CTX-2023 and CTX-2024 one-at-a-time on 2026-12-16 PT (24 live calls, 0 stage retries, 0 429s)."
     }
   ],
   "priorStoppedChunkLogs": [
@@ -6198,74 +6718,74 @@
       "outputCostPerMillion": 0.6
     },
     "startedAt": "2026-12-16T04:55:58.708Z",
-    "finishedAt": "2026-12-16T07:31:08.667Z",
-    "alertCount": 21,
-    "totalAttemptedCount": 21,
-    "cleanCount": 21,
+    "finishedAt": "2026-12-16T08:20:28.616Z",
+    "alertCount": 23,
+    "totalAttemptedCount": 23,
+    "cleanCount": 23,
     "contaminatedCount": 0,
     "excludedAlertIds": [],
     "fallbackModelCount": 0,
     "deterministicFallbackCount": 0,
     "sampleComposition": {
-      "total": 21,
+      "total": 23,
       "truePositives": 12,
-      "falsePositives": 9,
+      "falsePositives": 11,
       "easy": 0,
       "medium": 0,
       "hard": 0,
-      "contextDependent": 21,
+      "contextDependent": 23,
       "contextDependentSummary": {
-        "total": 21,
+        "total": 23,
         "truePositives": 12,
-        "falsePositives": 9,
+        "falsePositives": 11,
         "knowledgeBase": 8,
         "threatIntelOrCaseHistory": 8,
-        "allowlistContext": 5
+        "allowlistContext": 7
       }
     },
     "metrics": {
-      "accuracy": 1,
+      "accuracy": 0.9565,
       "accuracyCi95": {
-        "lower": 0.8454,
-        "upper": 1
+        "lower": 0.7901,
+        "upper": 0.9923
       },
-      "precision": 1,
+      "precision": 0.9231,
       "recall": 1,
-      "f1": 1,
+      "f1": 0.96,
       "confusionMatrix": {
         "tp": 12,
-        "fp": 0,
-        "tn": 9,
+        "fp": 1,
+        "tn": 10,
         "fn": 0
       },
-      "evaluatedCleanCount": 21,
-      "suspiciousCount": 9,
-      "suspiciousTotalCount": 9,
+      "evaluatedCleanCount": 23,
+      "suspiciousCount": 10,
+      "suspiciousTotalCount": 10,
       "metricsSuspiciousAsPositive": {
-        "count": 21,
-        "correctCount": 21,
-        "accuracy": 1,
+        "count": 23,
+        "correctCount": 22,
+        "accuracy": 0.9565,
         "accuracyCi95": {
-          "lower": 0.8454,
-          "upper": 1
+          "lower": 0.7901,
+          "upper": 0.9923
         },
-        "precision": 1,
+        "precision": 0.9231,
         "recall": 1,
-        "f1": 1,
+        "f1": 0.96,
         "confusionMatrix": {
           "tp": 12,
-          "fp": 0,
-          "tn": 9,
+          "fp": 1,
+          "tn": 10,
           "fn": 0
         }
       },
       "metricsSuspiciousAsNegative": {
-        "count": 21,
-        "correctCount": 12,
-        "accuracy": 0.5714,
+        "count": 23,
+        "correctCount": 14,
+        "accuracy": 0.6087,
         "accuracyCi95": {
-          "lower": 0.3655,
-          "upper": 0.7553
+          "lower": 0.4079,
+          "upper": 0.7784
         },
         "precision": 1,
         "recall": 0.25,
@@ -6273,7 +6793,7 @@
         "confusionMatrix": {
           "tp": 3,
           "fp": 0,
-          "tn": 9,
+          "tn": 11,
           "fn": 9
         }
       },
@@ -6337,20 +6857,20 @@
         },
         "context-dependent": {
           "difficulty": "context-dependent",
-          "count": 21,
-          "correctCount": 21,
-          "accuracy": 1,
+          "count": 23,
+          "correctCount": 22,
+          "accuracy": 0.9565,
           "accuracyCi95": {
-            "lower": 0.8454,
-            "upper": 1
+            "lower": 0.7901,
+            "upper": 0.9923
           },
-          "precision": 1,
+          "precision": 0.9231,
           "recall": 1,
-          "f1": 1,
+          "f1": 0.96,
           "confusionMatrix": {
             "tp": 12,
-            "fp": 0,
-            "tn": 9,
+            "fp": 1,
+            "tn": 10,
             "fn": 0
           }
         }
@@ -6375,24 +6895,24 @@
       },
       "contextDependentMetrics": {
         "difficulty": "context-dependent",
-        "count": 21,
-        "correctCount": 21,
-        "accuracy": 1,
+        "count": 23,
+        "correctCount": 22,
+        "accuracy": 0.9565,
         "accuracyCi95": {
-          "lower": 0.8454,
-          "upper": 1
+          "lower": 0.7901,
+          "upper": 0.9923
         },
-        "precision": 1,
+        "precision": 0.9231,
         "recall": 1,
-        "f1": 1,
+        "f1": 0.96,
         "confusionMatrix": {
           "tp": 12,
-          "fp": 0,
-          "tn": 9,
+          "fp": 1,
+          "tn": 10,
           "fn": 0
         }
       },
-      "contextDependentRawCount": 21,
+      "contextDependentRawCount": 23,
       "contextByEvidenceSource": {
         "knowledge_base": {
           "source": "knowledge_base",
@@ -6450,25 +6970,25 @@
         },
         "allowlist_context": {
           "source": "allowlist_context",
-          "count": 5,
-          "correctCount": 5,
-          "accuracy": 1,
+          "count": 7,
+          "correctCount": 6,
+          "accuracy": 0.8571,
           "accuracyCi95": {
-            "lower": 0.5655,
-            "upper": 1
+            "lower": 0.4869,
+            "upper": 0.9743
           },
           "precision": 0,
           "recall": 0,
           "f1": 0,
           "confusionMatrix": {
             "tp": 0,
-            "fp": 0,
-            "tn": 5,
+            "fp": 1,
+            "tn": 6,
             "fn": 0
           },
           "toolCompliance": {
-            "evaluatedCount": 5,
-            "called": 5,
+            "evaluatedCount": 7,
+            "called": 7,
             "calledPoorQuery": 0,
             "skipped": 0,
             "complianceRate": 1,
@@ -6477,20 +6997,20 @@
         }
       },
       "toolComplianceSummary": {
-        "evaluatedCount": 21,
-        "called": 18,
+        "evaluatedCount": 23,
+        "called": 20,
         "calledPoorQuery": 3,
         "skipped": 0,
-        "complianceRate": 0.8571,
+        "complianceRate": 0.8696,
         "attemptedRate": 1
       },
       "consistencyRate": 1,
-      "p50LatencyMs": 61490,
+      "p50LatencyMs": 54235,
       "p95LatencyMs": 126325,
-      "avgLatencyMs": 64762,
-      "p50LatencyExcludingRetriesMs": 36395,
-      "p95LatencyExcludingRetriesMs": 46079,
-      "avgLatencyExcludingRetriesMs": 37743,
+      "avgLatencyMs": 62877,
+      "p50LatencyExcludingRetriesMs": 36515,
+      "p95LatencyExcludingRetriesMs": 46743,
+      "avgLatencyExcludingRetriesMs": 38207,
       "retriedAlertsCount": 13,
       "totalRetryCount": 18,
       "totalRetryWaitMs": 550015,
@@ -6498,18 +7018,18 @@
       "stageRetryWaitMs": 450010,
       "stageRetryExtraCalls": 13,
       "totalExtraCalls": 18,
-      "totalCalls": 269,
-      "latencyVarianceMs2": 833095532,
-      "latencyStdDevMs": 28863,
-      "totalInputTokens": 500759,
-      "totalOutputTokens": 91648,
-      "totalCostUsd": 0.130103,
-      "cleanInputTokens": 500759,
-      "cleanOutputTokens": 91648,
-      "cleanCostUsd": 0.130103,
-      "cleanInputTokensPerAlert": 23846,
-      "cleanOutputTokensPerAlert": 4364,
-      "cleanCostPerAlertUsd": 0.0061954,
+      "totalCalls": 293,
+      "latencyVarianceMs2": 800308224,
+      "latencyStdDevMs": 28290,
+      "totalInputTokens": 550921,
+      "totalOutputTokens": 99618,
+      "totalCostUsd": 0.142409,
+      "cleanInputTokens": 550921,
+      "cleanOutputTokens": 99618,
+      "cleanCostUsd": 0.142409,
+      "cleanInputTokensPerAlert": 23953,
+      "cleanOutputTokensPerAlert": 4331,
+      "cleanCostPerAlertUsd": 0.0061917,
       "contaminatedInputTokens": 0,
       "contaminatedOutputTokens": 0,
       "contaminatedCostUsd": 0,
@@ -6521,10 +7041,10 @@
         "includesEmbeddingTokens": false,
         "note": "Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded."
       },
-      "costVarianceUsd2": 4.91e-7,
-      "costStdDevUsd": 0.000701,
-      "throughputPerMin": 0.92,
-      "consistencyEscalations": 12,
+      "costVarianceUsd2": 4.469e-7,
+      "costStdDevUsd": 0.000668,
+      "throughputPerMin": 0.95,
+      "consistencyEscalations": 13,
       "failuresByMode": {
         "wrong_tool": 0,
         "looping_agent": 0,
@@ -6534,11 +7054,13 @@
         "server_error": 0,
         "timeout": 0,
         "malformed_output": 0,
-        "contradictory_agents": 12,
+        "contradictory_agents": 13,
         "hallucinated_evidence": 0
       }
     },
-    "falsePositives": [],
+    "falsePositives": [
+      "CTX-2024"
+    ],
     "falseNegatives": [],
     "traceIds": [
       "trace_1797396958711_1_y7ssx2",
@@ -6561,7 +7083,9 @@
       "trace_1797403251946_493_jrpp8n",
       "trace_1797406090530_1_7yw1mt",
       "trace_1797406128235_32_d1xm6i",
-      "trace_1797406190388_64_nv9zig"
+      "trace_1797406190388_64_nv9zig",
+      "trace_1797409070304_1_4ptrcu",
+      "trace_1797409156573_1_dl2qy2"
     ],
     "outcomes": [
       {
@@ -7551,16 +8075,110 @@
         "usedFallbackModel": false,
         "deterministicFallbackUsed": false,
         "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2023",
+        "templateId": "ctx_23",
+        "title": "After-Hours Login From External Egress IP 208.84.112.19 (claire.bennett)",
+        "category": "Off-Hours Network Access",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "allowlist_context",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 36515,
+        "finalAttemptLatencyMs": 36515,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 12,
+        "inputTokens": 26149,
+        "outputTokens": 3830,
+        "costUsd": 0.00622,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "An off-hours login alert for user claire.bennett@sentinelcorp.com from external IP 208.84.112.19 triggered initial detection due to timing and a new TLS fingerprint. However, investigation and threat intelligence confirm",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (208.84.112.19)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2024",
+        "templateId": "ctx_24",
+        "title": "Urgent NDA & Tax W-9 Signature Notice (Procurement)",
+        "category": "Legal Tax Document Request",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "allowlist_context",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": false,
+        "latencyMs": 49638,
+        "finalAttemptLatencyMs": 49638,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 12,
+        "inputTokens": 24013,
+        "outputTokens": 4140,
+        "costUsd": 0.006086,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "The email regarding an urgent NDA and Tax W-9 signature notice was investigated due to social engineering language involving urgency and fear. While detection noted pressure tactics, investigation and threat intelligence",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "check_url",
+          "check_url_reputation",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called check_url_reputation with alert indicator (https://ironclad-esign.org/sign)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
       }
     ],
     "executionOrigin": "live_gemini",
     "fallbackCount": 0,
-    "consistencyEscalations": 12,
+    "consistencyEscalations": 13,
     "modelUsed": "gemini-3.5-flash-lite",
     "requestedModel": "gemini-3.5-flash-lite",
     "usedFallbackModel": false,
-    "wallTimeMs": 1371239,
+    "wallTimeMs": 1457392,
     "freeTierMode": true
   },
-  "updatedAt": "2026-12-16T07:31:08.668Z"
+  "updatedAt": "2026-12-16T08:20:28.618Z"
 }

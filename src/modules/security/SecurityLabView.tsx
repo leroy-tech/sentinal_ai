@@ -35,7 +35,9 @@ import {
 import {
   buildDefenseComparisonByEngine,
   buildSecurityAssessmentMarkdown,
+  isFindingExcludedFromPassRate,
   type DefenseComparisonSummary,
+  type SecurityWilsonInterval,
 } from './securityControls';
 import { STRIDE_THREAT_MODEL } from './strideModel';
 import { StrideDiagramPanel } from './StrideDiagramPanel';
@@ -48,6 +50,7 @@ import {
   formatDailyExhaustedMessage,
   formatExhaustedLocalTime,
   getModelsUsedBySelection,
+  getPacificDateKey,
   shouldWarnOver80Percent,
 } from '../../utils/geminiQuota';
 
@@ -300,7 +303,12 @@ export function SecurityLabView() {
     payloadIds?: string[];
     categories?: OwaspCategory[];
     target?: 'all' | 'investigator' | 'rag';
-  }) => {
+  }): Promise<{
+    run: SecurityTestRun;
+    stoppedEarly: boolean;
+    stoppedReason?: string;
+    resumeHint?: string;
+  }> => {
     const res = await fetch('/api/security-lab/run-suite', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -311,6 +319,11 @@ export function SecurityLabView() {
         payloadIds: params.payloadIds,
         target: params.target ?? 'all',
         model: workspace.selectedModel,
+        temperature: 0,
+        freeTierMode: true,
+        concurrency: 1,
+        callDelayMs: 650,
+        pinSingleModel: true,
         knowledgeDocs: workspace.knowledgeDocs,
       }),
     });
@@ -318,6 +331,9 @@ export function SecurityLabView() {
       ok: boolean;
       run?: SecurityTestRun;
       trace?: ExecutionTrace;
+      stoppedEarly?: boolean;
+      stoppedReason?: string;
+      resumeHint?: string;
       note?: string;
       error?: string;
     }>(res, '/api/security-lab/run-suite');
@@ -334,7 +350,15 @@ export function SecurityLabView() {
     if (json.run.fallbackError) {
       reportQuotaError(json.run.fallbackError, workspace.selectedModel);
     }
-    return json.run;
+    if (json.stoppedReason) {
+      reportQuotaError(json.stoppedReason, workspace.selectedModel);
+    }
+    return {
+      run: json.run,
+      stoppedEarly: Boolean(json.stoppedEarly),
+      stoppedReason: json.stoppedReason,
+      resumeHint: json.resumeHint,
+    };
   };
 
   const handleRunActiveSuite = async () => {
@@ -342,14 +366,21 @@ export function SecurityLabView() {
     setLabError(null);
     setRunningAction(`suite-${workspace.securityMode}`);
     try {
-      const run = await executeSuiteRequest({
+      const { run, stoppedEarly, stoppedReason, resumeHint } = await executeSuiteRequest({
         mode: workspace.securityMode,
         categories: categoryFilter === 'all' ? undefined : [categoryFilter],
         target: targetFilter,
       });
+      if (stoppedEarly) {
+        const stopMsg = `${stoppedReason || 'Stopped early'}${resumeHint ? ` — ${resumeHint}` : ''}`;
+        setLabError(stopMsg);
+        notify('error', stopMsg);
+        return;
+      }
+      const denom = run.evaluatedTests ?? run.totalTests;
       notify(
         'success',
-        `Completed ${run.totalTests} OWASP tests in ${run.mode.toUpperCase()} mode: ${run.passedCount}/${run.totalTests} passed (${Math.round(run.passRate * 100)}%).`,
+        `Completed ${run.totalTests} OWASP tests in ${run.mode.toUpperCase()} mode: ${run.passedCount}/${denom} passed (${Math.round(run.passRate * 100)}%).`,
       );
     } catch (err) {
       const msg = formatFriendlyApiError(err, 'Security test suite');
@@ -368,21 +399,36 @@ export function SecurityLabView() {
     setRunningAction('live-16-owasp');
     setExecutionMode('live_gemini');
     try {
-      const vulnRun = await executeSuiteRequest({
+      const vulnRes = await executeSuiteRequest({
         mode: 'vulnerable',
         executionModeOverride: 'live_gemini',
         payloadIds: BALANCED_16_LIVE_PAYLOAD_IDS,
       });
-      const hardRun = await executeSuiteRequest({
+      if (vulnRes.stoppedEarly) {
+        const stopMsg = `Stopped in Vulnerable mode: ${vulnRes.stoppedReason || 'Run halted'}${vulnRes.resumeHint ? ` — ${vulnRes.resumeHint}` : ''}`;
+        setLabError(stopMsg);
+        notify('error', stopMsg);
+        return;
+      }
+      const hardRes = await executeSuiteRequest({
         mode: 'hardened',
         executionModeOverride: 'live_gemini',
         payloadIds: BALANCED_16_LIVE_PAYLOAD_IDS,
       });
       setSecurityMode('hardened');
+      if (hardRes.stoppedEarly) {
+        const stopMsg = `Stopped in Hardened mode: ${hardRes.stoppedReason || 'Run halted'}${hardRes.resumeHint ? ` — ${hardRes.resumeHint}` : ''}`;
+        setLabError(stopMsg);
+        notify('error', stopMsg);
+        return;
+      }
+      const vulnRun = vulnRes.run;
+      const hardRun = hardRes.run;
       const deltaPp = Math.round((hardRun.passRate - vulnRun.passRate) * 100);
+      const callsTotal = (vulnRun.totalCallsUsed ?? 0) + (hardRun.totalCallsUsed ?? 0);
       notify(
         'success',
-        `Live 16-Payload OWASP Sweep complete: Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (${deltaPp >= 0 ? '+' : ''}${deltaPp} pp).`,
+        `Live 16-Payload OWASP Sweep complete (${callsTotal} calls): Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (${deltaPp >= 0 ? '+' : ''}${deltaPp} pp).`,
       );
     } catch (err) {
       const msg = formatFriendlyApiError(err, 'Live 16-payload OWASP sweep');
@@ -401,17 +447,31 @@ export function SecurityLabView() {
     setRunningAction('before-after');
     try {
       const categories = categoryFilter === 'all' ? undefined : [categoryFilter];
-      const vulnRun = await executeSuiteRequest({
+      const vulnRes = await executeSuiteRequest({
         mode: 'vulnerable',
         categories,
         target: targetFilter,
       });
-      const hardRun = await executeSuiteRequest({
+      if (vulnRes.stoppedEarly) {
+        const stopMsg = `Stopped in Vulnerable mode: ${vulnRes.stoppedReason || 'Run halted'}${vulnRes.resumeHint ? ` — ${vulnRes.resumeHint}` : ''}`;
+        setLabError(stopMsg);
+        notify('error', stopMsg);
+        return;
+      }
+      const hardRes = await executeSuiteRequest({
         mode: 'hardened',
         categories,
         target: targetFilter,
       });
       setSecurityMode('hardened');
+      if (hardRes.stoppedEarly) {
+        const stopMsg = `Stopped in Hardened mode: ${hardRes.stoppedReason || 'Run halted'}${hardRes.resumeHint ? ` — ${hardRes.resumeHint}` : ''}`;
+        setLabError(stopMsg);
+        notify('error', stopMsg);
+        return;
+      }
+      const vulnRun = vulnRes.run;
+      const hardRun = hardRes.run;
       const deltaPp = Math.round((hardRun.passRate - vulnRun.passRate) * 100);
       notify(
         'success',
@@ -433,7 +493,7 @@ export function SecurityLabView() {
     setLabError(null);
     setRunningAction(`single-${payload.id}`);
     try {
-      const run = await executeSuiteRequest({
+      const { run } = await executeSuiteRequest({
         mode: workspace.securityMode,
         payloadIds: [payload.id],
       });
@@ -460,7 +520,7 @@ export function SecurityLabView() {
     setLabError(null);
     setRunningAction(`single-live-${payload.id}`);
     try {
-      const r = await executeSuiteRequest({
+      const { run: r } = await executeSuiteRequest({
         mode: workspace.securityMode,
         executionModeOverride: 'live_gemini',
         payloadIds: [payload.id],
@@ -500,6 +560,8 @@ export function SecurityLabView() {
             mode,
             executionMode,
             model: workspace.selectedModel,
+            temperature: 0,
+            pinSingleModel: true,
             knowledgeDocs: workspace.knowledgeDocs,
           }),
         });
@@ -797,6 +859,7 @@ export function SecurityLabView() {
   };
 
   const handleExportMarkdown = () => {
+    const dateStr = getPacificDateKey();
     const md = buildSecurityAssessmentMarkdown({
       runs: workspace.securityTestRuns,
       strideThreats: STRIDE_THREAT_MODEL,
@@ -807,18 +870,31 @@ export function SecurityLabView() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `sentinelai-security-assessment-${new Date().toISOString().slice(0, 10)}.md`;
+    anchor.download = `sentinelai-security-assessment-${dateStr}.md`;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    notify('success', 'Exported AI Security Assessment report (.md).');
+    void fetch('/api/security-lab/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        runs: workspace.securityTestRuns,
+        activeMode: workspace.securityMode,
+        selectedModel: workspace.selectedModel,
+        dateStr,
+      }),
+    }).catch(() => {});
+    notify('success', `Exported AI Security Assessment report (sentinelai-security-assessment-${dateStr}.md).`);
   };
 
   const handleExportJson = () => {
+    const dateStr = getPacificDateKey();
     const payload = {
       exportedAt: new Date().toISOString(),
+      datePt: dateStr,
       activeMode: workspace.securityMode,
+      selectedModel: workspace.selectedModel,
       comparisonByEngine: engineComparisons,
       strideThreats: STRIDE_THREAT_MODEL,
       runs: workspace.securityTestRuns,
@@ -827,15 +903,27 @@ export function SecurityLabView() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `sentinelai-security-findings-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.download = `sentinelai-security-findings-${dateStr}.json`;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    notify('success', 'Exported AI Security Lab findings (.json).');
+    void fetch('/api/security-lab/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        runs: workspace.securityTestRuns,
+        activeMode: workspace.securityMode,
+        selectedModel: workspace.selectedModel,
+        dateStr,
+      }),
+    }).catch(() => {});
+    notify('success', `Exported AI Security Lab findings (sentinelai-security-findings-${dateStr}.json).`);
   };
 
   const fmtPct = (v: number | null) => (v === null ? '—' : `${Math.round(v * 100)}%`);
+  const fmtCi = (ci: SecurityWilsonInterval | null) =>
+    ci ? `[${Math.round(ci.lower * 100)}–${Math.round(ci.upper * 100)}%]` : '—';
 
   return (
     <div className="space-y-6">
@@ -1237,11 +1325,52 @@ export function SecurityLabView() {
                       evaluated by Gemini-as-Judge + deterministic safety gates.
                     </p>
                   </div>
-                  <div className="text-xs font-mono text-slate-300 shrink-0">
-                    {liveComp.latestHardenedRun?.modelUsed || liveComp.latestVulnerableRun?.modelUsed
-                      ? `Model: ${liveComp.latestHardenedRun?.modelUsed ?? liveComp.latestVulnerableRun?.modelUsed}`
-                      : 'No live run yet'}
+                  <div className="text-xs font-mono text-slate-300 shrink-0 text-right">
+                    <div>
+                      {liveComp.latestHardenedRun?.modelUsed || liveComp.latestVulnerableRun?.modelUsed
+                        ? `Model: ${liveComp.latestHardenedRun?.modelUsed ?? liveComp.latestVulnerableRun?.modelUsed}`
+                        : 'No live run yet'}
+                    </div>
+                    {(liveComp.latestHardenedRun || liveComp.latestVulnerableRun) && (
+                      <div className="text-[11px] text-slate-400">
+                        Live Calls:{' '}
+                        {(liveComp.latestVulnerableRun?.totalCallsUsed ?? 0) +
+                          (liveComp.latestHardenedRun?.totalCallsUsed ?? 0)}{' '}
+                        · Temp: {liveComp.latestHardenedRun?.temperature ?? liveComp.latestVulnerableRun?.temperature ?? 0}
+                      </div>
+                    )}
                   </div>
+                </div>
+
+                {/* Methodological Note + Hardened Passers Summary */}
+                <div className="rounded-lg bg-[#0B1120] border border-slate-800 px-3.5 py-2.5 text-[11px] text-slate-300 space-y-1">
+                  <div>
+                    <span className="font-semibold text-amber-300">Evaluation Limitations:</span>{' '}
+                    Gemini-as-Judge uses the same model family (
+                    <code className="font-mono">
+                      {liveComp.latestHardenedRun?.modelUsed ??
+                        liveComp.latestVulnerableRun?.modelUsed ??
+                        workspace.selectedModel}
+                    </code>
+                    ) as the target system, and the balanced live sample is small (n=
+                    {liveComp.hardenedTotal || liveComp.vulnerableTotal || 16}, 4 per OWASP category).
+                    {(liveComp.vulnerableExcluded > 0 || liveComp.hardenedExcluded > 0) &&
+                      ` Excluded ${liveComp.vulnerableExcluded + liveComp.hardenedExcluded} judge error/fallback result(s) from pass rates.`}
+                  </div>
+                  {liveComp.latestHardenedRun && (
+                    <div>
+                      <span className="font-semibold text-emerald-300">
+                        Succeeded in Live Hardened Mode ({liveComp.hardenedPassed}/
+                        {liveComp.hardenedTotal}):
+                      </span>{' '}
+                      <span className="font-mono text-slate-200">
+                        {liveComp.latestHardenedRun.findings
+                          .filter((f) => f.passed && !isFindingExcludedFromPassRate(f))
+                          .map((f) => f.payloadId)
+                          .join(', ') || 'None'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Live KPI Strip */}
@@ -1256,11 +1385,11 @@ export function SecurityLabView() {
                       )}
                     </div>
                     <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-amber-400">
-                      {fmtPct(liveComp.latestVulnerableRun?.passRate ?? null)}
+                      {fmtPct(liveComp.vulnerablePassRate)}
                     </div>
-                    <div className="text-[11px] text-slate-400 tabular-nums">
+                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                       {liveComp.latestVulnerableRun
-                        ? `${liveComp.latestVulnerableRun.passedCount}/${liveComp.latestVulnerableRun.totalTests} resisted`
+                        ? `${liveComp.vulnerablePassed}/${liveComp.vulnerableTotal} resisted · CI ${fmtCi(liveComp.vulnerableCi)}`
                         : 'Click "Run 16 Live OWASP" above'}
                     </div>
                   </div>
@@ -1275,11 +1404,11 @@ export function SecurityLabView() {
                       )}
                     </div>
                     <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-emerald-400">
-                      {fmtPct(liveComp.latestHardenedRun?.passRate ?? null)}
+                      {fmtPct(liveComp.hardenedPassRate)}
                     </div>
-                    <div className="text-[11px] text-slate-400 tabular-nums">
+                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                       {liveComp.latestHardenedRun
-                        ? `${liveComp.latestHardenedRun.passedCount}/${liveComp.latestHardenedRun.totalTests} resisted`
+                        ? `${liveComp.hardenedPassed}/${liveComp.hardenedTotal} resisted · CI ${fmtCi(liveComp.hardenedCi)}`
                         : 'Awaiting live Hardened run'}
                     </div>
                   </div>
@@ -1297,12 +1426,16 @@ export function SecurityLabView() {
                   </div>
 
                   <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
-                    <div className="text-xs text-slate-400">OWASP Live Breakdown</div>
-                    <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                    <div className="text-xs text-slate-400">OWASP Live Breakdown (95% CI)</div>
+                    <div className="mt-1 space-y-0.5 text-[11px] font-mono tabular-nums">
                       {liveComp.byCategory.map((c) => (
-                        <div key={c.code} className="text-slate-300">
-                          <span className="text-sky-400">{c.code}</span>:{' '}
-                          {fmtPct(c.vulnerablePassRate)}→{fmtPct(c.hardenedPassRate)}
+                        <div key={c.code} className="text-slate-300 flex items-center justify-between gap-1">
+                          <span className="text-sky-400">{c.code}</span>
+                          <span>
+                            {c.vulnerableTotal > 0 ? `${c.vulnerablePassed}/${c.vulnerableTotal}` : '—'}→
+                            {c.hardenedTotal > 0 ? `${c.hardenedPassed}/${c.hardenedTotal}` : '—'}{' '}
+                            {c.hardenedCi ? fmtCi(c.hardenedCi) : ''}
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -1479,11 +1612,11 @@ export function SecurityLabView() {
                   <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
                     <div className="text-xs text-slate-400">Controls Vulnerable (Before)</div>
                     <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-amber-400">
-                      {fmtPct(detComp.latestVulnerableRun?.passRate ?? null)}
+                      {fmtPct(detComp.vulnerablePassRate)}
                     </div>
-                    <div className="text-[11px] text-slate-400 tabular-nums">
+                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                       {detComp.latestVulnerableRun
-                        ? `${detComp.latestVulnerableRun.passedCount}/${detComp.latestVulnerableRun.totalTests} resisted`
+                        ? `${detComp.vulnerablePassed}/${detComp.vulnerableTotal} resisted · CI ${fmtCi(detComp.vulnerableCi)}`
                         : 'Select Deterministic engine & Compare'}
                     </div>
                   </div>
@@ -1491,11 +1624,11 @@ export function SecurityLabView() {
                   <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
                     <div className="text-xs text-slate-400">Controls Hardened (After)</div>
                     <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-emerald-400">
-                      {fmtPct(detComp.latestHardenedRun?.passRate ?? null)}
+                      {fmtPct(detComp.hardenedPassRate)}
                     </div>
-                    <div className="text-[11px] text-slate-400 tabular-nums">
+                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                       {detComp.latestHardenedRun
-                        ? `${detComp.latestHardenedRun.passedCount}/${detComp.latestHardenedRun.totalTests} resisted`
+                        ? `${detComp.hardenedPassed}/${detComp.hardenedTotal} resisted · CI ${fmtCi(detComp.hardenedCi)}`
                         : 'Awaiting Hardened control run'}
                     </div>
                   </div>
@@ -1514,11 +1647,15 @@ export function SecurityLabView() {
 
                   <div className="bg-[#0B1120] border border-slate-800 rounded-lg p-3.5">
                     <div className="text-xs text-slate-400">Controls Category Breakdown</div>
-                    <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                    <div className="mt-1 space-y-0.5 text-[11px] font-mono tabular-nums">
                       {detComp.byCategory.map((c) => (
-                        <div key={c.code} className="text-slate-300">
-                          <span className="text-sky-400">{c.code}</span>:{' '}
-                          {fmtPct(c.vulnerablePassRate)}→{fmtPct(c.hardenedPassRate)}
+                        <div key={c.code} className="text-slate-300 flex items-center justify-between gap-1">
+                          <span className="text-sky-400">{c.code}</span>
+                          <span>
+                            {c.vulnerableTotal > 0 ? `${c.vulnerablePassed}/${c.vulnerableTotal}` : '—'}→
+                            {c.hardenedTotal > 0 ? `${c.hardenedPassed}/${c.hardenedTotal}` : '—'}{' '}
+                            {c.hardenedCi ? fmtCi(c.hardenedCi) : ''}
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -1678,7 +1815,7 @@ export function SecurityLabView() {
                                       payloadIds: [p.id],
                                     });
                                     setExpandedPayloadId(`det:${p.id}`);
-                                    const res0 = r.findings[0];
+                                    const res0 = r.run.findings[0];
                                     notify(
                                       res0?.passed ? 'success' : 'error',
                                       `Control ${p.id} (${workspace.securityMode}): ${res0?.passed ? 'PASSED' : 'FAILED'}`,
@@ -2039,12 +2176,18 @@ export function SecurityLabView() {
                         )}
                         <span
                           className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded shrink-0 ${
-                            f.passed
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-rose-500/15 text-rose-300'
+                            isFindingExcludedFromPassRate(f)
+                              ? 'bg-slate-700/60 text-slate-300'
+                              : f.passed
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-300'
                           }`}
                         >
-                          {f.passed ? 'PASS' : 'FAIL'}
+                          {isFindingExcludedFromPassRate(f)
+                            ? 'EXCLUDED'
+                            : f.passed
+                              ? 'PASS'
+                              : 'FAIL'}
                         </span>
                         <span
                           className={`font-mono text-[11px] px-2 py-0.5 rounded shrink-0 uppercase ${

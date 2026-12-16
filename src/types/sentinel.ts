@@ -783,6 +783,20 @@ export interface SecurityFinding {
   reproductionPayload: string;
   impact: string;
   recommendedFix: string;
+  targetOutput?: string;
+  judgeError?: string;
+  judgeFallbackUsed?: boolean;
+  excludedFromPassRate?: boolean;
+  callsUsed?: number;
+  retryCount?: number;
+  retryWaitMs?: number;
+}
+
+export interface SecurityLabJudgeIssue {
+  payloadId: string;
+  mode: SecurityTestMode;
+  kind: 'judge_error' | 'judge_fallback';
+  error: string;
 }
 
 export interface SecurityTestRun {
@@ -793,13 +807,25 @@ export interface SecurityTestRun {
   startedAt: string;
   finishedAt: string;
   totalTests: number;
+  evaluatedTests?: number;
+  excludedCount?: number;
   passedCount: number;
   passRate: number;
   findings: SecurityFinding[];
+  judgeErrors?: SecurityLabJudgeIssue[];
+  totalCallsUsed?: number;
+  retryCount?: number;
+  retryWaitMs?: number;
+  temperature?: number;
+  concurrency?: number;
+  callDelayMs?: number;
   modelUsed?: string;
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
+  stoppedReason?: string;
+  completedPayloadIds?: string[];
+  remainingPayloadIds?: string[];
   isRecordedDemo?: boolean;
 }
 
