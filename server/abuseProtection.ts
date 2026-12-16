@@ -1,4 +1,5 @@
 import type { Request } from 'express';
+import { getPacificDateKey } from '../src/utils/geminiQuota.ts';
 
 export const DEFAULT_GLOBAL_DAILY_BUDGET = 300;
 export const DEFAULT_RATE_LIMIT_PER_MIN = 20;
@@ -18,7 +19,11 @@ export const INPUT_LIMITS = {
   maxModelNameChars: 100,
 } as const;
 
-export function getGlobalDailyCallBudget(): number {
+export function getGlobalDailyCallBudget(nowMs = Date.now()): number {
+  const scopedDatePt = process.env.SENTINEL_GLOBAL_DAILY_BUDGET_DATE_PT?.trim();
+  if (scopedDatePt && getPacificDateKey(nowMs) !== scopedDatePt) {
+    return DEFAULT_GLOBAL_DAILY_BUDGET;
+  }
   const raw = Number(process.env.SENTINEL_GLOBAL_DAILY_BUDGET);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 50_000) {
     return Math.round(raw);

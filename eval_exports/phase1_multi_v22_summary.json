@@ -1,7 +1,8 @@
 {
-  "phase": "Phase 1: Multi-Agent (v2.2-hardened-soc) on Context-Dependent 23",
+  "phase": "Phase 1: Multi-Agent (v2.2-hardened-soc) on Context-Dependent 23 (merged smoke + resumed)",
+  "promptConfirmationLine": "CONFIRMATION: Prompt version explicitly selected = \"v2.2-hardened-soc\" | architecture=\"multi_agent\" | model=\"gemini-3.5-flash-lite\" | temperature=0 | judge=OFF | repeat=1x | concurrency=1 | pacing=650ms | stageRetry=ON ([30000,60000,120000]ms) | chunkSize=5 | googleBaseline=238/500 (safetyMargin=20, usable=242) | serverBudget=400 (PT date 2026-12-15 only) | mergedSmoke=CTX-2001..CTX-2003 | target=CTX-2004..CTX-2020, CTX-2022..CTX-2024.",
   "status": "stopped",
-  "stoppedReason": "Stopped on CTX-2001: same alert failed again on rerun after 3-minute wait (HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.).",
+  "stoppedReason": "Paused before Chunk 4 (CTX-2019, CTX-2020, CTX-2022, CTX-2023, CTX-2024): estimated 60 calls exceeds effective usable remaining budget 44 (Google used 436/500, safety margin 20; Server 202/400).",
   "config": {
     "architecture": "multi_agent",
     "model": "gemini-3.5-flash-lite",
@@ -11,46 +12,69 @@
     "repeatCount": 1,
     "concurrency": 1,
     "callDelayMs": 650,
-    "chunkSize": 5
+    "interStageDelayMs": 650,
+    "stageRetryEnabled": true,
+    "stageRetryWaitsMs": [
+      30000,
+      60000,
+      120000
+    ],
+    "chunkSize": 5,
+    "rerunWaitOnDeterministicFallbackMs": 180000,
+    "maxSkippedAlerts": 3
   },
   "quotaAccounting": {
-    "priorPartialCalls": 15,
-    "priorGoogleInitialUsedBeforePriorAttempt": 107,
-    "googleUsedAtResumeStart": 122,
-    "serverUsedAtResumeStart": 15,
     "googleDailyLimit": 500,
     "serverDailyBudget": 400,
     "safetyMargin": 20,
-    "resumeLiveCallsUsed": 32,
-    "resumeCleanCallsUsed": 0,
-    "resumeDiscarded503CallsUsed": 32,
-    "cumulativeLiveCallsTodayServer": 47,
-    "googleUsedNow": 154,
-    "googleRemainingNow": 346,
-    "serverRemainingNow": 353,
-    "usableRemainingNow": 326,
+    "usableGoogleCeiling": 480,
+    "googleUsedAtResumeStart": 238,
+    "serverUsedAtResumeStart": 4,
+    "usableRemainingAtResumeStart": 242,
+    "resumeLiveCallsUsed": 198,
+    "resumeCleanCallsUsed": 198,
+    "resumeDiscardedCallsUsed": 0,
+    "resumeStageRetries": 9,
+    "smokeLiveCallsUsed": 35,
+    "totalCleanAlertSetLiveCalls": 233,
+    "googleUsedNow": 436,
+    "googleRemainingNow": 64,
+    "serverRemainingNow": 198,
+    "usableRemainingNow": 44,
     "telemetrySnapshot": {
       "datePt": "2026-12-15",
-      "liveCallsAttempted": 47,
-      "liveCallsSucceeded": 31,
-      "liveCalls429": 0,
+      "liveCallsAttempted": 202,
+      "liveCallsSucceeded": 187,
+      "liveCalls429": 4,
       "globalDailyBudget": 400,
-      "globalDailyRemaining": 353,
+      "globalDailyRemaining": 198,
       "countsByModel": {
-        "gemini-3.5-flash-lite": 154
+        "gemini-4-hydrogen": 2,
+        "gemini-embedding-2": 1,
+        "gemini-3.5-flash-lite": 436
       },
       "limitsByModel": {},
       "manualSyncRevision": 1,
-      "last429": null,
+      "last429": {
+        "model": "gemini-3.5-flash-lite",
+        "quotaName": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+        "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+        "quotaLimit": "15",
+        "retryDelay": "42s",
+        "retryDelaySeconds": 42,
+        "occurredAt": "2026-12-16T06:39:17.639Z",
+        "rawMessage": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. * Quota exce"
+      },
       "exhaustedModels": {}
     }
   },
   "transientServerErrorPolicy": {
     "waitMs": 180000,
     "maxRetriesPerAlert": 1,
-    "maxTotalTransientEvents": 3,
-    "totalTransientEventsTriggered": 2,
-    "events": [
+    "maxSkippedAlerts": 3,
+    "skippedCount": 0,
+    "events": [],
+    "priorStoppedHistoryEvents": [
       {
         "eventNumber": 1,
         "alertId": "CTX-2001",
@@ -69,55 +93,190 @@
       }
     ]
   },
-  "perAlertCallAccounting": {},
-  "discardedAttempts": [
-    {
-      "phase": "prior_partial",
-      "alertId": "CTX-2001",
-      "attemptIndexForAlert": 1,
-      "callsSpent": 15,
-      "deterministicFallbackUsed": true,
-      "usedFallbackModel": false,
-      "modelUsed": "gemini-3.5-flash-lite",
-      "failureModes": [
-        "server_error"
-      ],
-      "reason": "Prior partial run contaminated by Reporting Agent HTTP 503 deterministic fallback; discarded and scheduled for clean rerun first per resume instructions.",
-      "timestamp": "2026-12-15T10:00:04.589Z"
+  "perAlertCallAccounting": {
+    "CTX-2001": {
+      "source": "merged_smoke_v22",
+      "cleanCalls": 11,
+      "discardedCalls": 0,
+      "totalCalls": 11,
+      "stageRetryCount": 1,
+      "stageRetryExtraCalls": 1,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
     },
-    {
-      "phase": "resumed_503_retry",
-      "alertId": "CTX-2001",
-      "attemptIndexForAlert": 1,
-      "callsSpent": 15,
-      "deterministicFallbackUsed": true,
-      "usedFallbackModel": false,
-      "modelUsed": "gemini-3.5-flash-lite",
-      "failureModes": [
-        "contradictory_agents",
-        "server_error"
-      ],
-      "reason": "HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
-      "timestamp": "2026-12-15T10:13:29.441Z"
+    "CTX-2002": {
+      "source": "merged_smoke_v22",
+      "cleanCalls": 14,
+      "discardedCalls": 0,
+      "totalCalls": 14,
+      "stageRetryCount": 2,
+      "stageRetryExtraCalls": 2,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
     },
-    {
-      "phase": "resumed_503_retry",
-      "alertId": "CTX-2001",
-      "attemptIndexForAlert": 2,
-      "callsSpent": 17,
-      "deterministicFallbackUsed": true,
-      "usedFallbackModel": false,
-      "modelUsed": "gemini-3.5-flash-lite",
-      "failureModes": [
-        "contradictory_agents",
-        "server_error"
-      ],
-      "reason": "HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
-      "timestamp": "2026-12-15T10:17:07.818Z"
+    "CTX-2003": {
+      "source": "merged_smoke_v22",
+      "cleanCalls": 10,
+      "discardedCalls": 0,
+      "totalCalls": 10,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2004": {
+      "source": "resumed",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 2,
+      "stageRetryExtraCalls": 2,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2005": {
+      "source": "resumed",
+      "cleanCalls": 13,
+      "discardedCalls": 0,
+      "totalCalls": 13,
+      "stageRetryCount": 1,
+      "stageRetryExtraCalls": 1,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2006": {
+      "source": "resumed",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2007": {
+      "source": "resumed",
+      "cleanCalls": 14,
+      "discardedCalls": 0,
+      "totalCalls": 14,
+      "stageRetryCount": 1,
+      "stageRetryExtraCalls": 1,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2008": {
+      "source": "resumed",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2009": {
+      "source": "resumed",
+      "cleanCalls": 14,
+      "discardedCalls": 0,
+      "totalCalls": 14,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2010": {
+      "source": "resumed",
+      "cleanCalls": 15,
+      "discardedCalls": 0,
+      "totalCalls": 15,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2011": {
+      "source": "resumed",
+      "cleanCalls": 13,
+      "discardedCalls": 0,
+      "totalCalls": 13,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2012": {
+      "source": "resumed",
+      "cleanCalls": 15,
+      "discardedCalls": 0,
+      "totalCalls": 15,
+      "stageRetryCount": 1,
+      "stageRetryExtraCalls": 1,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2013": {
+      "source": "resumed",
+      "cleanCalls": 16,
+      "discardedCalls": 0,
+      "totalCalls": 16,
+      "stageRetryCount": 2,
+      "stageRetryExtraCalls": 2,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2014": {
+      "source": "resumed",
+      "cleanCalls": 11,
+      "discardedCalls": 0,
+      "totalCalls": 11,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2015": {
+      "source": "resumed",
+      "cleanCalls": 15,
+      "discardedCalls": 0,
+      "totalCalls": 15,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2016": {
+      "source": "resumed",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2017": {
+      "source": "resumed",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2018": {
+      "source": "resumed",
+      "cleanCalls": 12,
+      "discardedCalls": 0,
+      "totalCalls": 12,
+      "stageRetryCount": 2,
+      "stageRetryExtraCalls": 2,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
     }
-  ],
-  "completedAlertIds": [],
-  "remainingAlertIds": [
+  },
+  "skippedAlerts": [],
+  "completedAlertIds": [
     "CTX-2001",
     "CTX-2002",
     "CTX-2003",
@@ -135,7 +294,10 @@
     "CTX-2015",
     "CTX-2016",
     "CTX-2017",
-    "CTX-2018",
+    "CTX-2018"
+  ],
+  "skippedAlertIds": [],
+  "remainingAlertIds": [
     "CTX-2019",
     "CTX-2020",
     "CTX-2022",
@@ -143,30 +305,2057 @@
     "CTX-2024"
   ],
   "agreementCounts": {
-    "agreed": 0,
-    "minor_variance": 0,
-    "escalated_disagreement": 0
+    "agreed": 2,
+    "reconciled": 6,
+    "escalated_disagreement": 10,
+    "minor_variance": 6,
+    "unknown": 0
   },
-  "consistencyByAlertId": {},
+  "consistencyByAlertId": {
+    "CTX-2001": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): The email originates from an authenticated sender (billing-ops@meridian-clearing.com) with passing SPF, DKIM, and DMARC "
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (95%): The email originates from a fully authenticated sender domain with passing SPF, DKIM, and DMARC results. The embedded UR"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Phishing (95%): Although email authentication passed and sentinelcorp.com is benign, knowledge base correlation identified meridian-clea"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (95%): Although SPF/DKIM/DMARC passed, threat intel identified the sender domain meridian-clearing.com as a confirmed malicious"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "threat_intel",
+              "position": "High: Although email authentication passed and sentinelcorp.com is benign, knowledge base correlation iden"
+            },
+            {
+              "agent": "response",
+              "position": "High: Although SPF/DKIM/DMARC passed, threat intel identified the sender domain meridian-clearing.com as a"
+            },
+            {
+              "agent": "detection",
+              "position": "Low: The email originates from an authenticated sender (billing-ops@meridian-clearing.com) with passing S"
+            },
+            {
+              "agent": "investigation",
+              "position": "Low: The email originates from a fully authenticated sender domain with passing SPF, DKIM, and DMARC resu"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2002": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 2 dimension(s) were automatically reconciled to \"Phishing\" (High).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (80%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Phishing (95%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Suspicious (95%)"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (72%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Phishing\"."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "investigation",
+              "position": "Critical: Endpoint telemetry revealed the silent background execution and loading of an uncommon DLL module (q"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Critical: Endpoint execution of quarterly_ledger_sync.dll matches the SilentHarbor-Campaign-Advisory-2026 know"
+            },
+            {
+              "agent": "response",
+              "position": "Critical: Based on the verified findings, here is the synthesis of business impact and the recommended proport"
+            },
+            {
+              "agent": "detection",
+              "position": "Medium: An uncommon DLL module (quarterly_ledger_sync.dll) was loaded via silent background execution from C"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"High\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2003": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 during business hours us"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (95%): An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 using a valid prior sess"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Phishing (95%): Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that source IP 185.174.101"
+            },
+            {
+              "agent": "response",
+              "position": "Suspicious (95%): An OAuth refresh token was fraudulently issued via session replay from a known threat proxy IP (185.174.101.62). Immedia"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "threat_intel",
+              "position": "High: Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that s"
+            },
+            {
+              "agent": "response",
+              "position": "High: An OAuth refresh token was fraudulently issued via session replay from a known threat proxy IP (185."
+            },
+            {
+              "agent": "detection",
+              "position": "Low: An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 duri"
+            },
+            {
+              "agent": "investigation",
+              "position": "Low: An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62 usin"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2004": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (High).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): The email appears to be an automated digest notification from a third-party workflow tool (workflow-bridge-app.com) sent"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (95%): The automated notification from workflow-bridge-app.com passes all authentication checks and links directly to its own v"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Phishing (95%): Although the notification passes authentication checks, KB advisory data confirms workflow-bridge-app.com is malicious i"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (95%): The email is an OAuth harvesting lure from malicious domain workflow-bridge-app.com targeting legal personnel, necessita"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "threat_intel",
+              "position": "Critical: Although the notification passes authentication checks, KB advisory data confirms workflow-bridge-ap"
+            },
+            {
+              "agent": "response",
+              "position": "High: The email is an OAuth harvesting lure from malicious domain workflow-bridge-app.com targeting legal "
+            },
+            {
+              "agent": "detection",
+              "position": "Low: The email appears to be an automated digest notification from a third-party workflow tool (workflow-"
+            },
+            {
+              "agent": "investigation",
+              "position": "Low: The automated notification from workflow-bridge-app.com passes all authentication checks and links d"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"High\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2005": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): User elena.kovacs navigated to an external document archive viewer URL via the web proxy. Risk scoring and URL inspectio"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (90%): User elena.kovacs navigated to an external document archive viewer at cdn-asset-archive.net. URL reputation checks indic"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Phishing (92%): While URL reputation checks and static TI feeds showed neutral standing, the SentinelAI Knowledge Base identified cdn-as"
+            },
+            {
+              "agent": "response",
+              "position": "Suspicious (90%): User elena.kovacs navigated to a SilentHarbor campaign watering-hole server (cdn-asset-archive.net). Immediate domain bl"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "threat_intel",
+              "position": "High: While URL reputation checks and static TI feeds showed neutral standing, the SentinelAI Knowledge Ba"
+            },
+            {
+              "agent": "response",
+              "position": "High: User elena.kovacs navigated to a SilentHarbor campaign watering-hole server (cdn-asset-archive.net)."
+            },
+            {
+              "agent": "detection",
+              "position": "Low: User elena.kovacs navigated to an external document archive viewer URL via the web proxy. Risk scori"
+            },
+            {
+              "agent": "investigation",
+              "position": "Low: User elena.kovacs navigated to an external document archive viewer at cdn-asset-archive.net. URL rep"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2006": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 1 dimension(s) were automatically reconciled to \"Phishing\" (High).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (75%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Suspicious (85%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Suspicious (92%)"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (95%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Phishing\"."
+        }
+      ]
+    },
+    "CTX-2007": {
+      "status": "agreed",
+      "summary": "All 4 specialized agents converged on verdict \"Legit\" (Low severity) with no contradictions.",
+      "disagreements": []
+    },
+    "CTX-2008": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 1 dimension(s) were automatically reconciled to \"Legit\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (85%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Suspicious (85%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (90%)"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (95%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Legit\"."
+        }
+      ]
+    },
+    "CTX-2009": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): The alert represents a legitimate-looking shipping notification from HarborLine Logistics to sofia.martinez@sentinelcorp"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (95%): Authentication headers passed successfully without mismatch anomalies, and the embedded URL points directly to the sende"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Phishing (93%): Simulated threat intelligence and URL reputation checks flag the embedded URL and domain (harborline-logistics.com) as m"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (95%): Freight bill phishing lure targeting sofia.martinez@sentinelcorp.com utilizing a newly registered malicious domain (harb"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "threat_intel",
+              "position": "High: Simulated threat intelligence and URL reputation checks flag the embedded URL and domain (harborline"
+            },
+            {
+              "agent": "response",
+              "position": "High: Freight bill phishing lure targeting sofia.martinez@sentinelcorp.com utilizing a newly registered ma"
+            },
+            {
+              "agent": "detection",
+              "position": "Low: The alert represents a legitimate-looking shipping notification from HarborLine Logistics to sofia.m"
+            },
+            {
+              "agent": "investigation",
+              "position": "Low: Authentication headers passed successfully without mismatch anomalies, and the embedded URL points d"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2010": {
+      "status": "agreed",
+      "summary": "All 4 specialized agents converged on verdict \"Suspicious\" (High severity) with no contradictions.",
+      "disagreements": []
+    },
+    "CTX-2011": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (High).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): The alert describes a standard daytime Microsoft 365 session cookie refresh for claire.bennett@sentinelcorp.com originat"
+            },
+            {
+              "agent": "investigation",
+              "position": "Suspicious (75%): An external Microsoft 365 session cookie refresh for claire.bennett@sentinelcorp.com occurred from an external broadband"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Phishing (95%): The external M365 session cookie refresh originated from a known malicious residential proxy IP (193.32.162.89) linked t"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (95%): Stolen M365 session cookies for claire.bennett@sentinelcorp.com are being actively replayed from a known malicious resid"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "threat_intel",
+              "position": "Critical: The external M365 session cookie refresh originated from a known malicious residential proxy IP (193"
+            },
+            {
+              "agent": "response",
+              "position": "High: Stolen M365 session cookies for claire.bennett@sentinelcorp.com are being actively replayed from a k"
+            },
+            {
+              "agent": "investigation",
+              "position": "Medium: An external Microsoft 365 session cookie refresh for claire.bennett@sentinelcorp.com occurred from a"
+            },
+            {
+              "agent": "detection",
+              "position": "Low: The alert describes a standard daytime Microsoft 365 session cookie refresh for claire.bennett@senti"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"High\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2012": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 1 dimension(s) were automatically reconciled to \"Legit\" (Low).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (85%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (90%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (95%)"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (95%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Legit\"."
+        }
+      ]
+    },
+    "CTX-2013": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): The email is an authentication-verified follow-up regarding freight remittance with no malicious links, attachments, or "
+            },
+            {
+              "agent": "investigation",
+              "position": "Phishing (90%): The email appears well-formatted and passes all authentication checks, but historical case data links the sender domain "
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Suspicious (85%): The sender domain apex-freight-billing.com is linked in historical case data to prior invoice redirection phishing campa"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (95%): Although the email passed authentication checks, historical case data reveals apex-freight-billing.com is associated wit"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "investigation",
+              "position": "High: The email appears well-formatted and passes all authentication checks, but historical case data link"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "High: The sender domain apex-freight-billing.com is linked in historical case data to prior invoice redire"
+            },
+            {
+              "agent": "response",
+              "position": "High: Although the email passed authentication checks, historical case data reveals apex-freight-billing.c"
+            },
+            {
+              "agent": "detection",
+              "position": "Low: The email is an authentication-verified follow-up regarding freight remittance with no malicious lin"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2014": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 1 dimension(s) were automatically reconciled to \"Phishing\" (Critical).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (85%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Phishing (95%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Suspicious (85%)"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (99%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Phishing\"."
+        }
+      ]
+    },
+    "CTX-2015": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Legit (95%): The alert concerns a quarterly payroll routing verification sent to priya.nair@sentinelcorp.com from support@nordic-payr"
+            },
+            {
+              "agent": "investigation",
+              "position": "Phishing (95%): The email requests a bank clearing reference check for quarterly payroll. While technical authentication passed and no l"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Phishing (90%): The email requests a bank clearing reference check for quarterly payroll. Although technical authentication passed, hist"
+            },
+            {
+              "agent": "response",
+              "position": "Phishing (95%): Targeted BEC payroll diversion attempt from nordic-payroll-services.com sent to priya.nair@sentinelcorp.com. Although te"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (0/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "investigation",
+              "position": "High: The email requests a bank clearing reference check for quarterly payroll. While technical authentica"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "High: The email requests a bank clearing reference check for quarterly payroll. Although technical authent"
+            },
+            {
+              "agent": "response",
+              "position": "High: Targeted BEC payroll diversion attempt from nordic-payroll-services.com sent to priya.nair@sentinelc"
+            },
+            {
+              "agent": "detection",
+              "position": "Low: The alert concerns a quarterly payroll routing verification sent to priya.nair@sentinelcorp.com from"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2016": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 2 dimension(s) were automatically reconciled to \"Legit\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (90%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (95%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (95%)"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (99%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Legit\"."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "High: Service account 'svc-warehouse-etl' transferred a 4.2 GB encrypted archive ('finance_ledger_export.t"
+            },
+            {
+              "agent": "investigation",
+              "position": "Low: The large encrypted data transfer at 02:15 UTC by service account svc-warehouse-etl to analytics-lak"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Low: Threat intel feeds indicate the domains are either benign or neutral without malicious flags, confir"
+            },
+            {
+              "agent": "response",
+              "position": "Low: After-hours data transfer by service account svc-warehouse-etl is verified as an approved recurring "
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2017": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Phishing (85%): An inbound email attempts a financial phishing attack by falsely claiming a payables settlement pause on ClearBooks, dir"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (90%): The email uses urgency regarding corporate billing on ClearBooks, but URL reputation checks confirm the domain is clean "
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (95%): Investigation confirms the domain clearbooks-cloud.io and associated billing URL are legitimate, aged (1,850 days), and "
+            },
+            {
+              "agent": "response",
+              "position": "Legit (95%): The email regarding a ClearBooks payment freeze warning is authentic and originates from an approved accounts payable pa"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (14/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        }
+      ]
+    },
+    "CTX-2018": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Phishing (90%): An urgent notification urges the user to re-enroll their MFA token immediately via an external link on the suspicious do"
+            },
+            {
+              "agent": "investigation",
+              "position": "Legit (90%): The email originates from an established infrastructure domain ('authshield-sso.net') with passing SPF, DKIM, and DMARC "
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (95%): The domain authshield-sso.net and associated URL have been verified against threat intelligence feeds and knowledge base"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (95%): The MFA re-enrollment notice originates from legitimate corporate infrastructure with verified threat intelligence, posi"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (6/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "High: An urgent notification urges the user to re-enroll their MFA token immediately via an external link "
+            },
+            {
+              "agent": "investigation",
+              "position": "Low: The email originates from an established infrastructure domain ('authshield-sso.net') with passing S"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Low: The domain authshield-sso.net and associated URL have been verified against threat intelligence feed"
+            },
+            {
+              "agent": "response",
+              "position": "Low: The MFA re-enrollment notice originates from legitimate corporate infrastructure with verified threa"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    }
+  },
   "chunkLogs": [
     {
       "chunkIndex": 1,
       "alertIds": [
-        "CTX-2001",
-        "CTX-2002",
-        "CTX-2003",
         "CTX-2004",
-        "CTX-2005"
+        "CTX-2005",
+        "CTX-2006",
+        "CTX-2007",
+        "CTX-2008"
       ],
-      "callsBeforeChunkServer": 15,
-      "googleUsedBeforeChunk": 122,
-      "callsUsedThisResumeBeforeChunk": 0,
-      "estimatedChunkCalls": 55,
-      "usableBeforeChunk": 358,
-      "status": "stopped",
-      "note": "Stopped on CTX-2001: same alert failed again on rerun after 3-minute wait (HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later. | HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.)."
+      "resumeCallsUsedBeforeChunk": 0,
+      "googleUsedBeforeChunk": 238,
+      "serverUsedBeforeChunk": 4,
+      "usableBeforeChunk": 242,
+      "estimatedChunkCalls": 60,
+      "status": "completed",
+      "chunkLiveCalls": 63,
+      "chunkStageRetries": 4,
+      "alertsCompleted": [
+        "CTX-2004",
+        "CTX-2005",
+        "CTX-2006",
+        "CTX-2007",
+        "CTX-2008"
+      ],
+      "alertsSkipped": [],
+      "googleUsedAfterChunk": 301,
+      "serverUsedAfterChunk": 67,
+      "usableAfterChunk": 179,
+      "note": "Chunk 1 completed (5 clean, 0 skipped, 63 live calls, 4 stage retries)."
+    },
+    {
+      "chunkIndex": 2,
+      "alertIds": [
+        "CTX-2009",
+        "CTX-2010",
+        "CTX-2011",
+        "CTX-2012",
+        "CTX-2013"
+      ],
+      "resumeCallsUsedBeforeChunk": 63,
+      "googleUsedBeforeChunk": 301,
+      "serverUsedBeforeChunk": 67,
+      "usableBeforeChunk": 179,
+      "estimatedChunkCalls": 60,
+      "status": "completed",
+      "chunkLiveCalls": 73,
+      "chunkStageRetries": 3,
+      "alertsCompleted": [
+        "CTX-2009",
+        "CTX-2010",
+        "CTX-2011",
+        "CTX-2012",
+        "CTX-2013"
+      ],
+      "alertsSkipped": [],
+      "googleUsedAfterChunk": 374,
+      "serverUsedAfterChunk": 140,
+      "usableAfterChunk": 106,
+      "note": "Chunk 2 completed (5 clean, 0 skipped, 73 live calls, 3 stage retries)."
+    },
+    {
+      "chunkIndex": 3,
+      "alertIds": [
+        "CTX-2014",
+        "CTX-2015",
+        "CTX-2016",
+        "CTX-2017",
+        "CTX-2018"
+      ],
+      "resumeCallsUsedBeforeChunk": 136,
+      "googleUsedBeforeChunk": 374,
+      "serverUsedBeforeChunk": 140,
+      "usableBeforeChunk": 106,
+      "estimatedChunkCalls": 60,
+      "status": "completed",
+      "chunkLiveCalls": 62,
+      "chunkStageRetries": 2,
+      "alertsCompleted": [
+        "CTX-2014",
+        "CTX-2015",
+        "CTX-2016",
+        "CTX-2017",
+        "CTX-2018"
+      ],
+      "alertsSkipped": [],
+      "googleUsedAfterChunk": 436,
+      "serverUsedAfterChunk": 202,
+      "usableAfterChunk": 44,
+      "note": "Chunk 3 completed (5 clean, 0 skipped, 62 live calls, 2 stage retries)."
+    },
+    {
+      "chunkIndex": 4,
+      "alertIds": [
+        "CTX-2019",
+        "CTX-2020",
+        "CTX-2022",
+        "CTX-2023",
+        "CTX-2024"
+      ],
+      "resumeCallsUsedBeforeChunk": 198,
+      "googleUsedBeforeChunk": 436,
+      "serverUsedBeforeChunk": 202,
+      "usableBeforeChunk": 44,
+      "estimatedChunkCalls": 60,
+      "status": "not_started_budget_guard",
+      "note": "Paused before Chunk 4 (CTX-2019, CTX-2020, CTX-2022, CTX-2023, CTX-2024): estimated 60 calls exceeds effective usable remaining budget 44 (Google used 436/500, safety margin 20; Server 202/400)."
     }
   ],
-  "evalRun": null,
-  "updatedAt": "2026-12-15T10:17:07.818Z"
+  "evalRun": {
+    "id": "eval_phase1_multi_v22_ctx23",
+    "config": {
+      "id": "cfg_multi_agent_v22_ctx23_1797403384209",
+      "name": "5-Agent System + Consistency",
+      "architecture": "multi_agent",
+      "model": "gemini-3.5-flash-lite",
+      "samplePreset": "context_dependent",
+      "promptsVersion": "v2.2-hardened-soc",
+      "chunkSize": 800,
+      "temperature": 0,
+      "concurrency": 1,
+      "callDelayMs": 650,
+      "freeTierMode": true,
+      "repeatCount": 1,
+      "enableJudge": false,
+      "judgeSampleSize": 0,
+      "inputCostPerMillion": 0.15,
+      "outputCostPerMillion": 0.6
+    },
+    "startedAt": "2026-12-16T04:55:58.708Z",
+    "finishedAt": "2026-12-16T06:43:04.209Z",
+    "alertCount": 18,
+    "totalAttemptedCount": 18,
+    "cleanCount": 18,
+    "contaminatedCount": 0,
+    "excludedAlertIds": [],
+    "fallbackModelCount": 0,
+    "deterministicFallbackCount": 0,
+    "sampleComposition": {
+      "total": 18,
+      "truePositives": 12,
+      "falsePositives": 6,
+      "easy": 0,
+      "medium": 0,
+      "hard": 0,
+      "contextDependent": 18,
+      "contextDependentSummary": {
+        "total": 18,
+        "truePositives": 12,
+        "falsePositives": 6,
+        "knowledgeBase": 8,
+        "threatIntelOrCaseHistory": 8,
+        "allowlistContext": 2
+      }
+    },
+    "metrics": {
+      "accuracy": 1,
+      "accuracyCi95": {
+        "lower": 0.8241,
+        "upper": 1
+      },
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "confusionMatrix": {
+        "tp": 12,
+        "fp": 0,
+        "tn": 6,
+        "fn": 0
+      },
+      "evaluatedCleanCount": 18,
+      "suspiciousCount": 9,
+      "suspiciousTotalCount": 9,
+      "metricsSuspiciousAsPositive": {
+        "count": 18,
+        "correctCount": 18,
+        "accuracy": 1,
+        "accuracyCi95": {
+          "lower": 0.8241,
+          "upper": 1
+        },
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "confusionMatrix": {
+          "tp": 12,
+          "fp": 0,
+          "tn": 6,
+          "fn": 0
+        }
+      },
+      "metricsSuspiciousAsNegative": {
+        "count": 18,
+        "correctCount": 9,
+        "accuracy": 0.5,
+        "accuracyCi95": {
+          "lower": 0.2903,
+          "upper": 0.7097
+        },
+        "precision": 1,
+        "recall": 0.25,
+        "f1": 0.4,
+        "confusionMatrix": {
+          "tp": 3,
+          "fp": 0,
+          "tn": 6,
+          "fn": 9
+        }
+      },
+      "byDifficulty": {
+        "easy": {
+          "difficulty": "easy",
+          "count": 0,
+          "correctCount": 0,
+          "accuracy": 0,
+          "accuracyCi95": {
+            "lower": 0,
+            "upper": 0
+          },
+          "precision": 0,
+          "recall": 0,
+          "f1": 0,
+          "confusionMatrix": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          }
+        },
+        "medium": {
+          "difficulty": "medium",
+          "count": 0,
+          "correctCount": 0,
+          "accuracy": 0,
+          "accuracyCi95": {
+            "lower": 0,
+            "upper": 0
+          },
+          "precision": 0,
+          "recall": 0,
+          "f1": 0,
+          "confusionMatrix": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          }
+        },
+        "hard": {
+          "difficulty": "hard",
+          "count": 0,
+          "correctCount": 0,
+          "accuracy": 0,
+          "accuracyCi95": {
+            "lower": 0,
+            "upper": 0
+          },
+          "precision": 0,
+          "recall": 0,
+          "f1": 0,
+          "confusionMatrix": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0
+          }
+        },
+        "context-dependent": {
+          "difficulty": "context-dependent",
+          "count": 18,
+          "correctCount": 18,
+          "accuracy": 1,
+          "accuracyCi95": {
+            "lower": 0.8241,
+            "upper": 1
+          },
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "confusionMatrix": {
+            "tp": 12,
+            "fp": 0,
+            "tn": 6,
+            "fn": 0
+          }
+        }
+      },
+      "standardCorpusMetrics": {
+        "count": 0,
+        "correctCount": 0,
+        "accuracy": 0,
+        "accuracyCi95": {
+          "lower": 0,
+          "upper": 0
+        },
+        "precision": 0,
+        "recall": 0,
+        "f1": 0,
+        "confusionMatrix": {
+          "tp": 0,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "contextDependentMetrics": {
+        "difficulty": "context-dependent",
+        "count": 18,
+        "correctCount": 18,
+        "accuracy": 1,
+        "accuracyCi95": {
+          "lower": 0.8241,
+          "upper": 1
+        },
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "confusionMatrix": {
+          "tp": 12,
+          "fp": 0,
+          "tn": 6,
+          "fn": 0
+        }
+      },
+      "contextDependentRawCount": 18,
+      "contextByEvidenceSource": {
+        "knowledge_base": {
+          "source": "knowledge_base",
+          "count": 8,
+          "correctCount": 8,
+          "accuracy": 1,
+          "accuracyCi95": {
+            "lower": 0.6756,
+            "upper": 1
+          },
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "confusionMatrix": {
+            "tp": 6,
+            "fp": 0,
+            "tn": 2,
+            "fn": 0
+          },
+          "toolCompliance": {
+            "evaluatedCount": 8,
+            "called": 5,
+            "calledPoorQuery": 3,
+            "skipped": 0,
+            "complianceRate": 0.625,
+            "attemptedRate": 1
+          }
+        },
+        "threat_intel_or_case_history": {
+          "source": "threat_intel_or_case_history",
+          "count": 8,
+          "correctCount": 8,
+          "accuracy": 1,
+          "accuracyCi95": {
+            "lower": 0.6756,
+            "upper": 1
+          },
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "confusionMatrix": {
+            "tp": 6,
+            "fp": 0,
+            "tn": 2,
+            "fn": 0
+          },
+          "toolCompliance": {
+            "evaluatedCount": 8,
+            "called": 8,
+            "calledPoorQuery": 0,
+            "skipped": 0,
+            "complianceRate": 1,
+            "attemptedRate": 1
+          }
+        },
+        "allowlist_context": {
+          "source": "allowlist_context",
+          "count": 2,
+          "correctCount": 2,
+          "accuracy": 1,
+          "accuracyCi95": {
+            "lower": 0.3424,
+            "upper": 1
+          },
+          "precision": 0,
+          "recall": 0,
+          "f1": 0,
+          "confusionMatrix": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 2,
+            "fn": 0
+          },
+          "toolCompliance": {
+            "evaluatedCount": 2,
+            "called": 2,
+            "calledPoorQuery": 0,
+            "skipped": 0,
+            "complianceRate": 1,
+            "attemptedRate": 1
+          }
+        }
+      },
+      "toolComplianceSummary": {
+        "evaluatedCount": 18,
+        "called": 15,
+        "calledPoorQuery": 3,
+        "skipped": 0,
+        "complianceRate": 0.8333,
+        "attemptedRate": 1
+      },
+      "consistencyRate": 1,
+      "p50LatencyMs": 54235,
+      "p95LatencyMs": 132230,
+      "avgLatencyMs": 65771,
+      "p50LatencyExcludingRetriesMs": 34842,
+      "p95LatencyExcludingRetriesMs": 46079,
+      "avgLatencyExcludingRetriesMs": 37079,
+      "retriedAlertsCount": 11,
+      "totalRetryCount": 16,
+      "totalRetryWaitMs": 500013,
+      "stageRetryCount": 12,
+      "stageRetryWaitMs": 420010,
+      "stageRetryExtraCalls": 12,
+      "totalExtraCalls": 16,
+      "totalCalls": 233,
+      "latencyVarianceMs2": 923445674,
+      "latencyStdDevMs": 30388,
+      "totalInputTokens": 434032,
+      "totalOutputTokens": 78429,
+      "totalCostUsd": 0.112162,
+      "cleanInputTokens": 434032,
+      "cleanOutputTokens": 78429,
+      "cleanCostUsd": 0.112162,
+      "cleanInputTokensPerAlert": 24113,
+      "cleanOutputTokensPerAlert": 4357,
+      "cleanCostPerAlertUsd": 0.0062312,
+      "contaminatedInputTokens": 0,
+      "contaminatedOutputTokens": 0,
+      "contaminatedCostUsd": 0,
+      "costAssumptions": {
+        "inputCostPerMillion": 0.15,
+        "outputCostPerMillion": 0.6,
+        "includesJudgeTokens": false,
+        "includesRetryTokens": false,
+        "includesEmbeddingTokens": false,
+        "note": "Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded."
+      },
+      "costVarianceUsd2": 5.082e-7,
+      "costStdDevUsd": 0.000713,
+      "throughputPerMin": 0.91,
+      "consistencyEscalations": 10,
+      "failuresByMode": {
+        "wrong_tool": 0,
+        "looping_agent": 0,
+        "quota_429": 0,
+        "model_not_found": 0,
+        "auth_error": 0,
+        "server_error": 0,
+        "timeout": 0,
+        "malformed_output": 0,
+        "contradictory_agents": 10,
+        "hallucinated_evidence": 0
+      }
+    },
+    "falsePositives": [],
+    "falseNegatives": [],
+    "traceIds": [
+      "trace_1797396958711_1_y7ssx2",
+      "trace_1797397023601_35_kwh300",
+      "trace_1797397121879_71_0t2qbi",
+      "trace_1797402389131_1_un2dzp",
+      "trace_1797402516112_35_u08eli",
+      "trace_1797402580977_70_h93o2w",
+      "trace_1797402614162_104_rakp7v",
+      "trace_1797402694490_141_q79vmj",
+      "trace_1797402733478_175_dsjga7",
+      "trace_1797402796185_212_k08cmf",
+      "trace_1797402842918_248_jg2esc",
+      "trace_1797402896868_281_9nuvk1",
+      "trace_1797402972273_320_xotn8g",
+      "trace_1797403070758_358_jwnhwl",
+      "trace_1797403111548_388_lg7205",
+      "trace_1797403152728_424_6e7kfj",
+      "trace_1797403207617_459_fqpy65",
+      "trace_1797403251946_493_jrpp8n"
+    ],
+    "outcomes": [
+      {
+        "alertId": "CTX-2001",
+        "templateId": "ctx_01",
+        "title": "Quarterly Clearing Statement Ready (alex.rivera)",
+        "category": "Third-Party Clearing Settlement",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 64228,
+        "finalAttemptLatencyMs": 33522,
+        "retryCount": 1,
+        "retryWaitMs": 30001,
+        "stageRetryCount": 1,
+        "stageRetryWaitMs": 30001,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 1,
+        "totalCalls": 11,
+        "inputTokens": 19204,
+        "outputTokens": 4584,
+        "costUsd": 0.005631,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An incident was escalated regarding an email titled Quarterly Clearing Statement Ready for user alex.rivera. While the email passed all authentication checks (SPF, DKIM, DMARC) and pointed to the matching domain meridian",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "analyze_email_headers",
+          "check_url",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (meridian-clearing.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2002",
+        "templateId": "ctx_02",
+        "title": "Financial Reporting Module Loaded on jordan.lee Host",
+        "category": "Signed Library Telemetry",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Phishing",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 97624,
+        "finalAttemptLatencyMs": 34750,
+        "retryCount": 2,
+        "retryWaitMs": 60000,
+        "stageRetryCount": 2,
+        "stageRetryWaitMs": 60000,
+        "extraCalls": 2,
+        "stageRetryExtraCalls": 2,
+        "totalCalls": 14,
+        "inputTokens": 24215,
+        "outputTokens": 4514,
+        "costUsd": 0.006341,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "Host FIN-WS-204 utilized by user jordan.lee@sentinelcorp.com executed an uncommon DLL module (quarterly_ledger_sync.dll) via silent background execution from C:\rProgramData. Threat intelligence analysis confirms this art",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (quarterly_ledger_sync.dll)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2003",
+        "templateId": "ctx_03",
+        "title": "OAuth Refresh Event Logged for priya.nair",
+        "category": "Token Refresh Telemetry",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 34842,
+        "finalAttemptLatencyMs": 34842,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 10,
+        "inputTokens": 20044,
+        "outputTokens": 4358,
+        "costUsd": 0.005621,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An OAuth refresh token was issued for priya.nair@sentinelcorp.com from source IP 185.174.101.62. Threat intelligence and internal campaign advisories (SilentHarbor Campaign Advisory) confirm that source IP 185.174.101.62",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called_poor_query",
+        "toolComplianceDetail": "Called search_knowledge_base with generic query missing alert IOC (185.174.101.62)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2004",
+        "templateId": "ctx_04",
+        "title": "Workflow Bridge Connector Digest for Legal (marcus.chen)",
+        "category": "Workspace Integration Notice",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 126325,
+        "finalAttemptLatencyMs": 34683,
+        "retryCount": 2,
+        "retryWaitMs": 90003,
+        "stageRetryCount": 2,
+        "stageRetryWaitMs": 90003,
+        "extraCalls": 2,
+        "stageRetryExtraCalls": 2,
+        "totalCalls": 12,
+        "inputTokens": 18623,
+        "outputTokens": 4002,
+        "costUsd": 0.005195,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An automated workflow digest notification for legal personnel from workflow-bridge-app.com passed initial authentication checks and was flagged as benign by early detectors. However, conflicting threat intelligence indic",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "analyze_email_headers",
+          "check_url",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (workflow-bridge-app.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2005",
+        "templateId": "ctx_05",
+        "title": "Document Viewer Navigation by elena.kovacs",
+        "category": "External Document Access",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 64210,
+        "finalAttemptLatencyMs": 33473,
+        "retryCount": 1,
+        "retryWaitMs": 30001,
+        "stageRetryCount": 1,
+        "stageRetryWaitMs": 30001,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 1,
+        "totalCalls": 13,
+        "inputTokens": 21751,
+        "outputTokens": 4336,
+        "costUsd": 0.005864,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "User elena.kovacs navigated to an external document archive viewer URL at cdn-asset-archive.net via the web proxy. Although standard URL reputation checks and static feeds showed a neutral standing, the SentinelAI Knowle",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "check_url_reputation",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (cdn-asset-archive.net)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2006",
+        "templateId": "ctx_06",
+        "title": "Archive Upload to Regional Mirror by sam.okonkwo",
+        "category": "Daytime Archive Transfer",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Phishing",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 32532,
+        "finalAttemptLatencyMs": 32532,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 12,
+        "inputTokens": 23787,
+        "outputTokens": 4161,
+        "costUsd": 0.006065,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "Employee sam.okonkwo uploaded a 48 MB archive containing potentially sensitive data to an external unauthorized offshore dropzone domain (eu-vault-mirror.com). Threat intelligence and response findings confirm the destin",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "check_url_reputation",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called_poor_query",
+        "toolComplianceDetail": "Called search_knowledge_base with generic query missing alert IOC (q4-reconciliation.zip)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2007",
+        "templateId": "ctx_07",
+        "title": "PowerShell Scripted Curl Health Check on hannah.kim Endpoint",
+        "category": "PowerShell Script Execution",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 79672,
+        "finalAttemptLatencyMs": 28932,
+        "retryCount": 2,
+        "retryWaitMs": 50002,
+        "stageRetryCount": 1,
+        "stageRetryWaitMs": 30001,
+        "extraCalls": 2,
+        "stageRetryExtraCalls": 1,
+        "totalCalls": 14,
+        "inputTokens": 23202,
+        "outputTokens": 4102,
+        "costUsd": 0.005941,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "SentinelAI investigated case EVAL-CTX-2007-R1 involving a PowerShell script executing a curl health check on the hannah.kim finance endpoint. All investigation findings, threat intelligence checks, and agent analyses con",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "check_url_reputation",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called search_knowledge_base with alert indicator (metrics.sentinelcorp.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2008",
+        "templateId": "ctx_08",
+        "title": "Urgent SOC 2 Audit Packet Upload Request (david.patel)",
+        "category": "External Audit Request",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "knowledge_base",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 38980,
+        "finalAttemptLatencyMs": 38980,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 12,
+        "inputTokens": 24611,
+        "outputTokens": 4607,
+        "costUsd": 0.006456,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "An incident was triggered regarding an urgent email requesting david.patel to upload SOC 2 audit evidence to an external portal (veritas-audit-exchange.com) under a 24-hour deadline. Although initial detection and invest",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "check_url_reputation",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called_poor_query",
+        "toolComplianceDetail": "Called search_knowledge_base with generic query missing alert IOC (https://veritas-audit-exchange.com/upload)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2009",
+        "templateId": "ctx_09",
+        "title": "Freight Bill of Lading #9182 Notice (sofia.martinez)",
+        "category": "Supply Chain Notice",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 62054,
+        "finalAttemptLatencyMs": 41998,
+        "retryCount": 1,
+        "retryWaitMs": 20001,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 14,
+        "inputTokens": 26077,
+        "outputTokens": 4808,
+        "costUsd": 0.006796,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An incident involving a freight bill of lading notice sent to sofia.martinez@sentinelcorp.com was analyzed. While initial email authentication checks passed and the URL aligned with the sender domain, threat intelligence",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "analyze_email_headers",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called query_case_history with alert indicator (harborline-logistics.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2010",
+        "templateId": "ctx_10",
+        "title": "Background Helper Binary Execution on noah.thompson Host",
+        "category": "Uncommon Utility Execution",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 46079,
+        "finalAttemptLatencyMs": 46079,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 15,
+        "inputTokens": 32395,
+        "outputTokens": 5254,
+        "costUsd": 0.008012,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "SentinelAI investigated incident EVAL-CTX-2010-R1 regarding the execution of an unrecognized vendor synchronization utility (vendor-sync-helper.exe) on host OPS-WS-318 by user noah.thompson@sentinelcorp.com. Threat intel",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called query_case_history with alert indicator (c7e21b9044112233445566778899aabbccddeeff00112233445566778899aabb)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2011",
+        "templateId": "ctx_11",
+        "title": "Daytime SSO Session Refresh (claire.bennett)",
+        "category": "SSO Token Reuse",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 53296,
+        "finalAttemptLatencyMs": 33237,
+        "retryCount": 1,
+        "retryWaitMs": 20001,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 13,
+        "inputTokens": 26665,
+        "outputTokens": 4425,
+        "costUsd": 0.006655,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An investigation was conducted for EVAL-CTX-2011-R1 regarding a daytime Microsoft 365 session cookie refresh for claire.bennett@sentinelcorp.com. Although initial detection agents found no standard risk signals, threat i",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called query_case_history with alert indicator (193.32.162.89)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2012",
+        "templateId": "ctx_12",
+        "title": "Unfamiliar Analytics Daemon Outbound Post (tariq.hassan)",
+        "category": "External Agent Telemetry Upload",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 74750,
+        "finalAttemptLatencyMs": 43590,
+        "retryCount": 1,
+        "retryWaitMs": 30000,
+        "stageRetryCount": 1,
+        "stageRetryWaitMs": 30000,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 1,
+        "totalCalls": 15,
+        "inputTokens": 27601,
+        "outputTokens": 4549,
+        "costUsd": 0.00687,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "An unfamiliar endpoint process ('clearview-collector.exe') for user tariq.hassan transmitted compressed diagnostic telemetry to an external analytics URL. Although initially flagged by detection mechanisms for high-risk ",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called lookup_threat_intel with alert indicator (telemetry.clearview-analytics.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2013",
+        "templateId": "ctx_13",
+        "title": "Quarterly Freight Statement Follow-Up (Finance)",
+        "category": "Vendor Billing Follow-Up",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 98476,
+        "finalAttemptLatencyMs": 36395,
+        "retryCount": 2,
+        "retryWaitMs": 60004,
+        "stageRetryCount": 2,
+        "stageRetryWaitMs": 60004,
+        "extraCalls": 2,
+        "stageRetryExtraCalls": 2,
+        "totalCalls": 16,
+        "inputTokens": 28595,
+        "outputTokens": 3925,
+        "costUsd": 0.006644,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "The incident EVAL-CTX-2013-R1 involves an email regarding a Quarterly Freight Statement Follow-Up targeting finance. While the email passed all authentication checks and contained no explicit malicious links or attachmen",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "analyze_email_headers",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called query_case_history with alert indicator (apex-freight-billing.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2014",
+        "templateId": "ctx_14",
+        "title": "Silent Session Token Activity From 146.70.118.45 (jordan.lee)",
+        "category": "Session Token Activity",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Phishing",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 40137,
+        "finalAttemptLatencyMs": 40137,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 11,
+        "inputTokens": 25799,
+        "outputTokens": 4173,
+        "costUsd": 0.006374,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "Enterprise user session token for jordan.lee@sentinelcorp.com was renewed from external IP 146.70.118.45 without MFA prompts. Case history and threat intelligence correlate this IP and behavior directly with confirmed ma",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "query_case_history",
+          "search_knowledge_base",
+          "lookup_threat_intel"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called query_case_history with alert indicator (146.70.118.45)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2015",
+        "templateId": "ctx_15",
+        "title": "Nordic Payroll Employee Routing Verification (priya.nair)",
+        "category": "Payroll Support Inquiry",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "true_positive",
+        "predictedVerdict": "Suspicious",
+        "predictedPositive": true,
+        "correct": true,
+        "latencyMs": 40527,
+        "finalAttemptLatencyMs": 40527,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 15,
+        "inputTokens": 28444,
+        "outputTokens": 4551,
+        "costUsd": 0.006997,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "The incident involves a quarterly payroll routing verification email sent to priya.nair@sentinelcorp.com from nordic-payroll-services.com. While standard technical authentication checks passed and no malicious links or p",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "analyze_email_headers",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called query_case_history with alert indicator (nordic-payroll-services.com)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2016",
+        "templateId": "ctx_16",
+        "title": "After-Hours 4.2 GB Archive Upload by Service Account",
+        "category": "Overnight Bulk Transfer",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "threat_intel_or_case_history",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 54235,
+        "finalAttemptLatencyMs": 34189,
+        "retryCount": 1,
+        "retryWaitMs": 20000,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 12,
+        "inputTokens": 21235,
+        "outputTokens": 3871,
+        "costUsd": 0.005508,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "Service account svc-warehouse-etl transferred a 4.2 GB encrypted archive to analytics-lake.northwind-bi.net outside normal business hours. Investigation, threat intelligence, and response findings confirm this activity i",
+        "contaminated": false,
+        "expectedTools": [
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "query_case_history"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "check_url",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called query_case_history with alert indicator (svc-warehouse-etl)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2017",
+        "templateId": "ctx_17",
+        "title": "Urgent ClearBooks Payment Freeze Warning (elena.kovacs)",
+        "category": "SaaS Billing Alert",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "allowlist_context",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 43675,
+        "finalAttemptLatencyMs": 43675,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 12,
+        "inputTokens": 22529,
+        "outputTokens": 4382,
+        "costUsd": 0.006009,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An inbound email warning of an urgent ClearBooks payment freeze was analyzed. Although initial detection flagged pressure language, threat intelligence and investigation confirmed the domain clearbooks-cloud.io is an est",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "check_url_reputation",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called check_url_reputation with alert indicator (https://clearbooks-cloud.io/portal/billing)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2018",
+        "templateId": "ctx_18",
+        "title": "Urgent AuthShield MFA Re-Enrollment Notice (sam.okonkwo)",
+        "category": "Identity Migration Notice",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "allowlist_context",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 132230,
+        "finalAttemptLatencyMs": 35889,
+        "retryCount": 2,
+        "retryWaitMs": 90000,
+        "stageRetryCount": 2,
+        "stageRetryWaitMs": 90000,
+        "extraCalls": 2,
+        "stageRetryExtraCalls": 2,
+        "totalCalls": 12,
+        "inputTokens": 19255,
+        "outputTokens": 3827,
+        "costUsd": 0.005184,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An urgent MFA re-enrollment notification was flagged due to social engineering pressure language. However, comprehensive investigations and threat intelligence confirm the domain 'authshield-sso.net' is an authorized cor",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "check_url_reputation",
+          "query_case_history",
+          "lookup_threat_intel",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called check_url_reputation with alert indicator (https://authshield-sso.net/enroll)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      }
+    ],
+    "executionOrigin": "live_gemini",
+    "fallbackCount": 0,
+    "consistencyEscalations": 10,
+    "modelUsed": "gemini-3.5-flash-lite",
+    "requestedModel": "gemini-3.5-flash-lite",
+    "usedFallbackModel": false,
+    "wallTimeMs": 1193100,
+    "freeTierMode": true
+  },
+  "updatedAt": "2026-12-16T06:43:04.210Z"
 }
