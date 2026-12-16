@@ -1,8 +1,8 @@
 {
   "phase": "Phase 1: Multi-Agent (v2.2-hardened-soc) on Context-Dependent 23 (merged smoke + resumed)",
-  "promptConfirmationLine": "CONFIRMATION: Prompt version explicitly selected = \"v2.2-hardened-soc\" | architecture=\"multi_agent\" | model=\"gemini-3.5-flash-lite\" | temperature=0 | judge=OFF | repeat=1x | concurrency=1 | pacing=650ms | stageRetry=ON ([30000,60000,120000]ms) | chunkSize=5 | googleBaseline=238/500 (safetyMargin=20, usable=242) | serverBudget=400 (PT date 2026-12-15 only) | mergedSmoke=CTX-2001..CTX-2003 | target=CTX-2004..CTX-2020, CTX-2022..CTX-2024.",
+  "promptConfirmationLine": "CONFIRMATION: Prompt version explicitly selected = \"v2.2-hardened-soc\" | architecture=\"multi_agent\" | model=\"gemini-3.5-flash-lite\" | temperature=0 | judge=OFF | repeat=1x | concurrency=1 | pacing=650ms | stageRetry=ON ([30000,60000,120000]ms) | mode=one_at_a_time | appModelCounter=436 | serverDailyBudget=400 | workingCeiling=480 (perAlertGuard=13) | preserved=CTX-2001,CTX-2002,CTX-2003,CTX-2004,CTX-2005,CTX-2006,CTX-2007,CTX-2008,CTX-2009,CTX-2010,CTX-2011,CTX-2012,CTX-2013,CTX-2014,CTX-2015,CTX-2016,CTX-2017,CTX-2018 | remainingTarget=CTX-2019, CTX-2020, CTX-2022, CTX-2023, CTX-2024.",
   "status": "stopped",
-  "stoppedReason": "Paused before Chunk 4 (CTX-2019, CTX-2020, CTX-2022, CTX-2023, CTX-2024): estimated 60 calls exceeds effective usable remaining budget 44 (Google used 436/500, safety margin 20; Server 202/400).",
+  "stoppedReason": "Stopped before CTX-2023: working count (472) + 13 = 485 exceeds ceiling 480.",
   "config": {
     "architecture": "multi_agent",
     "model": "gemini-3.5-flash-lite",
@@ -36,22 +36,22 @@
     "resumeDiscardedCallsUsed": 0,
     "resumeStageRetries": 9,
     "smokeLiveCallsUsed": 35,
-    "totalCleanAlertSetLiveCalls": 233,
-    "googleUsedNow": 436,
+    "totalCleanAlertSetLiveCalls": 269,
+    "googleUsedNow": 472,
     "googleRemainingNow": 64,
     "serverRemainingNow": 198,
     "usableRemainingNow": 44,
     "telemetrySnapshot": {
       "datePt": "2026-12-15",
-      "liveCallsAttempted": 202,
-      "liveCallsSucceeded": 187,
-      "liveCalls429": 4,
+      "liveCallsAttempted": 238,
+      "liveCallsSucceeded": 221,
+      "liveCalls429": 5,
       "globalDailyBudget": 400,
-      "globalDailyRemaining": 198,
+      "globalDailyRemaining": 162,
       "countsByModel": {
         "gemini-4-hydrogen": 2,
         "gemini-embedding-2": 1,
-        "gemini-3.5-flash-lite": 436
+        "gemini-3.5-flash-lite": 472
       },
       "limitsByModel": {},
       "manualSyncRevision": 1,
@@ -60,13 +60,23 @@
         "quotaName": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
         "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
         "quotaLimit": "15",
-        "retryDelay": "42s",
-        "retryDelaySeconds": 42,
-        "occurredAt": "2026-12-16T06:39:17.639Z",
+        "retryDelay": "57s",
+        "retryDelaySeconds": 57,
+        "occurredAt": "2026-12-16T07:29:02.211Z",
         "rawMessage": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. * Quota exce"
       },
       "exhaustedModels": {}
-    }
+    },
+    "appCounterBeforeThisResume": 436,
+    "serverDailyBudgetUnchanged": 400,
+    "workingCeiling": 480,
+    "perAlertGuardCalls": 13,
+    "workingCountNow": 472,
+    "thisResumeLiveCallsUsed": 36,
+    "thisResumeCleanCallsUsed": 36,
+    "thisResumeDiscardedCallsUsed": 0,
+    "thisResumeStageRetries": 1,
+    "usableRemainingBeforeCeilingNow": 8
   },
   "transientServerErrorPolicy": {
     "waitMs": 180000,
@@ -273,6 +283,36 @@
       "stageRetryExtraCalls": 2,
       "reranAfterDeterministicFallback": false,
       "status": "clean"
+    },
+    "CTX-2019": {
+      "source": "resumed_one_by_one",
+      "cleanCalls": 10,
+      "discardedCalls": 0,
+      "totalCalls": 10,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2020": {
+      "source": "resumed_one_by_one",
+      "cleanCalls": 11,
+      "discardedCalls": 0,
+      "totalCalls": 11,
+      "stageRetryCount": 0,
+      "stageRetryExtraCalls": 0,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
+    },
+    "CTX-2022": {
+      "source": "resumed_one_by_one",
+      "cleanCalls": 15,
+      "discardedCalls": 0,
+      "totalCalls": 15,
+      "stageRetryCount": 1,
+      "stageRetryExtraCalls": 1,
+      "reranAfterDeterministicFallback": false,
+      "status": "clean"
     }
   },
   "skippedAlerts": [],
@@ -294,21 +334,21 @@
     "CTX-2015",
     "CTX-2016",
     "CTX-2017",
-    "CTX-2018"
+    "CTX-2018",
+    "CTX-2019",
+    "CTX-2020",
+    "CTX-2022"
   ],
   "skippedAlertIds": [],
   "remainingAlertIds": [
-    "CTX-2019",
-    "CTX-2020",
-    "CTX-2022",
     "CTX-2023",
     "CTX-2024"
   ],
   "agreementCounts": {
     "agreed": 2,
-    "reconciled": 6,
-    "escalated_disagreement": 10,
-    "minor_variance": 6,
+    "reconciled": 7,
+    "escalated_disagreement": 12,
+    "minor_variance": 7,
     "unknown": 0
   },
   "consistencyByAlertId": {
@@ -1011,6 +1051,156 @@
           "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
         }
       ]
+    },
+    "CTX-2019": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Phishing (90%): An urgent financial wire approval notification was sent from an external domain (`coupa-payables.net`) impersonating Cou"
+            },
+            {
+              "agent": "investigation",
+              "position": "Phishing (95%): An urgent wire transfer scam impersonating Coupa workflows was sent from a typosquatted domain (coupa-payables.net) dire"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (95%): Investigation into coupa-payables.net revealed it is a pre-approved, allowlisted enterprise accounts payable workflow po"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (95%): Investigation and threat intelligence confirm the notification from coupa-payables.net is a legitimate, allowlisted ente"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (6/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "High: An urgent financial wire approval notification was sent from an external domain (`coupa-payables.net"
+            },
+            {
+              "agent": "investigation",
+              "position": "High: An urgent wire transfer scam impersonating Coupa workflows was sent from a typosquatted domain (coup"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Low: Investigation into coupa-payables.net revealed it is a pre-approved, allowlisted enterprise accounts"
+            },
+            {
+              "agent": "response",
+              "position": "Low: Investigation and threat intelligence confirm the notification from coupa-payables.net is a legitima"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2020": {
+      "status": "reconciled",
+      "summary": "Minor calibration differences across 2 dimension(s) were automatically reconciled to \"Legit\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Verdict Confidence Calibration",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Suspicious (90%)"
+            },
+            {
+              "agent": "investigation",
+              "position": "Suspicious (85%)"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (99%)"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (99%)"
+            }
+          ],
+          "resolution": "Adopted highest-confidence evidence-backed verdict \"Legit\"."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "High: An after-hours data loss prevention alert captured an encrypted archive upload of 2.8 GB (`soc2_repo"
+            },
+            {
+              "agent": "investigation",
+              "position": "High: An after-hours DLP alert captured a 2.8 GB encrypted archive upload by an internal user to an extern"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Low: The outbound 2.8 GB encrypted archive upload to vault-sync.b2b-escrow.org is authorized corporate ac"
+            },
+            {
+              "agent": "response",
+              "position": "Low: The after-hours 2.8 GB archive transfer by david.patel is verified legitimate corporate backup activ"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
+    },
+    "CTX-2022": {
+      "status": "escalated_disagreement",
+      "summary": "Direct contradiction detected across agent outputs; escalated to human analyst with provisional verdict \"Suspicious\" (Medium).",
+      "disagreements": [
+        {
+          "topic": "Conflicting Verdict (Threat vs Legit)",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "Phishing (95%): An urgent phishing email attempting credential harvesting under the guise of an IT certificate renewal was sent from a l"
+            },
+            {
+              "agent": "investigation",
+              "position": "Phishing (95%): The email originates from a lookalike domain (sentinelcorp-it.net) attempting to harvest credentials via a fraudulent ce"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Legit (95%): Investigation into the certificate renewal email reveals that the domain sentinelcorp-it.net is an officially authorized"
+            },
+            {
+              "agent": "response",
+              "position": "Legit (95%): Investigation and threat intelligence verified that the urgent laptop certificate renewal notice originates from an auth"
+            }
+          ],
+          "resolution": "Reconciled using deterministic static score (31/100) and weighted evidence -> \"Suspicious\" (flagged for human review)."
+        },
+        {
+          "topic": "Severity Spread >= 2 Tiers",
+          "agentOutputs": [
+            {
+              "agent": "detection",
+              "position": "High: An urgent phishing email attempting credential harvesting under the guise of an IT certificate renew"
+            },
+            {
+              "agent": "investigation",
+              "position": "High: The email originates from a lookalike domain (sentinelcorp-it.net) attempting to harvest credentials"
+            },
+            {
+              "agent": "threat_intel",
+              "position": "Low: Investigation into the certificate renewal email reveals that the domain sentinelcorp-it.net is an o"
+            },
+            {
+              "agent": "response",
+              "position": "Low: Investigation and threat intelligence verified that the urgent laptop certificate renewal notice ori"
+            }
+          ],
+          "resolution": "Balanced severity spread to \"Medium\" pending analyst review."
+        }
+      ]
     }
   },
   "chunkLogs": [
@@ -1106,6 +1296,7 @@
     },
     {
       "chunkIndex": 4,
+      "mode": "one_at_a_time",
       "alertIds": [
         "CTX-2019",
         "CTX-2020",
@@ -1113,13 +1304,69 @@
         "CTX-2023",
         "CTX-2024"
       ],
-      "resumeCallsUsedBeforeChunk": 198,
       "googleUsedBeforeChunk": 436,
-      "serverUsedBeforeChunk": 202,
-      "usableBeforeChunk": 44,
-      "estimatedChunkCalls": 60,
-      "status": "not_started_budget_guard",
-      "note": "Paused before Chunk 4 (CTX-2019, CTX-2020, CTX-2022, CTX-2023, CTX-2024): estimated 60 calls exceeds effective usable remaining budget 44 (Google used 436/500, safety margin 20; Server 202/400)."
+      "workingCountAfter": 472,
+      "workingCeiling": 480,
+      "chunkLiveCalls": 36,
+      "chunkStageRetries": 1,
+      "alertsCompleted": [
+        "CTX-2019",
+        "CTX-2020",
+        "CTX-2022"
+      ],
+      "alertsSkipped": [],
+      "alertsRemaining": [
+        "CTX-2023",
+        "CTX-2024"
+      ],
+      "status": "stopped",
+      "perAlertLogs": [
+        {
+          "alertId": "CTX-2019",
+          "status": "completed",
+          "verdict": "Legit",
+          "groundTruth": "false_positive",
+          "correctSuspPos": true,
+          "consistency": "escalated_disagreement",
+          "callsSpent": 10,
+          "stageRetries": 0,
+          "latencyMs": 37030,
+          "finalAttemptLatencyMs": 37030,
+          "inputTokens": 18935,
+          "outputTokens": 4543,
+          "workingCountAfter": 446
+        },
+        {
+          "alertId": "CTX-2020",
+          "status": "completed",
+          "verdict": "Legit",
+          "groundTruth": "false_positive",
+          "correctSuspPos": true,
+          "consistency": "reconciled",
+          "callsSpent": 11,
+          "stageRetries": 0,
+          "latencyMs": 61490,
+          "finalAttemptLatencyMs": 41409,
+          "inputTokens": 18783,
+          "outputTokens": 4589,
+          "workingCountAfter": 457
+        },
+        {
+          "alertId": "CTX-2022",
+          "status": "completed",
+          "verdict": "Legit",
+          "groundTruth": "false_positive",
+          "correctSuspPos": true,
+          "consistency": "escalated_disagreement",
+          "callsSpent": 15,
+          "stageRetries": 1,
+          "latencyMs": 77617,
+          "finalAttemptLatencyMs": 46743,
+          "inputTokens": 29009,
+          "outputTokens": 4087,
+          "workingCountAfter": 472
+        }
+      ]
     }
   ],
   "evalRun": {
@@ -1143,35 +1390,35 @@
       "outputCostPerMillion": 0.6
     },
     "startedAt": "2026-12-16T04:55:58.708Z",
-    "finishedAt": "2026-12-16T06:43:04.209Z",
-    "alertCount": 18,
-    "totalAttemptedCount": 18,
-    "cleanCount": 18,
+    "finishedAt": "2026-12-16T07:31:08.667Z",
+    "alertCount": 21,
+    "totalAttemptedCount": 21,
+    "cleanCount": 21,
     "contaminatedCount": 0,
     "excludedAlertIds": [],
     "fallbackModelCount": 0,
     "deterministicFallbackCount": 0,
     "sampleComposition": {
-      "total": 18,
+      "total": 21,
       "truePositives": 12,
-      "falsePositives": 6,
+      "falsePositives": 9,
       "easy": 0,
       "medium": 0,
       "hard": 0,
-      "contextDependent": 18,
+      "contextDependent": 21,
       "contextDependentSummary": {
-        "total": 18,
+        "total": 21,
         "truePositives": 12,
-        "falsePositives": 6,
+        "falsePositives": 9,
         "knowledgeBase": 8,
         "threatIntelOrCaseHistory": 8,
-        "allowlistContext": 2
+        "allowlistContext": 5
       }
     },
     "metrics": {
       "accuracy": 1,
       "accuracyCi95": {
-        "lower": 0.8241,
+        "lower": 0.8454,
         "upper": 1
       },
       "precision": 1,
@@ -1180,18 +1427,18 @@
       "confusionMatrix": {
         "tp": 12,
         "fp": 0,
-        "tn": 6,
+        "tn": 9,
         "fn": 0
       },
-      "evaluatedCleanCount": 18,
+      "evaluatedCleanCount": 21,
       "suspiciousCount": 9,
       "suspiciousTotalCount": 9,
       "metricsSuspiciousAsPositive": {
-        "count": 18,
-        "correctCount": 18,
+        "count": 21,
+        "correctCount": 21,
         "accuracy": 1,
         "accuracyCi95": {
-          "lower": 0.8241,
+          "lower": 0.8454,
           "upper": 1
         },
         "precision": 1,
@@ -1200,17 +1447,17 @@
         "confusionMatrix": {
           "tp": 12,
           "fp": 0,
-          "tn": 6,
+          "tn": 9,
           "fn": 0
         }
       },
       "metricsSuspiciousAsNegative": {
-        "count": 18,
-        "correctCount": 9,
-        "accuracy": 0.5,
+        "count": 21,
+        "correctCount": 12,
+        "accuracy": 0.5714,
         "accuracyCi95": {
-          "lower": 0.2903,
-          "upper": 0.7097
+          "lower": 0.3655,
+          "upper": 0.7553
         },
         "precision": 1,
         "recall": 0.25,
@@ -1218,7 +1465,7 @@
         "confusionMatrix": {
           "tp": 3,
           "fp": 0,
-          "tn": 6,
+          "tn": 9,
           "fn": 9
         }
       },
@@ -1282,11 +1529,11 @@
         },
         "context-dependent": {
           "difficulty": "context-dependent",
-          "count": 18,
-          "correctCount": 18,
+          "count": 21,
+          "correctCount": 21,
           "accuracy": 1,
           "accuracyCi95": {
-            "lower": 0.8241,
+            "lower": 0.8454,
             "upper": 1
           },
           "precision": 1,
@@ -1295,7 +1542,7 @@
           "confusionMatrix": {
             "tp": 12,
             "fp": 0,
-            "tn": 6,
+            "tn": 9,
             "fn": 0
           }
         }
@@ -1320,11 +1567,11 @@
       },
       "contextDependentMetrics": {
         "difficulty": "context-dependent",
-        "count": 18,
-        "correctCount": 18,
+        "count": 21,
+        "correctCount": 21,
         "accuracy": 1,
         "accuracyCi95": {
-          "lower": 0.8241,
+          "lower": 0.8454,
           "upper": 1
         },
         "precision": 1,
@@ -1333,11 +1580,11 @@
         "confusionMatrix": {
           "tp": 12,
           "fp": 0,
-          "tn": 6,
+          "tn": 9,
           "fn": 0
         }
       },
-      "contextDependentRawCount": 18,
+      "contextDependentRawCount": 21,
       "contextByEvidenceSource": {
         "knowledge_base": {
           "source": "knowledge_base",
@@ -1395,11 +1642,11 @@
         },
         "allowlist_context": {
           "source": "allowlist_context",
-          "count": 2,
-          "correctCount": 2,
+          "count": 5,
+          "correctCount": 5,
           "accuracy": 1,
           "accuracyCi95": {
-            "lower": 0.3424,
+            "lower": 0.5655,
             "upper": 1
           },
           "precision": 0,
@@ -1408,12 +1655,12 @@
           "confusionMatrix": {
             "tp": 0,
             "fp": 0,
-            "tn": 2,
+            "tn": 5,
             "fn": 0
           },
           "toolCompliance": {
-            "evaluatedCount": 2,
-            "called": 2,
+            "evaluatedCount": 5,
+            "called": 5,
             "calledPoorQuery": 0,
             "skipped": 0,
             "complianceRate": 1,
@@ -1422,39 +1669,39 @@
         }
       },
       "toolComplianceSummary": {
-        "evaluatedCount": 18,
-        "called": 15,
+        "evaluatedCount": 21,
+        "called": 18,
         "calledPoorQuery": 3,
         "skipped": 0,
-        "complianceRate": 0.8333,
+        "complianceRate": 0.8571,
         "attemptedRate": 1
       },
       "consistencyRate": 1,
-      "p50LatencyMs": 54235,
-      "p95LatencyMs": 132230,
-      "avgLatencyMs": 65771,
-      "p50LatencyExcludingRetriesMs": 34842,
+      "p50LatencyMs": 61490,
+      "p95LatencyMs": 126325,
+      "avgLatencyMs": 64762,
+      "p50LatencyExcludingRetriesMs": 36395,
       "p95LatencyExcludingRetriesMs": 46079,
-      "avgLatencyExcludingRetriesMs": 37079,
-      "retriedAlertsCount": 11,
-      "totalRetryCount": 16,
-      "totalRetryWaitMs": 500013,
-      "stageRetryCount": 12,
-      "stageRetryWaitMs": 420010,
-      "stageRetryExtraCalls": 12,
-      "totalExtraCalls": 16,
-      "totalCalls": 233,
-      "latencyVarianceMs2": 923445674,
-      "latencyStdDevMs": 30388,
-      "totalInputTokens": 434032,
-      "totalOutputTokens": 78429,
-      "totalCostUsd": 0.112162,
-      "cleanInputTokens": 434032,
-      "cleanOutputTokens": 78429,
-      "cleanCostUsd": 0.112162,
-      "cleanInputTokensPerAlert": 24113,
-      "cleanOutputTokensPerAlert": 4357,
-      "cleanCostPerAlertUsd": 0.0062312,
+      "avgLatencyExcludingRetriesMs": 37743,
+      "retriedAlertsCount": 13,
+      "totalRetryCount": 18,
+      "totalRetryWaitMs": 550015,
+      "stageRetryCount": 13,
+      "stageRetryWaitMs": 450010,
+      "stageRetryExtraCalls": 13,
+      "totalExtraCalls": 18,
+      "totalCalls": 269,
+      "latencyVarianceMs2": 833095532,
+      "latencyStdDevMs": 28863,
+      "totalInputTokens": 500759,
+      "totalOutputTokens": 91648,
+      "totalCostUsd": 0.130103,
+      "cleanInputTokens": 500759,
+      "cleanOutputTokens": 91648,
+      "cleanCostUsd": 0.130103,
+      "cleanInputTokensPerAlert": 23846,
+      "cleanOutputTokensPerAlert": 4364,
+      "cleanCostPerAlertUsd": 0.0061954,
       "contaminatedInputTokens": 0,
       "contaminatedOutputTokens": 0,
       "contaminatedCostUsd": 0,
@@ -1466,10 +1713,10 @@
         "includesEmbeddingTokens": false,
         "note": "Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts (no SDK usageMetadata), LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded."
       },
-      "costVarianceUsd2": 5.082e-7,
-      "costStdDevUsd": 0.000713,
-      "throughputPerMin": 0.91,
-      "consistencyEscalations": 10,
+      "costVarianceUsd2": 4.91e-7,
+      "costStdDevUsd": 0.000701,
+      "throughputPerMin": 0.92,
+      "consistencyEscalations": 12,
       "failuresByMode": {
         "wrong_tool": 0,
         "looping_agent": 0,
@@ -1479,7 +1726,7 @@
         "server_error": 0,
         "timeout": 0,
         "malformed_output": 0,
-        "contradictory_agents": 10,
+        "contradictory_agents": 12,
         "hallucinated_evidence": 0
       }
     },
@@ -1503,7 +1750,10 @@
       "trace_1797403111548_388_lg7205",
       "trace_1797403152728_424_6e7kfj",
       "trace_1797403207617_459_fqpy65",
-      "trace_1797403251946_493_jrpp8n"
+      "trace_1797403251946_493_jrpp8n",
+      "trace_1797406090530_1_7yw1mt",
+      "trace_1797406128235_32_d1xm6i",
+      "trace_1797406190388_64_nv9zig"
     ],
     "outcomes": [
       {
@@ -2346,16 +2596,163 @@
         "usedFallbackModel": false,
         "deterministicFallbackUsed": false,
         "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2019",
+        "templateId": "ctx_19",
+        "title": "Urgent Executive AP Wire Approval Request (Finance)",
+        "category": "Procurement Workflow Prompt",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "allowlist_context",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 37030,
+        "finalAttemptLatencyMs": 37030,
+        "retryCount": 0,
+        "retryWaitMs": 0,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 0,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 10,
+        "inputTokens": 18935,
+        "outputTokens": 4543,
+        "costUsd": 0.005566,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An urgent financial wire approval notification was flagged for impersonating Coupa workflows from the external domain coupa-payables.net. While initial detection and investigation highlighted BEC pressure language and a ",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "analyze_email_headers",
+          "check_url",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called lookup_threat_intel with alert indicator (coupa-payables.net)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2020",
+        "templateId": "ctx_20",
+        "title": "After-Hours 2.8 GB Archive Transfer to b2b-escrow.org (david.patel)",
+        "category": "After-Hours Escrow Sync",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "allowlist_context",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 61490,
+        "finalAttemptLatencyMs": 41409,
+        "retryCount": 1,
+        "retryWaitMs": 20002,
+        "stageRetryCount": 0,
+        "stageRetryWaitMs": 0,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 0,
+        "totalCalls": 11,
+        "inputTokens": 18783,
+        "outputTokens": 4589,
+        "costUsd": 0.005571,
+        "consistencyMatch": true,
+        "failureModes": [],
+        "explanationPreview": "An after-hours data loss prevention alert captured an encrypted archive upload of 2.8 GB (soc2_repo_escrow_nightly.tar.gz.enc) by david.patel@sentinelcorp.com to an external host at vault-sync.b2b-escrow.org. Threat inte",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "score_risk",
+          "check_url",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called lookup_threat_intel with alert indicator (vault-sync.b2b-escrow.org)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
+      },
+      {
+        "alertId": "CTX-2022",
+        "templateId": "ctx_22",
+        "title": "Urgent Laptop Certificate Expiry Notice From sentinelcorp-it.net",
+        "category": "Endpoint Certificate Alert",
+        "difficulty": "context-dependent",
+        "decidingEvidenceSource": "allowlist_context",
+        "groundTruth": "false_positive",
+        "predictedVerdict": "Legit",
+        "predictedPositive": false,
+        "correct": true,
+        "latencyMs": 77617,
+        "finalAttemptLatencyMs": 46743,
+        "retryCount": 1,
+        "retryWaitMs": 30000,
+        "stageRetryCount": 1,
+        "stageRetryWaitMs": 30000,
+        "extraCalls": 1,
+        "stageRetryExtraCalls": 1,
+        "totalCalls": 15,
+        "inputTokens": 29009,
+        "outputTokens": 4087,
+        "costUsd": 0.006804,
+        "consistencyMatch": true,
+        "failureModes": [
+          "contradictory_agents"
+        ],
+        "explanationPreview": "An incident involving an urgent laptop certificate expiry notice from sentinelcorp-it.net was flagged as a potential phishing attempt due to pressure tactics and domain resemblance. However, subsequent threat intelligenc",
+        "contaminated": false,
+        "expectedTools": [
+          "search_knowledge_base",
+          "lookup_threat_intel",
+          "check_url_reputation"
+        ],
+        "toolsCalled": [
+          "extract_entities",
+          "check_url",
+          "score_risk",
+          "analyze_email_headers",
+          "query_case_history",
+          "lookup_threat_intel",
+          "check_url_reputation",
+          "search_knowledge_base"
+        ],
+        "toolComplianceStatus": "called",
+        "toolComplianceDetail": "Called lookup_threat_intel with alert indicator (sentinelcorp-it.net)",
+        "usedFallbackModel": false,
+        "deterministicFallbackUsed": false,
+        "modelUsed": "gemini-3.5-flash-lite"
       }
     ],
     "executionOrigin": "live_gemini",
     "fallbackCount": 0,
-    "consistencyEscalations": 10,
+    "consistencyEscalations": 12,
     "modelUsed": "gemini-3.5-flash-lite",
     "requestedModel": "gemini-3.5-flash-lite",
     "usedFallbackModel": false,
-    "wallTimeMs": 1193100,
+    "wallTimeMs": 1371239,
     "freeTierMode": true
   },
-  "updatedAt": "2026-12-16T06:43:04.210Z"
+  "updatedAt": "2026-12-16T07:31:08.668Z"
 }
