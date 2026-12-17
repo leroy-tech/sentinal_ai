@@ -41,6 +41,13 @@ import {
   getHardPlusContextDependentAlerts,
   getUniqueBuiltInAlerts,
 } from '../alerts/sampleAlertGenerator.ts';
+import {
+  SAVED_CONTEXT_DEPENDENT_23_OUTCOMES,
+  SAVED_HARD_28_OUTCOMES,
+  unpackSavedOutcomeTuples,
+  type SavedConfigOutcomeSpec,
+  type SavedOutcomeRecord,
+} from './savedOperationalOutcomes.ts';
 
 export const PROMPT_VERSIONS = {
   v2_2: 'v2.2-hardened-soc',
@@ -2358,6 +2365,333 @@ export function buildSavedBenchmarkCostAuditSummary(): SavedBenchmarkCostAuditSu
   return { rows, ratios };
 }
 
+export const DEFAULT_OPERATIONAL_PREVALENCES = [0.01, 0.05, 0.1, 0.5] as const;
+
+export const OPERATIONAL_METRICS_WARNING =
+  'Sample sizes are small (n=23 Context-Dependent, n=28 Hard), Wilson 95% confidence intervals are wide, and the data is synthetic with a near 50/50 label balance (12 TP / 11 FP = 52.2% on Context-Dependent 23; 16 TP / 12 FP = 57.1% on Hard 28).';
+
+export const OPERATIONAL_SUSPICIOUS_REVIEW_NOTE =
+  'Verdicts of "Phishing" and "Suspicious" are both treated as positive flags requiring analyst review.';
+
+export interface OperationalPrevalenceProjection {
+  prevalence: number;
+  prevalencePctLabel: string;
+  expectedPrecision: number;
+  expectedTruePositivesPer1000: number;
+  expectedMissedThreatsPer1000: number;
+  expectedFalseAlarmsPer1000: number;
+  expectedReviewLoadPer1000: number;
+}
+
+export interface OperationalConfigMetrics {
+  configId: string;
+  label: string;
+  architecture: EvalArchitecture;
+  promptsVersion: string;
+  model: string;
+  sourceFile: string;
+  n: number;
+  actualPositiveCount: number;
+  actualNegativeCount: number;
+  tp: number;
+  fp: number;
+  tn: number;
+  fn: number;
+  suspiciousCount: number;
+  suspiciousTpCount: number;
+  suspiciousFpCount: number;
+  sensitivity: number;
+  sensitivityCi95: WilsonInterval;
+  specificity: number;
+  specificityCi95: WilsonInterval;
+  falsePositiveRate: number;
+  avgLatencyMs: number;
+  avgLatencyExclRetriesMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costPer1000AlertsPreviousUsd: number;
+  costPer1000AlertsVerifiedUsd: number;
+  projections: OperationalPrevalenceProjection[];
+}
+
+export interface OperationalCohortReport {
+  cohortId: 'context_dependent_23' | 'hard_28';
+  cohortLabel: string;
+  description: string;
+  alertCount: number;
+  actualPositiveCount: number;
+  actualNegativeCount: number;
+  samplePositiveRate: number;
+  matchedAlertIdsCount: number;
+  alertIdsMatchAcrossConfigs: boolean;
+  excludedNote?: string;
+  missingConfigNote?: string;
+  configs: OperationalConfigMetrics[];
+}
+
+export interface OperationalMetricsReport {
+  warning: string;
+  suspiciousRuleNote: string;
+  lowerBoundCostLabel: string;
+  freeTierSpendDisclosure: string;
+  prevalences: number[];
+  cohorts: OperationalCohortReport[];
+}
+
+export function formatPrevalencePct(prevalence: number): string {
+  const pct = prevalence * 100;
+  if (Number.isInteger(Number(pct.toFixed(4)))) {
+    return `${Math.round(pct)}%`;
+  }
+  return `${Number(pct.toFixed(2))}%`;
+}
+
+export function normalizeOperationalPrevalences(prevalences?: readonly number[]): number[] {
+  const raw =
+    prevalences && prevalences.length > 0 ? prevalences : DEFAULT_OPERATIONAL_PREVALENCES;
+  const cleaned = Array.from(
+    new Set(
+      raw
+        .filter((p) => typeof p === 'number' && Number.isFinite(p) && p > 0 && p < 1)
+        .map((p) => Number(p.toFixed(4))),
+    ),
+  ).sort((a, b) => a - b);
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_OPERATIONAL_PREVALENCES];
+}
+
+export function computePrevalenceProjection(params: {
+  prevalence: number;
+  sensitivity: number;
+  specificity: number;
+}): OperationalPrevalenceProjection {
+  const p = Math.max(0.0001, Math.min(0.9999, params.prevalence));
+  const sens = Math.max(0, Math.min(1, params.sensitivity));
+  const spec = Math.max(0, Math.min(1, params.specificity));
+  const fpr = Math.max(0, Math.min(1, 1 - spec));
+
+  const tpRate = p * sens;
+  const fpRateWeighted = (1 - p) * fpr;
+  const reviewProb = tpRate + fpRateWeighted;
+  const expectedPrecision = reviewProb > 0 ? tpRate / reviewProb : 0;
+
+  return {
+    prevalence: p,
+    prevalencePctLabel: formatPrevalencePct(p),
+    expectedPrecision: Number(expectedPrecision.toFixed(4)),
+    expectedTruePositivesPer1000: Number((1000 * tpRate).toFixed(2)),
+    expectedMissedThreatsPer1000: Number((1000 * p * (1 - sens)).toFixed(2)),
+    expectedFalseAlarmsPer1000: Number((1000 * fpRateWeighted).toFixed(2)),
+    expectedReviewLoadPer1000: Number((1000 * reviewProb).toFixed(2)),
+  };
+}
+
+export function computeConfigOperationalMetrics(params: {
+  configId: string;
+  label: string;
+  architecture: EvalArchitecture;
+  promptsVersion: string;
+  model: string;
+  sourceFile?: string;
+  outcomes: readonly SavedOutcomeRecord[];
+  prevalences?: readonly number[];
+}): OperationalConfigMetrics {
+  const {
+    configId,
+    label,
+    architecture,
+    promptsVersion,
+    model,
+    sourceFile = 'saved_outcomes',
+    outcomes,
+    prevalences,
+  } = params;
+  const normalizedPrevalences = normalizeOperationalPrevalences(prevalences);
+
+  let tp = 0;
+  let fp = 0;
+  let tn = 0;
+  let fn = 0;
+  let suspiciousCount = 0;
+  let suspiciousTpCount = 0;
+  let suspiciousFpCount = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalLatencyMs = 0;
+  let totalLatencyExclMs = 0;
+
+  for (const item of outcomes) {
+    const actualPositive = item.groundTruth === 'true_positive';
+    const predictedPositive = verdictToPositivePrediction(item.predictedVerdict, true);
+    if (item.predictedVerdict === 'Suspicious') {
+      suspiciousCount += 1;
+      if (actualPositive) suspiciousTpCount += 1;
+      else suspiciousFpCount += 1;
+    }
+    if (actualPositive && predictedPositive) tp += 1;
+    else if (!actualPositive && predictedPositive) fp += 1;
+    else if (!actualPositive && !predictedPositive) tn += 1;
+    else fn += 1;
+
+    inputTokens += item.inputTokens;
+    outputTokens += item.outputTokens;
+    totalLatencyMs += item.latencyMs;
+    totalLatencyExclMs += item.finalAttemptLatencyMs;
+  }
+
+  const n = outcomes.length;
+  const actualPositiveCount = tp + fn;
+  const actualNegativeCount = tn + fp;
+  const sensitivityRaw = actualPositiveCount > 0 ? tp / actualPositiveCount : 0;
+  const specificityRaw = actualNegativeCount > 0 ? tn / actualNegativeCount : 0;
+  const fprRaw = actualNegativeCount > 0 ? fp / actualNegativeCount : 0;
+
+  const prevRates = FLASH_LITE_PRICING_SCENARIOS.previous_assumption;
+  const verRates = FLASH_LITE_PRICING_SCENARIOS.verified;
+  const batchPrevUsd = calculateEstimatedCost(inputTokens, outputTokens, {
+    inputCostPerMillion: prevRates.inputCostPerMillion,
+    outputCostPerMillion: prevRates.outputCostPerMillion,
+  });
+  const batchVerUsd = calculateEstimatedCost(inputTokens, outputTokens, {
+    inputCostPerMillion: verRates.inputCostPerMillion,
+    outputCostPerMillion: verRates.outputCostPerMillion,
+  });
+  const denom = Math.max(1, n);
+
+  return {
+    configId,
+    label,
+    architecture,
+    promptsVersion,
+    model,
+    sourceFile,
+    n,
+    actualPositiveCount,
+    actualNegativeCount,
+    tp,
+    fp,
+    tn,
+    fn,
+    suspiciousCount,
+    suspiciousTpCount,
+    suspiciousFpCount,
+    sensitivity: Number(sensitivityRaw.toFixed(4)),
+    sensitivityCi95: computeWilsonCi95(tp, actualPositiveCount),
+    specificity: Number(specificityRaw.toFixed(4)),
+    specificityCi95: computeWilsonCi95(tn, actualNegativeCount),
+    falsePositiveRate: Number(fprRaw.toFixed(4)),
+    avgLatencyMs: n > 0 ? Math.round(totalLatencyMs / n) : 0,
+    avgLatencyExclRetriesMs: n > 0 ? Math.round(totalLatencyExclMs / n) : 0,
+    inputTokens,
+    outputTokens,
+    costPer1000AlertsPreviousUsd: Number(((batchPrevUsd / denom) * 1000).toFixed(4)),
+    costPer1000AlertsVerifiedUsd: Number(((batchVerUsd / denom) * 1000).toFixed(4)),
+    projections: normalizedPrevalences.map((prevalence) =>
+      computePrevalenceProjection({
+        prevalence,
+        sensitivity: sensitivityRaw,
+        specificity: specificityRaw,
+      }),
+    ),
+  };
+}
+
+function buildCohortOperationalReport(params: {
+  cohortId: OperationalCohortReport['cohortId'];
+  cohortLabel: string;
+  description: string;
+  specs: readonly SavedConfigOutcomeSpec[];
+  excludedNote?: string;
+  missingConfigNote?: string;
+  prevalences: readonly number[];
+}): OperationalCohortReport {
+  const unpacked = params.specs.map((spec) => ({
+    spec,
+    outcomes: unpackSavedOutcomeTuples(spec.tuples),
+  }));
+
+  const idSignatures = new Set(
+    unpacked.map((entry) =>
+      entry.outcomes
+        .map((o) => o.alertId)
+        .sort()
+        .join(','),
+    ),
+  );
+  const firstIds = unpacked[0]?.outcomes.map((o) => o.alertId) ?? [];
+  const matchedIdsCount = firstIds.filter((id) =>
+    unpacked.every((entry) => entry.outcomes.some((o) => o.alertId === id)),
+  ).length;
+
+  const configs = unpacked.map(({ spec, outcomes }) =>
+    computeConfigOperationalMetrics({
+      configId: spec.configId,
+      label: spec.label,
+      architecture: spec.architecture,
+      promptsVersion: spec.promptsVersion,
+      model: spec.model,
+      sourceFile: spec.sourceFile,
+      outcomes,
+      prevalences: params.prevalences,
+    }),
+  );
+
+  const firstCfg = configs[0];
+  const alertCount = firstCfg?.n ?? 0;
+  const actualPositiveCount = firstCfg?.actualPositiveCount ?? 0;
+  const actualNegativeCount = firstCfg?.actualNegativeCount ?? 0;
+
+  return {
+    cohortId: params.cohortId,
+    cohortLabel: params.cohortLabel,
+    description: params.description,
+    alertCount,
+    actualPositiveCount,
+    actualNegativeCount,
+    samplePositiveRate:
+      alertCount > 0 ? Number((actualPositiveCount / alertCount).toFixed(4)) : 0,
+    matchedAlertIdsCount: matchedIdsCount,
+    alertIdsMatchAcrossConfigs: idSignatures.size === 1 && matchedIdsCount === alertCount,
+    ...(params.excludedNote ? { excludedNote: params.excludedNote } : {}),
+    ...(params.missingConfigNote ? { missingConfigNote: params.missingConfigNote } : {}),
+    configs,
+  };
+}
+
+export function buildSavedOperationalMetricsReport(
+  customPrevalences?: readonly number[],
+): OperationalMetricsReport {
+  const prevalences = normalizeOperationalPrevalences(customPrevalences);
+  return {
+    warning: OPERATIONAL_METRICS_WARNING,
+    suspiciousRuleNote: OPERATIONAL_SUSPICIOUS_REVIEW_NOTE,
+    lowerBoundCostLabel: THINKING_TOKENS_LOWER_BOUND_LABEL,
+    freeTierSpendDisclosure: FREE_TIER_SPEND_DISCLOSURE,
+    prevalences,
+    cohorts: [
+      buildCohortOperationalReport({
+        cohortId: 'context_dependent_23',
+        cohortLabel: '23 Context-Dependent Alerts (Matched IDs)',
+        description:
+          'Tool-use evaluation cohort requiring Knowledge Base, threat-intel/case history, or allowlist context.',
+        specs: SAVED_CONTEXT_DEPENDENT_23_OUTCOMES,
+        excludedNote:
+          'CTX-2021 (ctx_21) excluded identically across all 4 configurations due to text leakage; matched alert IDs CTX-2001..CTX-2020, CTX-2022..CTX-2024.',
+        prevalences,
+      }),
+      buildCohortOperationalReport({
+        cohortId: 'hard_28',
+        cohortLabel: '28 Hard Alerts (Matched IDs)',
+        description:
+          'Hard adversarial cohort (no-link BEC, lookalike/legit-domain harvesting, urgent FP traps, compromised internal accounts, multilingual/MIME).',
+        specs: SAVED_HARD_28_OUTCOMES,
+        missingConfigNote:
+          'Multi-Agent v2.2 was not run on the 28 Hard cohort (multi-agent runs focused on Context-Dependent 23). Matched alert IDs ALT-1037..ALT-1064.',
+        prevalences,
+      }),
+    ],
+  };
+}
+
 export function buildEvalRunsCsv(
   runs: EvalRunResult[],
   scenario: PricingScenarioId = DEFAULT_PRICING_SCENARIO,
@@ -3197,6 +3531,49 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     );
   }
   lines.push('');
+
+  const operationalReport = buildSavedOperationalMetricsReport();
+  lines.push('### Operational Metrics (Saved Per-Alert Outcomes · Matched Alert IDs)');
+  lines.push('');
+  lines.push(
+    `> **⚠️ Operational Metrics Warning:** ${operationalReport.warning} ${operationalReport.suspiciousRuleNote} All costs per 1,000 alerts are **${operationalReport.lowerBoundCostLabel}**. ${operationalReport.freeTierSpendDisclosure}`,
+  );
+  lines.push('');
+  for (const cohort of operationalReport.cohorts) {
+    lines.push(
+      `#### ${cohort.cohortLabel} — ${cohort.actualPositiveCount} TP / ${cohort.actualNegativeCount} FP (${(cohort.samplePositiveRate * 100).toFixed(1)}% synthetic positive balance)`,
+    );
+    lines.push('');
+    if (cohort.excludedNote) {
+      lines.push(`- **Cohort Scope**: ${cohort.excludedNote}`);
+    }
+    if (cohort.missingConfigNote) {
+      lines.push(`- **Coverage Note**: ${cohort.missingConfigNote}`);
+    }
+    lines.push('');
+    lines.push(
+      '| Configuration | Model | Matched n | TP/FP/TN/FN | Suspicious Reviews | Sensitivity (tp/actual+) [Wilson 95% CI] | Specificity (tn/actual-) [Wilson 95% CI] | FPR (fp/actual-) | Cost / 1k (previous assumption) | Cost / 1k (verified from Google\'s pricing page) | Avg Latency (Incl. / Excl. Retries) |',
+    );
+    lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+    for (const cfg of cohort.configs) {
+      lines.push(
+        `| ${cfg.label} | \`${cfg.model}\` | ${cfg.n} | ${cfg.tp}/${cfg.fp}/${cfg.tn}/${cfg.fn} | ${cfg.suspiciousCount} (${cfg.suspiciousTpCount} TP / ${cfg.suspiciousFpCount} FP) | ${formatAccuracyWithCountAndCi(cfg.tp, cfg.actualPositiveCount, cfg.sensitivityCi95, cfg.sensitivity)} | ${formatAccuracyWithCountAndCi(cfg.tn, cfg.actualNegativeCount, cfg.specificityCi95, cfg.specificity)} | ${formatPctWithCount(cfg.fp, cfg.actualNegativeCount, cfg.falsePositiveRate)} | $${cfg.costPer1000AlertsPreviousUsd.toFixed(2)} (previous assumption · ${THINKING_TOKENS_LOWER_BOUND_LABEL}) | $${cfg.costPer1000AlertsVerifiedUsd.toFixed(2)} (verified from Google's pricing page · ${THINKING_TOKENS_LOWER_BOUND_LABEL}) | ${cfg.avgLatencyMs.toLocaleString()} / ${cfg.avgLatencyExclRetriesMs.toLocaleString()}ms |`,
+      );
+    }
+    lines.push('');
+    lines.push(
+      `| Configuration | Assumed Prevalence | Expected Precision | Expected Missed Threats / 1,000 | Expected False Alarms / 1,000 | Expected Analyst-Review Load / 1,000 ("Suspicious" = review) |`,
+    );
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: |');
+    for (const cfg of cohort.configs) {
+      for (const proj of cfg.projections) {
+        lines.push(
+          `| ${cfg.label} | ${proj.prevalencePctLabel} | ${(proj.expectedPrecision * 100).toFixed(1)}% | ${proj.expectedMissedThreatsPer1000.toFixed(1)} | ${proj.expectedFalseAlarmsPer1000.toFixed(1)} | ${proj.expectedReviewLoadPer1000.toFixed(1)} |`,
+        );
+      }
+    }
+    lines.push('');
+  }
 
   // Per-Difficulty Metrics Table (Standard Corpus separated from Context-Dependent Set)
   const runsWithDifficulty = comparisonRuns.filter((r) => Boolean(r.metrics.byDifficulty));

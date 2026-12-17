@@ -9,17 +9,21 @@ import {
   auditComparisonFairness,
   buildEvalRunsCsv,
   buildSavedBenchmarkCostAuditSummary,
+  buildSavedOperationalMetricsReport,
   classifyApiFailureMode,
   compareTwoTraces,
+  computeConfigOperationalMetrics,
   computeConfusionAndRates,
   computeDatasetComposition,
   computeMatchedCohortComparison,
   computeMeanAndVariance,
   computeMetricsByDifficulty,
   computePercentile,
+  computePrevalenceProjection,
   computeRepeatConsistencyRate,
   computeWilsonCi95,
   createEmptyFailureRecord,
+  DEFAULT_OPERATIONAL_PREVALENCES,
   detectHallucinatedIndicators,
   type EvalAttemptRecord,
   evaluateAlertToolCompliance,
@@ -31,6 +35,7 @@ import {
   getRunConsistencyEscalations,
   isConsistencyEscalationEvent,
   isPromptVersionV23,
+  OPERATIONAL_METRICS_WARNING,
   parsePromptVersion,
   PROMPT_VERSIONS,
   recalculateEvalRunCostReadOnly,
@@ -44,6 +49,11 @@ import {
   SMALL_SUBSET_SIGNIFICANCE_NOTE,
   verdictToPositivePrediction,
 } from './evalMetrics';
+import {
+  SAVED_CONTEXT_DEPENDENT_23_OUTCOMES,
+  SAVED_HARD_28_OUTCOMES,
+  unpackSavedOutcomeTuples,
+} from './savedOperationalOutcomes';
 import { evaluateAgentConsistency } from '../investigator/consistencyChecker';
 import {
   FLASH_LITE_PRICING_SCENARIOS,
@@ -3368,5 +3378,227 @@ test('CSV, Research Notes, and Portfolio Exporter embed scenario names, lower-bo
   assert.ok(md.includes("verified from Google's pricing page"));
   assert.ok(md.includes(FREE_TIER_SPEND_DISCLOSURE));
 });
+
+test('OPERATIONAL METRICS: SAVED_CONTEXT_DEPENDENT_23_OUTCOMES and SAVED_HARD_28_OUTCOMES match saved eval_exports JSONs 1:1', () => {
+  const main = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/sentinelai_eval_results.json'), 'utf8'),
+  );
+  const p3v23 = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase3_single_v23_summary.json'), 'utf8'),
+  );
+  const p1multi = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase1_multi_v22_summary.json'), 'utf8'),
+  );
+
+  const runs = (main.evaluation?.allRuns ?? main.runs) as EvalRunResult[];
+  const plainStd = runs.find((r) => r.id === 'eval_phase1')!;
+  const plainCd = runs.find((r) => r.id === 'eval_phase2')!;
+  const singleMix = runs.find((r) => r.id === 'eval_phase3')!;
+
+  const normalize = (outs: EvalRunResult['outcomes'] = [], diff?: string) =>
+    outs
+      .filter(
+        (o) =>
+          (!diff || o.difficulty === diff) &&
+          !o.contaminated &&
+          !o.flaggedExclusionReason &&
+          o.alertId !== 'CTX-2021',
+      )
+      .sort((a, b) => a.alertId.localeCompare(b.alertId))
+      .map((o) => ({
+        alertId: o.alertId,
+        groundTruth: o.groundTruth,
+        predictedVerdict: o.predictedVerdict,
+        inputTokens: o.inputTokens,
+        outputTokens: o.outputTokens,
+        latencyMs: o.latencyMs,
+        finalAttemptLatencyMs:
+          o.finalAttemptLatencyMs ?? Math.max(1, o.latencyMs - (o.retryWaitMs ?? 0)),
+      }));
+
+  const cdById = new Map(SAVED_CONTEXT_DEPENDENT_23_OUTCOMES.map((s) => [s.configId, s]));
+  assert.deepEqual(
+    unpackSavedOutcomeTuples(cdById.get('plain_llm_v22_ctx23')!.tuples),
+    normalize(plainCd.outcomes, 'context-dependent'),
+  );
+  assert.deepEqual(
+    unpackSavedOutcomeTuples(cdById.get('single_agent_v22_ctx23')!.tuples),
+    normalize(singleMix.outcomes, 'context-dependent'),
+  );
+  assert.deepEqual(
+    unpackSavedOutcomeTuples(cdById.get('single_agent_v23_ctx23')!.tuples),
+    normalize(p3v23.context23EvalRun.outcomes),
+  );
+  assert.deepEqual(
+    unpackSavedOutcomeTuples(cdById.get('multi_agent_v22_ctx23')!.tuples),
+    normalize(p1multi.evalRun.outcomes),
+  );
+
+  const hardById = new Map(SAVED_HARD_28_OUTCOMES.map((s) => [s.configId, s]));
+  assert.deepEqual(
+    unpackSavedOutcomeTuples(hardById.get('plain_llm_v22_hard28')!.tuples),
+    normalize(plainStd.outcomes, 'hard'),
+  );
+  assert.deepEqual(
+    unpackSavedOutcomeTuples(hardById.get('single_agent_v22_hard28')!.tuples),
+    normalize(singleMix.outcomes, 'hard'),
+  );
+  assert.deepEqual(
+    unpackSavedOutcomeTuples(hardById.get('single_agent_v23_hard28')!.tuples),
+    normalize(p3v23.hard28EvalRun.outcomes),
+  );
+});
+
+test('OPERATIONAL METRICS: sensitivity, specificity, Wilson CIs, FPR, Suspicious review, dual-scenario cost/1k, latency, and prevalence projections', () => {
+  assert.deepEqual([...DEFAULT_OPERATIONAL_PREVALENCES], [0.01, 0.05, 0.1, 0.5]);
+
+  const report = buildSavedOperationalMetricsReport([0.01, 0.02, 0.05, 0.1, 0.5]);
+  assert.equal(report.warning, OPERATIONAL_METRICS_WARNING);
+  assert.equal(report.cohorts.length, 2);
+
+  const cd23 = report.cohorts.find((c) => c.cohortId === 'context_dependent_23')!;
+  const hard28 = report.cohorts.find((c) => c.cohortId === 'hard_28')!;
+
+  assert.equal(cd23.alertCount, 23);
+  assert.equal(cd23.actualPositiveCount, 12);
+  assert.equal(cd23.actualNegativeCount, 11);
+  assert.equal(cd23.matchedAlertIdsCount, 23);
+  assert.equal(cd23.alertIdsMatchAcrossConfigs, true);
+  assert.equal(cd23.configs.length, 4);
+
+  assert.equal(hard28.alertCount, 28);
+  assert.equal(hard28.actualPositiveCount, 16);
+  assert.equal(hard28.actualNegativeCount, 12);
+  assert.equal(hard28.matchedAlertIdsCount, 28);
+  assert.equal(hard28.alertIdsMatchAcrossConfigs, true);
+  assert.equal(hard28.configs.length, 3);
+  assert.ok(hard28.missingConfigNote?.includes('Multi-Agent v2.2 was not run'));
+
+  // Multi-Agent v2.2 on CD-23: 12 TP, 1 FP (Suspicious), 10 TN, 0 FN; Suspicious=10 (9 TP / 1 FP)
+  const ma = cd23.configs.find((c) => c.configId === 'multi_agent_v22_ctx23')!;
+  assert.equal(ma.tp, 12);
+  assert.equal(ma.fp, 1);
+  assert.equal(ma.tn, 10);
+  assert.equal(ma.fn, 0);
+  assert.equal(ma.suspiciousCount, 10);
+  assert.equal(ma.suspiciousTpCount, 9);
+  assert.equal(ma.suspiciousFpCount, 1);
+  assert.equal(ma.sensitivity, 1);
+  assert.deepEqual(ma.sensitivityCi95, computeWilsonCi95(12, 12));
+  assert.equal(ma.specificity, 0.9091);
+  assert.deepEqual(ma.specificityCi95, computeWilsonCi95(10, 11));
+  assert.equal(ma.falsePositiveRate, 0.0909);
+  assert.equal(ma.avgLatencyMs, 62877);
+  assert.equal(ma.avgLatencyExclRetriesMs, 38207);
+  // Per-1k cost from 550,921 in / 99,618 out across 23 alerts
+  assert.ok(Math.abs(ma.costPer1000AlertsPreviousUsd - 6.1917) < 0.001);
+  assert.ok(Math.abs(ma.costPer1000AlertsVerifiedUsd - 18.014) < 0.001);
+
+  // At 1% prevalence: TP/1k = 10, missed = 0, FA/1k = 990*(1/11) = 90, reviewLoad = 100, PPV = 10/100 = 0.1
+  const p1 = ma.projections.find((p) => p.prevalencePctLabel === '1%')!;
+  assert.equal(p1.expectedPrecision, 0.1);
+  assert.equal(p1.expectedMissedThreatsPer1000, 0);
+  assert.equal(p1.expectedFalseAlarmsPer1000, 90);
+  assert.equal(p1.expectedReviewLoadPer1000, 100);
+
+  // Custom 2% prevalence: TP/1k = 20, missed = 0, FA/1k = 980*(1/11) = 89.09, reviewLoad = 109.09, PPV = 20/109.0909 = 0.1833
+  const p2 = ma.projections.find((p) => p.prevalencePctLabel === '2%')!;
+  assert.equal(p2.expectedMissedThreatsPer1000, 0);
+  assert.ok(Math.abs(p2.expectedFalseAlarmsPer1000 - 89.09) < 0.02);
+  assert.ok(Math.abs(p2.expectedReviewLoadPer1000 - 109.09) < 0.02);
+  assert.ok(Math.abs(p2.expectedPrecision - 0.1833) < 0.0005);
+
+  // Single Agent v2.3 on CD-23: 10 TP, 0 FP, 11 TN, 2 FN -> sens=10/12, spec=1.0, FPR=0.0
+  const sa23Cd = cd23.configs.find((c) => c.configId === 'single_agent_v23_ctx23')!;
+  assert.equal(sa23Cd.tp, 10);
+  assert.equal(sa23Cd.fp, 0);
+  assert.equal(sa23Cd.tn, 11);
+  assert.equal(sa23Cd.fn, 2);
+  assert.equal(sa23Cd.falsePositiveRate, 0);
+  const sa10 = sa23Cd.projections.find((p) => p.prevalencePctLabel === '10%')!;
+  assert.equal(sa10.expectedPrecision, 1);
+  assert.ok(Math.abs(sa10.expectedMissedThreatsPer1000 - 16.67) < 0.02);
+  assert.equal(sa10.expectedFalseAlarmsPer1000, 0);
+  assert.ok(Math.abs(sa10.expectedReviewLoadPer1000 - 83.33) < 0.02);
+
+  // Single Agent v2.3 on Hard-28: 15 TP, 0 FP, 12 TN, 1 FN; Suspicious=3
+  const sa23H = hard28.configs.find((c) => c.configId === 'single_agent_v23_hard28')!;
+  assert.equal(sa23H.tp, 15);
+  assert.equal(sa23H.fp, 0);
+  assert.equal(sa23H.tn, 12);
+  assert.equal(sa23H.fn, 1);
+  assert.equal(sa23H.suspiciousCount, 3);
+  assert.equal(sa23H.sensitivity, 0.9375);
+  assert.equal(sa23H.specificity, 1);
+  assert.equal(sa23H.falsePositiveRate, 0);
+  assert.equal(sa23H.avgLatencyMs, 13995);
+  assert.equal(sa23H.avgLatencyExclRetriesMs, 7029);
+
+  // Synthetic computePrevalenceProjection zero-denominator guard + computeConfigOperationalMetrics counting Suspicious as review
+  const synthMetrics = computeConfigOperationalMetrics({
+    configId: 'synth_test',
+    label: 'Synthetic Config',
+    architecture: 'single_agent',
+    promptsVersion: 'v2.3-hardened-soc',
+    model: GEMINI_MODELS.generation,
+    outcomes: [
+      {
+        alertId: 'S-1',
+        groundTruth: 'true_positive',
+        predictedVerdict: 'Suspicious',
+        inputTokens: 1000,
+        outputTokens: 500,
+        latencyMs: 1200,
+        finalAttemptLatencyMs: 900,
+      },
+      {
+        alertId: 'S-2',
+        groundTruth: 'false_positive',
+        predictedVerdict: 'Suspicious',
+        inputTokens: 1000,
+        outputTokens: 500,
+        latencyMs: 800,
+        finalAttemptLatencyMs: 800,
+      },
+    ],
+    prevalences: [0.05],
+  });
+  assert.equal(synthMetrics.tp, 1);
+  assert.equal(synthMetrics.fp, 1);
+  assert.equal(synthMetrics.suspiciousCount, 2);
+  assert.equal(synthMetrics.sensitivity, 1);
+  assert.equal(synthMetrics.specificity, 0);
+  assert.equal(synthMetrics.falsePositiveRate, 1);
+  assert.equal(synthMetrics.avgLatencyMs, 1000);
+  assert.equal(synthMetrics.avgLatencyExclRetriesMs, 850);
+  assert.equal(synthMetrics.projections[0].expectedReviewLoadPer1000, 1000);
+
+  const zeroProj = computePrevalenceProjection({ prevalence: 0.05, sensitivity: 0, specificity: 1 });
+  assert.equal(zeroProj.expectedPrecision, 0);
+  assert.equal(zeroProj.expectedReviewLoadPer1000, 0);
+  assert.equal(zeroProj.expectedMissedThreatsPer1000, 50);
+
+  // Verify Research Notes Markdown includes Operational Metrics, both cohorts separately, 1/5/10/50%, and warning
+  const multi23Run = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase1_multi_v22_summary.json'), 'utf8'),
+  ).evalRun as EvalRunResult;
+  const notes = generateResearchNotesMarkdown({
+    evalRuns: [multi23Run],
+    traces: [],
+    pricingScenario: 'verified',
+  });
+  assert.ok(notes.includes('### Operational Metrics (Saved Per-Alert Outcomes · Matched Alert IDs)'));
+  assert.ok(notes.includes('23 Context-Dependent Alerts (Matched IDs)'));
+  assert.ok(notes.includes('28 Hard Alerts (Matched IDs)'));
+  assert.ok(notes.includes('Sample sizes are small'));
+  assert.ok(notes.includes('50/50 label balance'));
+  assert.ok(notes.includes('previous assumption'));
+  assert.ok(notes.includes("verified from Google's pricing page"));
+  assert.ok(notes.includes('| 1% |'));
+  assert.ok(notes.includes('| 5% |'));
+  assert.ok(notes.includes('| 10% |'));
+  assert.ok(notes.includes('| 50% |'));
+});
+
 
 

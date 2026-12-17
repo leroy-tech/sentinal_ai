@@ -81,6 +81,7 @@ import {
 } from '../alerts/sampleAlertGenerator';
 import { TraceWaterfallPanel } from './TraceWaterfallPanel';
 import { ResearchNotesPanel } from './ResearchNotesPanel';
+import { OperationalMetricsPanel } from './OperationalMetricsPanel';
 import { RagQualityBenchmarkPanel } from '../knowledge/RagQualityBenchmarkPanel';
 import {
   assertApiStreamReady,
@@ -3804,6 +3805,9 @@ export function EvaluationObservabilityView() {
               )}
             </div>
           )}
+
+          {/* 5. Operational Metrics (Saved Per-Alert Outcomes · 23 Context-Dependent & 28 Hard Separately) */}
+          <OperationalMetricsPanel />
 
           {/* RAG Retrieval Quality Comparison Table (Chunk Size x Reranking) */}
           <section className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
