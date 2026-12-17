@@ -27,25 +27,123 @@ export const GEMINI_MODELS = {
   embedding: DEFAULT_EMBEDDING_MODEL,
 } as const;
 
+export type PricingScenarioId = 'verified' | 'previous_assumption';
+
+export const DEFAULT_PRICING_SCENARIO: PricingScenarioId = 'verified';
+
+export type PricingStatus =
+  | "verified from Google's pricing page"
+  | 'previous assumption'
+  | 'unverified';
+
+export const PRICING_SCENARIO_LABELS: Record<PricingScenarioId, string> = {
+  verified: "verified from Google's pricing page",
+  previous_assumption: 'previous assumption',
+};
+
+export const THINKING_TOKENS_LOWER_BOUND_LABEL =
+  'lower bound: may exclude thinking tokens' as const;
+
+export const FREE_TIER_SPEND_DISCLOSURE =
+  'All USD figures are estimates at paid-tier list prices; actual spend on the free tier was $0.' as const;
+
+export const OUTPUT_TOKEN_RECORDING_AUDIT = {
+  recordedField: 'usageMetadata.candidatesTokenCount',
+  thinkingTokensField: 'usageMetadata.thoughtsTokenCount',
+  thinkingTokensRecorded: false,
+  lowerBoundLabel: THINKING_TOKENS_LOWER_BOUND_LABEL,
+  summary:
+    'Output token totals across Plain LLM, Single Agent, Multi-Agent, and Judge calls record usageMetadata.candidatesTokenCount (visible answer tokens) only; thoughtsTokenCount was not captured. Therefore every recalculated cost is a lower bound: may exclude thinking tokens.',
+  byArchitecture: [
+    {
+      path: 'Plain LLM (runPlainLlmAlertEval)',
+      callHelper: 'generateStructuredJson',
+      recordedOutputTokens: 'candidatesTokenCount only (thoughtsTokenCount not captured)',
+      thinkingConfigSent: 'Only on gemini-4* models (thinkingLevel: LOW)',
+    },
+    {
+      path: 'Single Agent (runSingleAgentAlertEval)',
+      callHelper: 'generateFunctionCallingTurn',
+      recordedOutputTokens: 'candidatesTokenCount only across winning turns (thoughtsTokenCount not captured)',
+      thinkingConfigSent: 'None on gemini-3.5-flash-lite',
+    },
+    {
+      path: 'Multi-Agent (investigatorService orchestrator/specialists/reporting)',
+      callHelper: 'generateStructuredJson + generateFunctionCallingTurn',
+      recordedOutputTokens: 'candidatesTokenCount only across agent steps (thoughtsTokenCount not captured)',
+      thinkingConfigSent: 'Only on gemini-4* models when specified',
+    },
+    {
+      path: 'LLM-as-Judge (scoreOutputsWithJudge)',
+      callHelper: 'generateStructuredJson',
+      recordedOutputTokens: 'candidatesTokenCount only (thoughtsTokenCount not captured; Judge was OFF in all saved runs)',
+      thinkingConfigSent: 'None on gemini-3.5-flash-lite',
+    },
+  ],
+} as const;
+
+export interface PricingScenarioRates {
+  scenarioId: PricingScenarioId;
+  scenarioLabel: string;
+  inputCostPerMillion: number;
+  outputCostPerMillion: number;
+  status: PricingStatus;
+  lastVerified: string;
+  tierNote: string;
+}
+
 export interface ModelPricingConfig {
   model: string;
   label: string;
   inputCostPerMillion: number | null;
   outputCostPerMillion: number | null;
-  status: 'assumed' | 'unverified';
+  status: PricingStatus;
+  scenarioId: PricingScenarioId;
+  scenarioLabel: string;
   lastVerified: string;
+  tierNote: string;
   note: string;
+  scenarios?: Record<PricingScenarioId, PricingScenarioRates>;
+}
+
+export const FLASH_LITE_PRICING_SCENARIOS: Record<PricingScenarioId, PricingScenarioRates> = {
+  verified: {
+    scenarioId: 'verified',
+    scenarioLabel: PRICING_SCENARIO_LABELS.verified,
+    inputCostPerMillion: 0.30,
+    outputCostPerMillion: 2.50,
+    status: "verified from Google's pricing page",
+    lastVerified: '2026-12-16',
+    tierNote: 'paid tier, standard, text; output price includes thinking tokens',
+  },
+  previous_assumption: {
+    scenarioId: 'previous_assumption',
+    scenarioLabel: PRICING_SCENARIO_LABELS.previous_assumption,
+    inputCostPerMillion: 0.15,
+    outputCostPerMillion: 0.60,
+    status: 'previous assumption',
+    lastVerified: '2026-12-16',
+    tierNote: 'previous assumed benchmark rates (for comparison)',
+  },
+};
+
+export function getPricingScenarioLabel(scenario: PricingScenarioId = DEFAULT_PRICING_SCENARIO): string {
+  return PRICING_SCENARIO_LABELS[scenario] ?? PRICING_SCENARIO_LABELS.verified;
 }
 
 export const GEMINI_MODEL_PRICING: Record<AllowedGenerationModel, ModelPricingConfig> = {
   [DEFAULT_GENERATION_MODEL]: {
     model: DEFAULT_GENERATION_MODEL,
     label: 'Gemini 3.5 Flash-Lite',
-    inputCostPerMillion: 0.15,
-    outputCostPerMillion: 0.60,
-    status: 'assumed',
+    inputCostPerMillion: FLASH_LITE_PRICING_SCENARIOS.verified.inputCostPerMillion,
+    outputCostPerMillion: FLASH_LITE_PRICING_SCENARIOS.verified.outputCostPerMillion,
+    status: FLASH_LITE_PRICING_SCENARIOS.verified.status,
+    scenarioId: 'verified',
+    scenarioLabel: FLASH_LITE_PRICING_SCENARIOS.verified.scenarioLabel,
     lastVerified: '2026-12-16',
-    note: 'Estimated at assumed gemini-3.5-flash-lite prices ($0.15 / 1M input, $0.60 / 1M output; last verified 2026-12-16).',
+    tierNote: FLASH_LITE_PRICING_SCENARIOS.verified.tierNote,
+    note: `verified from Google's pricing page ($0.30 / 1M input, $2.50 / 1M output; paid tier, standard, text; output price includes thinking tokens; lastVerified 2026-12-16; lower bound: may exclude thinking tokens; actual free-tier spend: $0).`,
+    scenarios: FLASH_LITE_PRICING_SCENARIOS,
   },
   [HIGH_ACCURACY_GENERATION_MODEL]: {
     model: HIGH_ACCURACY_GENERATION_MODEL,
@@ -53,7 +151,10 @@ export const GEMINI_MODEL_PRICING: Record<AllowedGenerationModel, ModelPricingCo
     inputCostPerMillion: null,
     outputCostPerMillion: null,
     status: 'unverified',
+    scenarioId: 'verified',
+    scenarioLabel: 'unverified',
     lastVerified: 'unverified',
+    tierNote: 'unverified',
     note: 'Pricing for gemini-4-hydrogen is unverified (lastVerified: unverified). No rates are invented.',
   },
 };
@@ -102,8 +203,26 @@ export function getConfiguredDefaultGenerationModel(): AllowedGenerationModel {
   return DEFAULT_GENERATION_MODEL;
 }
 
-export function getModelPricingConfig(model?: string | null): ModelPricingConfig {
-  const clean = model?.trim();
+export function getModelPricingConfig(
+  model?: string | null,
+  scenario: PricingScenarioId = DEFAULT_PRICING_SCENARIO,
+): ModelPricingConfig {
+  const clean = model?.trim().replace(/\s*\(Recorded Demo\)$/i, '').trim();
+  if (clean === DEFAULT_GENERATION_MODEL) {
+    const base = GEMINI_MODEL_PRICING[DEFAULT_GENERATION_MODEL];
+    const rates = FLASH_LITE_PRICING_SCENARIOS[scenario] ?? FLASH_LITE_PRICING_SCENARIOS.verified;
+    return {
+      ...base,
+      inputCostPerMillion: rates.inputCostPerMillion,
+      outputCostPerMillion: rates.outputCostPerMillion,
+      status: rates.status,
+      scenarioId: rates.scenarioId,
+      scenarioLabel: rates.scenarioLabel,
+      lastVerified: rates.lastVerified,
+      tierNote: rates.tierNote,
+      note: `${rates.scenarioLabel} ($${rates.inputCostPerMillion.toFixed(2)} / 1M input, $${rates.outputCostPerMillion.toFixed(2)} / 1M output; ${rates.tierNote}; lastVerified ${rates.lastVerified}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}; actual free-tier spend: $0).`,
+    };
+  }
   if (clean && isAllowedGenerationModel(clean)) {
     return GEMINI_MODEL_PRICING[clean];
   }
@@ -113,7 +232,10 @@ export function getModelPricingConfig(model?: string | null): ModelPricingConfig
     inputCostPerMillion: null,
     outputCostPerMillion: null,
     status: 'unverified',
+    scenarioId: scenario,
+    scenarioLabel: 'unverified',
     lastVerified: 'unverified',
+    tierNote: 'unverified',
     note: `Pricing for ${clean || 'this model'} is unverified (lastVerified: unverified).`,
   };
 }
@@ -145,7 +267,7 @@ export const GEMINI_GENERATION_OPTIONS: GeminiModelOption[] = [
     value: DEFAULT_GENERATION_MODEL,
     label: `${DEFAULT_GENERATION_MODEL} (Default · Free-tier Flash-Lite)`,
     description:
-      'Default generation model across triage, analyzer, RAG, investigator, evaluations, and security lab. Assumed pricing: $0.15/1M input, $0.60/1M output.',
+      "Default generation model across triage, analyzer, RAG, investigator, evaluations, and security lab. Paid-tier standard text pricing (verified from Google's pricing page 2026-12-16): $0.30/1M input, $2.50/1M output (output includes thinking tokens; previous assumption: $0.15/$0.60; actual free-tier spend: $0).",
   },
   {
     value: HIGH_ACCURACY_GENERATION_MODEL,

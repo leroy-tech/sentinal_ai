@@ -27,11 +27,16 @@ import { applyFreeTierEvalBounds, scoreOutputsWithJudge } from '../../../server/
 import {
   ALLOWED_GENERATION_MODELS,
   DEFAULT_GENERATION_MODEL,
+  DEFAULT_PRICING_SCENARIO,
+  FLASH_LITE_PRICING_SCENARIOS,
   GEMINI_MODEL_PRICING,
   GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
   HIGH_ACCURACY_GENERATION_MODEL,
+  OUTPUT_TOKEN_RECORDING_AUDIT,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
   getFallbackModelFor,
+  getModelPricingConfig,
   isAllowedGenerationModel,
   isHighAccuracyModel,
   resolveApiModelId,
@@ -194,8 +199,37 @@ test('Central Gemini config defaults to gemini-3.5-flash-lite, strict allowlist 
   assert.equal(validateEnvGenerationModel('gemini-4-hydrogen'), 'gemini-4-hydrogen');
   assert.throws(() => validateEnvGenerationModel('gemini-2.5-pro'), /Invalid GEMINI_MODEL/);
 
-  assert.equal(GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'].status, 'assumed');
+  assert.equal(DEFAULT_PRICING_SCENARIO, 'verified');
+  assert.equal(
+    GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'].status,
+    "verified from Google's pricing page",
+  );
+  assert.equal(GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'].inputCostPerMillion, 0.30);
+  assert.equal(GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'].outputCostPerMillion, 2.50);
   assert.equal(GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'].lastVerified, '2026-12-16');
+  assert.equal(FLASH_LITE_PRICING_SCENARIOS.previous_assumption.inputCostPerMillion, 0.15);
+  assert.equal(FLASH_LITE_PRICING_SCENARIOS.previous_assumption.outputCostPerMillion, 0.60);
+  assert.equal(
+    FLASH_LITE_PRICING_SCENARIOS.previous_assumption.scenarioLabel,
+    'previous assumption',
+  );
+  assert.equal(
+    getModelPricingConfig('gemini-3.5-flash-lite', 'previous_assumption').outputCostPerMillion,
+    0.60,
+  );
+  assert.equal(
+    getModelPricingConfig('gemini-3.5-flash-lite (Recorded Demo)').status,
+    "verified from Google's pricing page",
+  );
+  assert.equal(
+    getModelPricingConfig('gemini-3.5-flash-lite (Recorded Demo)', 'previous_assumption').outputCostPerMillion,
+    0.60,
+  );
+  assert.equal(OUTPUT_TOKEN_RECORDING_AUDIT.thinkingTokensRecorded, false);
+  assert.equal(
+    OUTPUT_TOKEN_RECORDING_AUDIT.lowerBoundLabel,
+    THINKING_TOKENS_LOWER_BOUND_LABEL,
+  );
   assert.equal(GEMINI_MODEL_PRICING['gemini-4-hydrogen'].status, 'unverified');
   assert.equal(GEMINI_MODEL_PRICING['gemini-4-hydrogen'].lastVerified, 'unverified');
 

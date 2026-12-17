@@ -35,7 +35,14 @@ import { TraceRecorder } from '../core/tracing';
 import { createFullSentinelToolRegistry } from '../modules/investigator/investigatorTools';
 import { riskScoreToSeverity } from '../modules/analyzer/deterministicAnalyzer';
 import { generateSampleAlerts } from '../modules/alerts/sampleAlertGenerator';
-import { GEMINI_MODELS, GEMINI_RATE_LIMITS, resolveApiModelId } from '../config/geminiModels';
+import {
+  DEFAULT_PRICING_SCENARIO,
+  GEMINI_MODELS,
+  GEMINI_RATE_LIMITS,
+  resolveApiModelId,
+  type PricingScenarioId,
+  type PricingStatus,
+} from '../config/geminiModels';
 import { formatFriendlyApiError, parseApiJson } from '../utils/apiResponse';
 import {
   applyServerQuotaTelemetry,
@@ -71,7 +78,7 @@ export interface ServerHealthStatus {
       label: string;
       inputCostPerMillion: number | null;
       outputCostPerMillion: number | null;
-      status: 'assumed' | 'unverified';
+      status: PricingStatus;
       lastVerified: string;
       note: string;
     }
@@ -193,6 +200,8 @@ interface SentinelContextValue {
   clearKnowledgeDocs: () => void;
   setSecurityMode: (mode: SecurityTestMode) => void;
   setFreeTierMode: (enabled: boolean) => void;
+  pricingScenario: PricingScenarioId;
+  setPricingScenario: (scenario: PricingScenarioId) => void;
   addSecurityTestRun: (run: SecurityTestRun, trace?: ExecutionTrace) => void;
   notify: (type: 'success' | 'error', message: string) => void;
   exportWorkspaceJson: () => void;
@@ -246,6 +255,10 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   const appMode: AppMode = workspace.appMode === 'live' ? 'live' : 'demo';
   const isDemoMode = appMode === 'demo';
+  const pricingScenario: PricingScenarioId =
+    workspace.pricingScenario === 'previous_assumption'
+      ? 'previous_assumption'
+      : DEFAULT_PRICING_SCENARIO;
 
   const traceRecorder = useMemo(() => new TraceRecorder(), []);
   const toolRegistry = useMemo(
@@ -848,6 +861,21 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
+  const setPricingScenario = useCallback((scenario: PricingScenarioId) => {
+    demoWorkspaceCacheRef.current = {
+      ...demoWorkspaceCacheRef.current,
+      pricingScenario: scenario,
+    };
+    liveWorkspaceCacheRef.current = {
+      ...liveWorkspaceCacheRef.current,
+      pricingScenario: scenario,
+    };
+    setWorkspace((prev) => ({
+      ...prev,
+      pricingScenario: scenario,
+    }));
+  }, []);
+
   const addSecurityTestRun = useCallback((run: SecurityTestRun, trace?: ExecutionTrace) => {
     setWorkspace((prev) => ({
       ...prev,
@@ -905,6 +933,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           selectedModel: workspace.selectedModel,
           securityMode: workspace.securityMode,
           freeTierMode: workspace.freeTierMode,
+          pricingScenario,
         };
         setWorkspace(nextLive);
         setRagChatMessages(liveRagCacheRef.current);
@@ -925,6 +954,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           selectedModel: workspace.selectedModel,
           securityMode: workspace.securityMode,
           freeTierMode: workspace.freeTierMode,
+          pricingScenario,
         };
         setWorkspace(nextDemo);
         setRagChatMessages(demoRagCacheRef.current);
@@ -936,7 +966,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [appMode, workspace, ragChatMessages, serverHealth?.geminiConfigured],
+    [appMode, workspace, ragChatMessages, serverHealth?.geminiConfigured, pricingScenario],
   );
 
   const exportPortfolioResults = useCallback(
@@ -951,6 +981,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           securityTestRuns: workspace.securityTestRuns,
           securityMode: workspace.securityMode,
           selectedModel: workspace.selectedModel,
+          pricingScenario,
         });
         const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -974,6 +1005,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           securityTestRuns: workspace.securityTestRuns,
           securityMode: workspace.securityMode,
           selectedModel: workspace.selectedModel,
+          pricingScenario,
         });
         const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -990,7 +1022,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [appMode, workspace],
+    [appMode, workspace, pricingScenario],
   );
 
   const resetWorkspace = useCallback(() => {
@@ -1081,6 +1113,8 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     clearKnowledgeDocs,
     setSecurityMode,
     setFreeTierMode,
+    pricingScenario,
+    setPricingScenario,
     addSecurityTestRun,
     notify,
     exportWorkspaceJson,

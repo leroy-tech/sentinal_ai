@@ -2,7 +2,11 @@ import { useMemo, useState } from 'react';
 import { Check, Copy, Download, FileText } from 'lucide-react';
 import type { EvalRunResult, ExecutionTrace } from '../../types/sentinel';
 import { useSentinel } from '../../context/SentinelContext';
-import { GEMINI_MODELS } from '../../config/geminiModels';
+import {
+  GEMINI_MODELS,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
+  getPricingScenarioLabel,
+} from '../../config/geminiModels';
 import { generateResearchNotesMarkdown } from './evalMetrics';
 
 interface ResearchNotesPanelProps {
@@ -11,15 +15,21 @@ interface ResearchNotesPanelProps {
 }
 
 export function ResearchNotesPanel({ evalRuns, traces }: ResearchNotesPanelProps) {
-  const { serverHealth } = useSentinel();
+  const { serverHealth, pricingScenario } = useSentinel();
   const [viewMode, setViewMode] = useState<'formatted' | 'raw'>('formatted');
   const [copied, setCopied] = useState(false);
 
   const activeDefaultModel = serverHealth?.models?.defaultGeneration ?? GEMINI_MODELS.generation;
 
   const markdown = useMemo(
-    () => generateResearchNotesMarkdown({ evalRuns, traces, activeDefaultModel }),
-    [evalRuns, traces, activeDefaultModel],
+    () =>
+      generateResearchNotesMarkdown({
+        evalRuns,
+        traces,
+        activeDefaultModel,
+        pricingScenario,
+      }),
+    [evalRuns, traces, activeDefaultModel, pricingScenario],
   );
 
   const handleCopy = async () => {
@@ -62,10 +72,13 @@ export function ResearchNotesPanel({ evalRuns, traces }: ResearchNotesPanelProps
                 Recorded demo data
               </span>
             )}
+            <span className="px-2 py-0.5 text-[10px] font-mono rounded border border-slate-700 bg-[#0B1120] text-slate-300">
+              Scenario: {getPricingScenarioLabel(pricingScenario)} · {THINKING_TOKENS_LOWER_BOUND_LABEL}
+            </span>
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
             Reproducible Markdown summary synthesized directly from your latest evaluation config,
-            ablation results, and failure logs.
+            ablation results, dual-scenario cost audit, and failure logs.
           </p>
         </div>
 

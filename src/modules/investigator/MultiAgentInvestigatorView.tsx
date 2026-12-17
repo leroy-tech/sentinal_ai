@@ -21,7 +21,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
-import { GEMINI_MODELS, GEMINI_ORCHESTRATION_OPTIONS } from '../../config/geminiModels';
+import {
+  GEMINI_MODELS,
+  GEMINI_ORCHESTRATION_OPTIONS,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
+  getModelPricingConfig,
+} from '../../config/geminiModels';
+import { calculateCostForPricingScenario } from '../../core/tracing';
 import type {
   AgentRole,
   AgentStep,
@@ -76,6 +82,7 @@ export function MultiAgentInvestigatorView() {
     isDemoMode,
     reportQuotaError,
     workspace,
+    pricingScenario,
     selectedCaseId,
     setSelectedCaseId,
     createQuickSampleCase,
@@ -727,16 +734,29 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                         <span className="font-mono text-slate-300">
                           Model: {activeCase.modelUsed ?? displayedReport?.modelUsed ?? selectedModel}
                         </span>
-                        {linkedTrace && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums text-slate-300">
-                              {(linkedTrace.totalDurationMs / 1000).toFixed(1)}s ·{' '}
-                              {linkedTrace.totalInputTokens + linkedTrace.totalOutputTokens} tokens · $
-                              {linkedTrace.estimatedCostUsd.toFixed(4)} (est. assumed prices)
-                            </span>
-                          </>
-                        )}
+                        {linkedTrace && (() => {
+                          const traceModel =
+                            activeCase.modelUsed ?? displayedReport?.modelUsed ?? selectedModel;
+                          const pricingCfg = getModelPricingConfig(traceModel, pricingScenario);
+                          const scenarioCost = calculateCostForPricingScenario(
+                            linkedTrace.totalInputTokens,
+                            linkedTrace.totalOutputTokens,
+                            traceModel,
+                            pricingScenario,
+                          );
+                          return (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums text-slate-300">
+                                {(linkedTrace.totalDurationMs / 1000).toFixed(1)}s ·{' '}
+                                {linkedTrace.totalInputTokens + linkedTrace.totalOutputTokens} tokens ·{' '}
+                                {scenarioCost !== null
+                                  ? `$${scenarioCost.toFixed(4)} (${pricingCfg.scenarioLabel} · ${THINKING_TOKENS_LOWER_BOUND_LABEL} · free-tier spend $0)`
+                                  : 'unverified model pricing'}
+                              </span>
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
 

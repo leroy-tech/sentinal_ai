@@ -55,13 +55,15 @@ Whenever Live mode is active, SentinelAI displays this privacy notice in both th
 
 Per-1M-token pricing is configured centrally per model in `GEMINI_MODEL_PRICING` (`src/config/geminiModels.ts`):
 
-| Model | Input / 1M Tokens | Output / 1M Tokens | Status | Last Verified |
-| --- | ---: | ---: | --- | --- |
-| `gemini-3.5-flash-lite` | `$0.15` | `$0.60` | `assumed` | `2026-12-16` |
-| `gemini-4-hydrogen` | `unverified` (`null`) | `unverified` (`null`) | `unverified` | `unverified` |
+| Model | Scenario | Input / 1M Tokens | Output / 1M Tokens | Tier & Thinking Note | Last Verified |
+| --- | --- | ---: | ---: | --- | --- |
+| `gemini-3.5-flash-lite` | `verified from Google's pricing page` | `$0.30` | `$2.50` | Paid tier, standard, text; output price includes thinking tokens | `2026-12-16` |
+| `gemini-3.5-flash-lite` | `previous assumption` (comparison) | `$0.15` | `$0.60` | Previous assumed benchmark rates | `2026-12-16` |
+| `gemini-4-hydrogen` | `unverified` | `unverified` (`null`) | `unverified` (`null`) | Opt-in only; rates never invented | `unverified` |
 
-- Every cost figure discloses which model's pricing it assumes (`estimated at assumed <model> prices`).
-- Rates for `gemini-4-hydrogen` are marked `unverified` and are **never invented**.
+- The displayed pricing scenario (`verified from Google's pricing page` vs. `previous assumption`) is switchable in **Settings** and rendered next to every cost figure.
+- Saved output token totals across Plain LLM, Single Agent, Multi-Agent, and Judge record `usageMetadata.candidatesTokenCount` only (`thoughtsTokenCount` was not captured), so every recalculated cost is explicitly labelled **`lower bound: may exclude thinking tokens`**.
+- All USD figures are estimates at paid-tier list prices; **actual spend on the free tier was $0**.
 - Saved evaluation runs preserve their actual `modelUsed`, `requestedModel`, recorded costs, and token totals (`recalculateEvalRunCostReadOnly` in `src/modules/evaluation/evalMetrics.ts` computes hypothetical spend strictly from saved token totals in a dedicated read-only view without mutating any historical record).
 
 ---

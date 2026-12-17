@@ -1,5 +1,11 @@
 import type { SentinelWorkspaceState, Severity } from '../types/sentinel';
-import { GEMINI_MODELS, resolveApiModelId } from '../config/geminiModels';
+import {
+  DEFAULT_PRICING_SCENARIO,
+  GEMINI_MODELS,
+  resolveApiModelId,
+  type PricingScenarioId,
+} from '../config/geminiModels';
+import { calculateCostForPricingScenario } from './tracing';
 
 export const WORKSPACE_VERSION = '1.0.0';
 export const DEFAULT_REASONING_MODEL = GEMINI_MODELS.generation;
@@ -19,6 +25,7 @@ export function createInitialWorkspaceState(): SentinelWorkspaceState {
     securityMode: 'hardened',
     selectedModel: DEFAULT_REASONING_MODEL,
     freeTierMode: true,
+    pricingScenario: DEFAULT_PRICING_SCENARIO,
   };
 }
 
@@ -96,15 +103,49 @@ export function computeDashboardMetrics(state: SentinelWorkspaceState): Dashboar
         ? Math.round(latestEval.metrics.avgLatencyMs)
         : null;
 
+  const pricingScenario: PricingScenarioId =
+    state.pricingScenario === 'previous_assumption' ? 'previous_assumption' : DEFAULT_PRICING_SCENARIO;
+
   const avgCostUsd =
     agentTraces.length > 0
-      ? Number(
-          (
-            agentTraces.reduce((acc, t) => acc + t.estimatedCostUsd, 0) / agentTraces.length
-          ).toFixed(5),
-        )
+      ? (() => {
+          const traceModelBase = (
+            latestEval?.config.model ??
+            state.selectedModel ??
+            GEMINI_MODELS.generation
+          ).replace(/\s*\(Recorded Demo\)\s*$/i, '');
+          const inTok = agentTraces.reduce((acc, t) => acc + t.totalInputTokens, 0);
+          const outTok = agentTraces.reduce((acc, t) => acc + t.totalOutputTokens, 0);
+          if (inTok + outTok > 0) {
+            const scenarioCost = calculateCostForPricingScenario(
+              inTok,
+              outTok,
+              traceModelBase,
+              pricingScenario,
+            );
+            return scenarioCost === null
+              ? null
+              : Number((scenarioCost / agentTraces.length).toFixed(5));
+          }
+          return Number(
+            (
+              agentTraces.reduce((acc, t) => acc + t.estimatedCostUsd, 0) / agentTraces.length
+            ).toFixed(5),
+          );
+        })()
       : latestEval && latestEval.alertCount > 0
-        ? Number((latestEval.metrics.totalCostUsd / latestEval.alertCount).toFixed(5))
+        ? (() => {
+            const evalModel = latestEval.config.model ?? latestEval.modelUsed ?? state.selectedModel;
+            const scenarioCost = calculateCostForPricingScenario(
+              latestEval.metrics.totalInputTokens,
+              latestEval.metrics.totalOutputTokens,
+              evalModel,
+              pricingScenario,
+            );
+            return scenarioCost === null
+              ? null
+              : Number((scenarioCost / latestEval.alertCount).toFixed(5));
+          })()
         : null;
 
   const knowledgeChunkCount = state.knowledgeDocs.reduce(
@@ -189,6 +230,11 @@ export function parseWorkspaceStateJson(rawJson: string): {
   const freeTierMode =
     typeof obj.freeTierMode === 'boolean' ? obj.freeTierMode : true;
 
+  const pricingScenario: PricingScenarioId =
+    obj.pricingScenario === 'previous_assumption' || obj.pricingScenario === 'verified'
+      ? obj.pricingScenario
+      : DEFAULT_PRICING_SCENARIO;
+
   const appMode =
     obj.appMode === 'demo' || obj.appMode === 'live' ? obj.appMode : 'live';
 
@@ -210,6 +256,7 @@ export function parseWorkspaceStateJson(rawJson: string): {
       securityMode,
       selectedModel,
       freeTierMode,
+      pricingScenario,
     },
   };
 }

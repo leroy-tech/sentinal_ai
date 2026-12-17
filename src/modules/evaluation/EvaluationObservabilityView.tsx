@@ -20,13 +20,22 @@ import {
 import { useSentinel } from '../../context/SentinelContext';
 import {
   ALLOWED_GENERATION_MODELS,
+  FLASH_LITE_PRICING_SCENARIOS,
+  FREE_TIER_SPEND_DISCLOSURE,
   GEMINI_MODELS,
   GEMINI_ORCHESTRATION_OPTIONS,
   GEMINI_RATE_LIMITS,
+  OUTPUT_TOKEN_RECORDING_AUDIT,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
   getModelPricingConfig,
+  getPricingScenarioLabel,
   isHighAccuracyModel,
+  type PricingScenarioId,
 } from '../../config/geminiModels';
-import { DEFAULT_GEMINI_FLASH_PRICING } from '../../core/tracing';
+import {
+  calculateCostForPricingScenario,
+  DEFAULT_GEMINI_FLASH_PRICING,
+} from '../../core/tracing';
 import type {
   DecidingEvidenceSource,
   EvalArchitecture,
@@ -44,6 +53,7 @@ import {
   ARCHITECTURE_LABELS,
   auditComparisonFairness,
   buildEvalRunsCsv,
+  buildSavedBenchmarkCostAuditSummary,
   computeDatasetComposition,
   computeMatchedCohortComparison,
   computeWilsonCi95,
@@ -246,6 +256,8 @@ export function EvaluationObservabilityView() {
     notify,
     isDemoMode,
     exportPortfolioResults,
+    pricingScenario,
+    setPricingScenario,
   } = useSentinel();
 
   const [activeTab, setActiveTab] = useState<
@@ -935,7 +947,7 @@ export function EvaluationObservabilityView() {
       enableJudge: effectiveEnableJudge,
       judgeSampleSize: effectiveJudgeSampleSize,
       pricing: (() => {
-        const modelPricing = getModelPricingConfig(effectiveModel);
+        const modelPricing = getModelPricingConfig(effectiveModel, pricingScenario);
         return {
           inputCostPerMillion:
             overrideConfig?.inputCostPerMillion ?? modelPricing.inputCostPerMillion ?? 0,
@@ -1137,7 +1149,7 @@ export function EvaluationObservabilityView() {
 
   const handleExportCsv = () => {
     if (workspace.evalRuns.length === 0) return;
-    const csv = buildEvalRunsCsv(workspace.evalRuns);
+    const csv = buildEvalRunsCsv(workspace.evalRuns, pricingScenario);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2082,15 +2094,33 @@ export function EvaluationObservabilityView() {
                         );
                         const cleanInTok = m.cleanInputTokens ?? m.totalInputTokens;
                         const cleanOutTok = m.cleanOutputTokens ?? m.totalOutputTokens;
-                        const cleanCost = m.cleanCostUsd ?? m.totalCostUsd;
+                        const runScenarioRecalc = recalculateEvalRunCostReadOnly(
+                          run,
+                          run.modelUsed ?? run.config.model,
+                          pricingScenario,
+                        );
+                        const cleanCost =
+                          runScenarioRecalc.recalculatedCleanCostUsd ??
+                          m.cleanCostUsd ??
+                          m.totalCostUsd;
                         const perAlertInTok =
                           m.cleanInputTokensPerAlert ?? Math.round(cleanInTok / cleanPerfN);
                         const perAlertOutTok =
                           m.cleanOutputTokensPerAlert ?? Math.round(cleanOutTok / cleanPerfN);
                         const perAlertCost =
-                          m.cleanCostPerAlertUsd ?? Number((cleanCost / cleanPerfN).toFixed(7));
-                        const contamCost = m.contaminatedCostUsd ?? 0;
-                        const judgeCost = run.judgeCostUsd ?? m.costAssumptions?.judgeCostUsd ?? 0;
+                          runScenarioRecalc.recalculatedCleanPerAlertUsd ??
+                          m.cleanCostPerAlertUsd ??
+                          Number((cleanCost / cleanPerfN).toFixed(7));
+                        const contamCost =
+                          runScenarioRecalc.recalculatedContaminatedCostUsd ??
+                          m.contaminatedCostUsd ??
+                          0;
+                        const judgeCost =
+                          runScenarioRecalc.recalculatedJudgeCostUsd ??
+                          run.judgeCostUsd ??
+                          m.costAssumptions?.judgeCostUsd ??
+                          0;
+                        const activeScenarioLabel = runScenarioRecalc.scenarioLabel;
                         const judgeAvg = m.judgeScores
                           ? (
                               (m.judgeScores.evidenceSupport +
@@ -2215,15 +2245,20 @@ export function EvaluationObservabilityView() {
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
                               <div>
-                                {m.costAssumptions?.pricingStatus === 'unverified'
+                                {runScenarioRecalc.pricingStatus === 'unverified'
                                   ? `unverified (${perAlertInTok}/${perAlertOutTok}t · n=${run.cleanCount ?? cleanPerfN})`
                                   : `$${perAlertCost.toFixed(5)}/alert (${perAlertInTok}/${perAlertOutTok}t · n=${run.cleanCount ?? cleanPerfN})`}
                               </div>
                               <div className="text-[10px] text-slate-400">
-                                {m.costAssumptions?.pricingStatus === 'unverified'
-                                  ? `No ${m.costAssumptions.pricingModel} rates invented`
-                                  : `Batch $${cleanCost.toFixed(4)} clean · $${contamCost.toFixed(4)} contam${judgeCost > 0 ? ` · Judge $${judgeCost.toFixed(5)}` : ''} · est. @ ${m.costAssumptions?.pricingModel ?? run.config.model}`}
+                                {runScenarioRecalc.pricingStatus === 'unverified'
+                                  ? `No ${runScenarioRecalc.targetPricingModel} rates invented`
+                                  : `${activeScenarioLabel} · Batch $${cleanCost.toFixed(4)} clean · $${contamCost.toFixed(4)} contam${judgeCost > 0 ? ` · Judge $${judgeCost.toFixed(5)}` : ''}`}
                               </div>
+                              {runScenarioRecalc.pricingStatus !== 'unverified' && (
+                                <div className="text-[10px] text-slate-500">
+                                  {THINKING_TOKENS_LOWER_BOUND_LABEL} · free-tier $0
+                                </div>
+                              )}
                             </td>
                             <td className="px-3 py-2.5 text-right text-amber-300 whitespace-nowrap">
                               {m.judgeScores
@@ -2284,8 +2319,17 @@ export function EvaluationObservabilityView() {
                             run.sampleComposition?.contextDependentSummary?.total ??
                             cd.count;
                           const cleanPerfN = Math.max(1, run.cleanCount ?? run.alertCount);
-                          const cleanCost = run.metrics.cleanCostUsd ?? run.metrics.totalCostUsd;
+                          const cdRecalc = recalculateEvalRunCostReadOnly(
+                            run,
+                            run.modelUsed ?? run.config.model,
+                            pricingScenario,
+                          );
+                          const cleanCost =
+                            cdRecalc.recalculatedCleanCostUsd ??
+                            run.metrics.cleanCostUsd ??
+                            run.metrics.totalCostUsd;
                           const perAlertCost =
+                            cdRecalc.recalculatedCleanPerAlertUsd ??
                             run.metrics.cleanCostPerAlertUsd ??
                             Number((cleanCost / cleanPerfN).toFixed(7));
                           return (
@@ -2343,7 +2387,21 @@ export function EvaluationObservabilityView() {
                                 </div>
                               </td>
                               <td className="px-3 py-2 text-right text-slate-300 whitespace-nowrap">
-                                ${perAlertCost.toFixed(5)}/alert (n={run.cleanCount ?? cleanPerfN})
+                                {cdRecalc.pricingStatus === 'unverified' ? (
+                                  <span>unverified</span>
+                                ) : (
+                                  <>
+                                    <div>
+                                      ${perAlertCost.toFixed(5)}/alert (n={run.cleanCount ?? cleanPerfN})
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      {cdRecalc.scenarioLabel}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500">
+                                      {THINKING_TOKENS_LOWER_BOUND_LABEL} · free-tier $0
+                                    </div>
+                                  </>
+                                )}
                               </td>
                               <td className="px-3 py-2 text-right text-slate-400 whitespace-nowrap">
                                 {tc ? `Poor ${tc.calledPoorQuery} · Skip ${tc.skipped}` : '—'}
@@ -2521,8 +2579,30 @@ export function EvaluationObservabilityView() {
                                     {row.matchedTotalCount})
                                   </td>
                                   <td className="px-3 py-2 text-right text-slate-300 whitespace-nowrap">
-                                    {row.cleanInputTokensPerAlert}/{row.cleanOutputTokensPerAlert}t ·
-                                    ${row.cleanCostPerAlertUsd.toFixed(5)} (n={row.matchedTotalCount})
+                                    {(() => {
+                                      const matchedCfg = getModelPricingConfig(row.model, pricingScenario);
+                                      const scenarioPerAlert = calculateCostForPricingScenario(
+                                        row.cleanInputTokensPerAlert,
+                                        row.cleanOutputTokensPerAlert,
+                                        row.model,
+                                        pricingScenario,
+                                      );
+                                      return scenarioPerAlert !== null ? (
+                                        <>
+                                          <div>
+                                            {row.cleanInputTokensPerAlert}/{row.cleanOutputTokensPerAlert}t · $
+                                            {scenarioPerAlert.toFixed(5)} (n={row.matchedTotalCount})
+                                          </div>
+                                          <div className="text-[10px] text-slate-400">
+                                            {matchedCfg.scenarioLabel} · {THINKING_TOKENS_LOWER_BOUND_LABEL}
+                                          </div>
+                                        </>
+                                      ) : (
+                                        <span>
+                                          {row.cleanInputTokensPerAlert}/{row.cleanOutputTokensPerAlert}t · unverified
+                                        </span>
+                                      );
+                                    })()}
                                   </td>
                                 </tr>
                               ))}
@@ -2659,16 +2739,16 @@ export function EvaluationObservabilityView() {
                 {(() => {
                   const refCost = latestByArch[0]?.metrics.costAssumptions;
                   const refModel = refCost?.pricingModel ?? latestByArch[0]?.config.model ?? GEMINI_MODELS.generation;
-                  const refCfg = getModelPricingConfig(refModel);
-                  const isUnverified = refCost?.pricingStatus === 'unverified' || refCfg.status === 'unverified';
-                  const inPrice = refCost?.inputCostPerMillion ?? refCfg.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion;
-                  const outPrice = refCost?.outputCostPerMillion ?? refCfg.outputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion;
-                  const lastVer = refCost?.lastVerified ?? refCfg.lastVerified;
+                  const refCfg = getModelPricingConfig(refModel, pricingScenario);
+                  const isUnverified = refCfg.status === 'unverified';
+                  const inPrice = refCfg.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion;
+                  const outPrice = refCfg.outputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion;
+                  const lastVer = refCfg.lastVerified;
                   return (
                     <p className="text-[11px] font-mono text-slate-400">
                       {isUnverified
-                        ? `Pricing assumption (${refModel}): unverified (lastVerified: ${lastVer}, no rates invented)`
-                        : `Pricing assumption (${refModel}): estimated at assumed ${refModel} prices — $${Number(inPrice).toFixed(2)}/1M input, $${Number(outPrice).toFixed(2)}/1M output (lastVerified: ${lastVer})`}
+                        ? `Pricing (${refModel}): unverified (lastVerified: ${lastVer}, no rates invented)`
+                        : `Active pricing scenario (${refModel}): ${refCfg.scenarioLabel} — $${Number(inPrice).toFixed(2)}/1M input, $${Number(outPrice).toFixed(2)}/1M output (${refCfg.tierNote}; lastVerified: ${lastVer}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}). ${FREE_TIER_SPEND_DISCLOSURE}`}
                       {' · '}clean vs. contaminated execution tracked separately; failed retry HTTP calls (no SDK usage returned), Judge calls (separate column), and RAG embeddings excluded.
                     </p>
                   );
@@ -2907,7 +2987,17 @@ export function EvaluationObservabilityView() {
                               {ARCHITECTURE_LABELS[run.config.architecture]}
                             </span>
                             <span className="font-mono tabular-nums text-slate-300">
-                              ${run.metrics.totalCostUsd.toFixed(4)} · {run.metrics.throughputPerMin}/min
+                              {(() => {
+                                const chartRecalc = recalculateEvalRunCostReadOnly(
+                                  run,
+                                  run.modelUsed ?? run.config.model,
+                                  pricingScenario,
+                                );
+                                return chartRecalc.recalculatedTotalCostUsd !== null
+                                  ? `$${chartRecalc.recalculatedTotalCostUsd.toFixed(4)} (${chartRecalc.scenarioLabel} · ${THINKING_TOKENS_LOWER_BOUND_LABEL})`
+                                  : 'unverified';
+                              })()}{' '}
+                              · {run.metrics.throughputPerMin}/min
                             </span>
                           </div>
 
@@ -3110,32 +3200,39 @@ export function EvaluationObservabilityView() {
                             )
                           </span>
                         </div>
-                        <div>
-                          Clean vs. Contam. Cost (estimated at assumed{' '}
-                          {inspectedRun.metrics.costAssumptions?.pricingModel ??
-                            inspectedRun.config.model}{' '}
-                          prices):{' '}
-                          <span className="font-mono text-slate-300">
-                            {inspectedRun.metrics.costAssumptions?.pricingStatus === 'unverified'
-                              ? 'Pricing unverified (no rates invented)'
-                              : `Clean $${(inspectedRun.metrics.cleanCostUsd ?? inspectedRun.metrics.totalCostUsd).toFixed(4)}`}
-                            {' ('}
-                            {(
-                              (inspectedRun.metrics.cleanInputTokens ?? inspectedRun.metrics.totalInputTokens) +
-                              (inspectedRun.metrics.cleanOutputTokens ?? inspectedRun.metrics.totalOutputTokens)
-                            ).toLocaleString()}{' '}
-                            tok) ·{' '}
-                            {inspectedRun.metrics.costAssumptions?.pricingStatus === 'unverified'
-                              ? 'Contam unverified'
-                              : `Contam $${(inspectedRun.metrics.contaminatedCostUsd ?? 0).toFixed(4)}`}{' '}
-                            (
-                            {(
-                              (inspectedRun.metrics.contaminatedInputTokens ?? 0) +
-                              (inspectedRun.metrics.contaminatedOutputTokens ?? 0)
-                            ).toLocaleString()}{' '}
-                            tok)
-                          </span>
-                        </div>
+                        {(() => {
+                          const inspectedRecalc = recalculateEvalRunCostReadOnly(
+                            inspectedRun,
+                            inspectedRun.modelUsed ?? inspectedRun.config.model,
+                            pricingScenario,
+                          );
+                          return (
+                            <div>
+                              Clean vs. Contam. Cost ({inspectedRecalc.targetPricingModel} ·{' '}
+                              {inspectedRecalc.scenarioLabel} · {THINKING_TOKENS_LOWER_BOUND_LABEL} · free-tier spend $0):{' '}
+                              <span className="font-mono text-slate-300">
+                                {inspectedRecalc.pricingStatus === 'unverified'
+                                  ? 'Pricing unverified (no rates invented)'
+                                  : `Clean $${(inspectedRecalc.recalculatedCleanCostUsd ?? inspectedRun.metrics.cleanCostUsd ?? inspectedRun.metrics.totalCostUsd).toFixed(4)}`}
+                                {' ('}
+                                {(
+                                  (inspectedRun.metrics.cleanInputTokens ?? inspectedRun.metrics.totalInputTokens) +
+                                  (inspectedRun.metrics.cleanOutputTokens ?? inspectedRun.metrics.totalOutputTokens)
+                                ).toLocaleString()}{' '}
+                                tok) ·{' '}
+                                {inspectedRecalc.pricingStatus === 'unverified'
+                                  ? 'Contam unverified'
+                                  : `Contam $${(inspectedRecalc.recalculatedContaminatedCostUsd ?? inspectedRun.metrics.contaminatedCostUsd ?? 0).toFixed(4)}`}{' '}
+                                (
+                                {(
+                                  (inspectedRun.metrics.contaminatedInputTokens ?? 0) +
+                                  (inspectedRun.metrics.contaminatedOutputTokens ?? 0)
+                                ).toLocaleString()}{' '}
+                                tok)
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -3181,10 +3278,31 @@ export function EvaluationObservabilityView() {
                           <p className="text-[11px] text-slate-400 pt-1">
                             Graded blindly via {inspectedRun.judgeModel ?? GEMINI_MODELS.lite} on n=
                             {inspectedRun.judgeSampleCount ?? 0} clean outputs sampled across all chunks
-                            {typeof (inspectedRun.judgeCostUsd ?? inspectedRun.metrics.costAssumptions?.judgeCostUsd) === 'number' &&
-                            (inspectedRun.judgeCostUsd ?? inspectedRun.metrics.costAssumptions?.judgeCostUsd ?? 0) > 0
-                              ? ` ($${(inspectedRun.judgeCostUsd ?? inspectedRun.metrics.costAssumptions?.judgeCostUsd ?? 0).toFixed(5)} judge cost tracked separately).`
-                              : '.'}
+                            {(() => {
+                              const jIn =
+                                inspectedRun.judgeInputTokens ??
+                                inspectedRun.metrics.costAssumptions?.judgeInputTokens ??
+                                0;
+                              const jOut =
+                                inspectedRun.judgeOutputTokens ??
+                                inspectedRun.metrics.costAssumptions?.judgeOutputTokens ??
+                                0;
+                              const jModel = inspectedRun.judgeModel ?? GEMINI_MODELS.lite;
+                              const jScenarioCost = calculateCostForPricingScenario(
+                                jIn,
+                                jOut,
+                                jModel,
+                                pricingScenario,
+                              );
+                              const jRaw =
+                                jScenarioCost ??
+                                inspectedRun.judgeCostUsd ??
+                                inspectedRun.metrics.costAssumptions?.judgeCostUsd ??
+                                0;
+                              return typeof jRaw === 'number' && jRaw > 0
+                                ? ` ($${jRaw.toFixed(5)} judge cost [${getPricingScenarioLabel(pricingScenario)} · ${THINKING_TOKENS_LOWER_BOUND_LABEL}] tracked separately).`
+                                : '.';
+                            })()}
                           </p>
                         </div>
                       ) : (
@@ -3383,52 +3501,84 @@ export function EvaluationObservabilityView() {
                   data-testid="readonly-cost-recalc-section"
                   className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4"
                 >
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-800">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold text-slate-100">
-                          Read-Only Cost Recalculation (From Saved Token Totals)
+                          Read-Only Dual-Scenario Cost Recalculation (From Saved Token Totals)
                         </h3>
                         <span className="px-2 py-0.5 text-[10px] font-mono rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
-                          Non-mutating · Preserves recorded models
+                          Non-mutating · {THINKING_TOKENS_LOWER_BOUND_LABEL}
+                        </span>
+                        <span className="px-2 py-0.5 text-[10px] font-mono rounded border border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
+                          Actual free-tier spend: $0
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 mt-1">
-                        Recomputes hypothetical USD spend purely from saved input/output token counts
-                        without altering saved runs, original recorded models, or token totals.
+                        Recomputes hypothetical paid-tier USD spend purely from saved{' '}
+                        <code className="text-slate-300">usageMetadata.candidatesTokenCount</code>{' '}
+                        totals without altering saved runs, recorded models, or token counts.
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <label htmlFor="recalc-pricing-model" className="text-xs text-slate-400">
-                        Assumed Pricing Model:
-                      </label>
-                      <select
-                        id="recalc-pricing-model"
-                        value={recalcTargetModel}
-                        onChange={(e) => setRecalcTargetModel(e.target.value)}
-                        className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100"
-                      >
-                        {ALLOWED_GENERATION_MODELS.map((mId) => {
-                          const cfg = getModelPricingConfig(mId);
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <div className="inline-flex rounded-lg border border-slate-700 bg-[#0B1120] p-0.5">
+                        {(['verified', 'previous_assumption'] as PricingScenarioId[]).map((scId) => {
+                          const scRates = FLASH_LITE_PRICING_SCENARIOS[scId];
+                          const isSelected = pricingScenario === scId;
                           return (
-                            <option key={mId} value={mId}>
-                              {mId}{' '}
-                              {cfg.status === 'assumed'
-                                ? `($${cfg.inputCostPerMillion?.toFixed(2)}/$${cfg.outputCostPerMillion?.toFixed(2)} · verified ${cfg.lastVerified})`
-                                : `(unverified · no invented rates)`}
-                            </option>
+                            <button
+                              key={scId}
+                              type="button"
+                              data-testid={`eval-pricing-scenario-btn-${scId}`}
+                              onClick={() => setPricingScenario(scId)}
+                              className={`px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap ${
+                                isSelected
+                                  ? 'bg-sky-500/20 text-sky-200 font-semibold border border-sky-500/40'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {scRates.scenarioLabel} (${scRates.inputCostPerMillion.toFixed(2)}/$
+                              {scRates.outputCostPerMillion.toFixed(2)})
+                            </button>
                           );
                         })}
-                      </select>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label htmlFor="recalc-pricing-model" className="text-xs text-slate-400">
+                          Pricing Model:
+                        </label>
+                        <select
+                          id="recalc-pricing-model"
+                          value={recalcTargetModel}
+                          onChange={(e) => setRecalcTargetModel(e.target.value)}
+                          className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100"
+                        >
+                          {ALLOWED_GENERATION_MODELS.map((mId) => {
+                            const cfg = getModelPricingConfig(mId, pricingScenario);
+                            return (
+                              <option key={mId} value={mId}>
+                                {mId}{' '}
+                                {cfg.status !== 'unverified'
+                                  ? `($${cfg.inputCostPerMillion?.toFixed(2)}/$${cfg.outputCostPerMillion?.toFixed(2)} · ${cfg.scenarioLabel} · verified ${cfg.lastVerified})`
+                                  : `(unverified · no invented rates)`}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
                     </div>
                   </div>
 
                   {(() => {
-                    const targetCfg = getModelPricingConfig(recalcTargetModel);
+                    const targetCfg = getModelPricingConfig(recalcTargetModel, pricingScenario);
                     return (
-                      <div className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-[11px] font-mono text-slate-300">
-                        {targetCfg.note}
+                      <div className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-[11px] font-mono text-slate-300 space-y-1">
+                        <div>{targetCfg.note}</div>
+                        <div className="text-[10px] text-amber-300/90">
+                          {OUTPUT_TOKEN_RECORDING_AUDIT.summary}
+                        </div>
                       </div>
                     );
                   })()}
@@ -3440,14 +3590,26 @@ export function EvaluationObservabilityView() {
                           <th className="px-2.5 py-2 font-medium">Run / Config</th>
                           <th className="px-2.5 py-2 font-medium">Recorded Model</th>
                           <th className="px-2.5 py-2 font-medium text-right">Tokens (In / Out)</th>
-                          <th className="px-2.5 py-2 font-medium text-right">Original Cost</th>
-                          <th className="px-2.5 py-2 font-medium text-right">Recalc. Clean</th>
-                          <th className="px-2.5 py-2 font-medium text-right">Recalc. Total / Δ</th>
+                          <th className="px-2.5 py-2 font-medium text-right">
+                            Previous Assumption ($0.15/$0.60)
+                          </th>
+                          <th className="px-2.5 py-2 font-medium text-right">
+                            Verified From Google&apos;s Pricing Page ($0.30/$2.50)
+                          </th>
+                          <th className="px-2.5 py-2 font-medium text-right">
+                            Active ({getPricingScenarioLabel(pricingScenario)}) / Δ
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
                         {workspace.evalRuns.map((run) => {
-                          const rec = recalculateEvalRunCostReadOnly(run, recalcTargetModel);
+                          const rec = recalculateEvalRunCostReadOnly(
+                            run,
+                            recalcTargetModel,
+                            pricingScenario,
+                          );
+                          const prevSc = rec.scenarios?.previousAssumption;
+                          const verSc = rec.scenarios?.verified;
                           return (
                             <tr key={`recalc_${run.id}`} className="hover:bg-slate-900/50">
                               <td className="px-2.5 py-2 font-sans text-slate-200">
@@ -3455,13 +3617,14 @@ export function EvaluationObservabilityView() {
                                   {ARCHITECTURE_LABELS[run.config.architecture]}
                                 </div>
                                 <div className="text-[10px] font-mono text-slate-400">
-                                  {run.config.promptsVersion ?? 'unspecified'} · n={rec.cleanAlertCount} clean
+                                  {run.config.promptsVersion ?? 'unspecified'} · n={rec.cleanAlertCount}{' '}
+                                  clean
                                 </div>
                               </td>
                               <td className="px-2.5 py-2 text-slate-300">
                                 <div>{rec.originalRecordedModel}</div>
                                 <div className="text-[10px] text-slate-500">
-                                  orig. assumed: {rec.originalAssumedPricingModel}
+                                  orig. recorded: ${rec.originalCleanCostUsd.toFixed(5)} clean
                                 </div>
                               </td>
                               <td className="px-2.5 py-2 text-right text-slate-300 whitespace-nowrap">
@@ -3481,21 +3644,41 @@ export function EvaluationObservabilityView() {
                                   </div>
                                 )}
                               </td>
-                              <td className="px-2.5 py-2 text-right text-slate-300 whitespace-nowrap">
-                                <div>${rec.originalCleanCostUsd.toFixed(5)} clean</div>
-                                <div className="text-[10px] text-slate-500">
-                                  Total ${rec.originalTotalCostUsd.toFixed(5)}
-                                </div>
-                              </td>
                               <td className="px-2.5 py-2 text-right whitespace-nowrap">
-                                {rec.recalculatedCleanCostUsd !== null &&
-                                rec.recalculatedCleanPerAlertUsd !== null ? (
+                                {prevSc ? (
                                   <>
-                                    <div className="text-emerald-300 font-semibold">
-                                      ${rec.recalculatedCleanPerAlertUsd.toFixed(5)}/alert
+                                    <div
+                                      className={
+                                        pricingScenario === 'previous_assumption'
+                                          ? 'text-sky-300 font-semibold'
+                                          : 'text-slate-300'
+                                      }
+                                    >
+                                      ${prevSc.cleanPerAlertUsd.toFixed(5)}/alert
                                     </div>
                                     <div className="text-[10px] text-slate-400">
-                                      Batch ${rec.recalculatedCleanCostUsd.toFixed(5)}
+                                      Batch ${prevSc.cleanCostUsd.toFixed(5)} (previous assumption)
+                                    </div>
+                                  </>
+                                ) : (
+                                  <span className="text-amber-300">unverified</span>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                                {verSc ? (
+                                  <>
+                                    <div
+                                      className={
+                                        pricingScenario === 'verified'
+                                          ? 'text-emerald-300 font-semibold'
+                                          : 'text-slate-300'
+                                      }
+                                    >
+                                      ${verSc.cleanPerAlertUsd.toFixed(5)}/alert
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      Batch ${verSc.cleanCostUsd.toFixed(5)} (verified from
+                                      Google&apos;s pricing page)
                                     </div>
                                   </>
                                 ) : (
@@ -3510,8 +3693,11 @@ export function EvaluationObservabilityView() {
                                       ${rec.recalculatedTotalCostUsd.toFixed(5)}
                                     </div>
                                     <div className="text-[10px] text-slate-400">
-                                      Δ {rec.diffTotalCostUsd >= 0 ? '+' : ''}
+                                      Δ vs orig: {rec.diffTotalCostUsd >= 0 ? '+' : ''}
                                       ${rec.diffTotalCostUsd.toFixed(5)}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500">
+                                      {THINKING_TOKENS_LOWER_BOUND_LABEL}
                                     </div>
                                   </>
                                 ) : (
@@ -3524,6 +3710,96 @@ export function EvaluationObservabilityView() {
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Output & Thinking Token Recording Audit + Saved Benchmark Runs (eval_exports/) */}
+                  {(() => {
+                    const savedAudit = buildSavedBenchmarkCostAuditSummary();
+                    return (
+                      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 pt-2">
+                        <div className="border border-slate-800 rounded-lg bg-[#0B1120]/60 p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-xs font-semibold text-slate-200">
+                              Output &amp; Thinking Token Recording Audit
+                            </h4>
+                            <span className="text-[10px] font-mono text-amber-300">
+                              {THINKING_TOKENS_LOWER_BOUND_LABEL}
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto border border-slate-800 rounded">
+                            <table className="w-full text-[11px] text-left">
+                              <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                                <tr>
+                                  <th className="px-2.5 py-1.5 font-medium">Pipeline</th>
+                                  <th className="px-2.5 py-1.5 font-medium">Recorded Tokens</th>
+                                  <th className="px-2.5 py-1.5 font-medium">Thinking Status</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/70">
+                                {OUTPUT_TOKEN_RECORDING_AUDIT.byArchitecture.map((item) => (
+                                  <tr key={item.path}>
+                                    <td className="px-2.5 py-1.5 text-slate-200 font-medium">
+                                      {item.path}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+                                      {item.recordedOutputTokens}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-[10px] text-slate-400">
+                                      {item.thinkingConfigSent}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        <div className="border border-slate-800 rounded-lg bg-[#0B1120]/60 p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h4 className="text-xs font-semibold text-slate-200">
+                              Saved Cohort Cost Ratios (23 Context-Dependent &amp; 28 Hard)
+                            </h4>
+                            <span className="text-[10px] font-mono text-emerald-300">
+                              {FREE_TIER_SPEND_DISCLOSURE}
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto border border-slate-800 rounded">
+                            <table className="w-full text-[11px] text-left">
+                              <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                                <tr>
+                                  <th className="px-2.5 py-1.5 font-medium">Cohort</th>
+                                  <th className="px-2.5 py-1.5 font-medium">Comparison</th>
+                                  <th className="px-2.5 py-1.5 font-medium text-right">
+                                    Prev. Assump.
+                                  </th>
+                                  <th className="px-2.5 py-1.5 font-medium text-right">
+                                    Verified Pricing
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
+                                {savedAudit.ratios.map((r) => (
+                                  <tr key={`${r.cohort}_${r.comparison}`}>
+                                    <td className="px-2.5 py-1.5 font-sans text-slate-300">
+                                      {r.cohort}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 font-sans text-slate-200">
+                                      {r.comparison}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-right text-slate-300">
+                                      {r.previousRatio.toFixed(2)}x
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-right text-emerald-300 font-semibold">
+                                      {r.verifiedRatio.toFixed(2)}x
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </section>
               )}
             </div>

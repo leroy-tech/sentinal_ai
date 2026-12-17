@@ -7,6 +7,7 @@ import type {
   SecurityTestRun,
 } from '../types/sentinel.ts';
 import {
+  buildSavedBenchmarkCostAuditSummary,
   generateResearchNotesMarkdown,
   getLatestByArchitecture,
 } from '../modules/evaluation/evalMetrics.ts';
@@ -15,7 +16,16 @@ import {
   buildSecurityAssessmentMarkdown,
 } from '../modules/security/securityControls.ts';
 import { STRIDE_THREAT_MODEL } from '../modules/security/strideModel.ts';
-import { GEMINI_MODELS, getModelPricingConfig } from '../config/geminiModels.ts';
+import {
+  DEFAULT_PRICING_SCENARIO,
+  FREE_TIER_SPEND_DISCLOSURE,
+  GEMINI_MODELS,
+  OUTPUT_TOKEN_RECORDING_AUDIT,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
+  getModelPricingConfig,
+  type PricingScenarioId,
+  type PricingStatus,
+} from '../config/geminiModels.ts';
 
 export interface PortfolioResultsBundle {
   exportedAt: string;
@@ -26,12 +36,18 @@ export interface PortfolioResultsBundle {
   embeddingModel: string;
   pricingAssumption: {
     model: string;
-    status: 'assumed' | 'unverified';
+    status: PricingStatus;
+    scenarioId: PricingScenarioId;
+    scenarioLabel: string;
     lastVerified: string;
     inputCostPerMillion: number | null;
     outputCostPerMillion: number | null;
+    lowerBoundLabel: string;
+    freeTierDisclosure: string;
+    outputTokenRecordingAudit: typeof OUTPUT_TOKEN_RECORDING_AUDIT;
     disclosure: string;
   };
+  savedBenchmarkCostAudit: ReturnType<typeof buildSavedBenchmarkCostAuditSummary>;
   disclaimer: string;
   provenance: {
     hasRecordedDemoResults: boolean;
@@ -61,6 +77,7 @@ export function buildPortfolioResultsBundle(params: {
   securityTestRuns: SecurityTestRun[];
   securityMode: SecurityTestMode;
   selectedModel: string;
+  pricingScenario?: PricingScenarioId;
 }): PortfolioResultsBundle {
   const {
     appMode,
@@ -70,6 +87,7 @@ export function buildPortfolioResultsBundle(params: {
     securityTestRuns,
     securityMode,
     selectedModel,
+    pricingScenario = DEFAULT_PRICING_SCENARIO,
   } = params;
 
   const latestByArchitecture = getLatestByArchitecture(evalRuns);
@@ -77,6 +95,7 @@ export function buildPortfolioResultsBundle(params: {
     evalRuns,
     traces,
     activeDefaultModel: GEMINI_MODELS.generation,
+    pricingScenario,
   });
   const assessmentMarkdown = buildSecurityAssessmentMarkdown({
     runs: securityTestRuns,
@@ -84,7 +103,7 @@ export function buildPortfolioResultsBundle(params: {
     activeMode: securityMode,
     selectedModel,
   });
-  const pricingCfg = getModelPricingConfig(selectedModel);
+  const pricingCfg = getModelPricingConfig(selectedModel, pricingScenario);
 
   const hasRecordedDemoResults =
     evalRuns.some((r) => Boolean(r.isRecordedDemo)) ||
@@ -105,14 +124,20 @@ export function buildPortfolioResultsBundle(params: {
     pricingAssumption: {
       model: pricingCfg.model,
       status: pricingCfg.status,
+      scenarioId: pricingCfg.scenarioId,
+      scenarioLabel: pricingCfg.scenarioLabel,
       lastVerified: pricingCfg.lastVerified,
       inputCostPerMillion: pricingCfg.inputCostPerMillion,
       outputCostPerMillion: pricingCfg.outputCostPerMillion,
+      lowerBoundLabel: THINKING_TOKENS_LOWER_BOUND_LABEL,
+      freeTierDisclosure: FREE_TIER_SPEND_DISCLOSURE,
+      outputTokenRecordingAudit: OUTPUT_TOKEN_RECORDING_AUDIT,
       disclosure:
-        pricingCfg.status === 'assumed'
-          ? `Costs estimated at assumed ${pricingCfg.model} prices (last verified ${pricingCfg.lastVerified}).`
-          : `Pricing for ${pricingCfg.model} is unverified (last verified: ${pricingCfg.lastVerified}).`,
+        pricingCfg.status === 'unverified'
+          ? `Pricing for ${pricingCfg.model} is unverified (last verified: ${pricingCfg.lastVerified}).`
+          : `${pricingCfg.scenarioLabel} for ${pricingCfg.model} ($${pricingCfg.inputCostPerMillion?.toFixed(2)}/1M input · $${pricingCfg.outputCostPerMillion?.toFixed(2)}/1M output; ${pricingCfg.tierNote}; last verified ${pricingCfg.lastVerified}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}). ${FREE_TIER_SPEND_DISCLOSURE}`,
     },
+    savedBenchmarkCostAudit: buildSavedBenchmarkCostAuditSummary(),
     disclaimer:
       'Educational prototype. Synthetic data and simulated threat intelligence. A human analyst must verify all results.',
     provenance: {
@@ -144,6 +169,7 @@ export function buildPortfolioResultsMarkdown(params: {
   securityTestRuns: SecurityTestRun[];
   securityMode: SecurityTestMode;
   selectedModel: string;
+  pricingScenario?: PricingScenarioId;
 }): string {
   const bundle = buildPortfolioResultsBundle(params);
   const provenanceLabel =
@@ -178,7 +204,7 @@ export function buildPortfolioResultsMarkdown(params: {
     `- **Exported At:** ${bundle.exportedAt}`,
     `- **Active Mode:** ${bundle.appMode === 'demo' ? 'Demo mode (Recorded demo data)' : 'Live mode'}`,
     `- **Active Default Generation Model:** \`${bundle.activeDefaultModel}\` (Configured session model: \`${bundle.selectedModel}\`; Embedding: \`${bundle.embeddingModel}\`)`,
-    `- **Pricing Disclosure:** ${bundle.pricingAssumption.disclosure}`,
+    `- **Pricing Scenario & Audit:** ${bundle.pricingAssumption.disclosure}`,
     `- **Data Provenance:** ${provenanceLabel}`,
     '',
     '---',

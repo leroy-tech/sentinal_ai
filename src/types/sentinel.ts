@@ -1,3 +1,5 @@
+import type { PricingScenarioId, PricingStatus } from '../config/geminiModels';
+
 export type Severity = 'Low' | 'Medium' | 'High' | 'Critical';
 
 export type Verdict = 'Phishing' | 'Suspicious' | 'Legit';
@@ -576,7 +578,9 @@ export interface ClassificationRateSummary {
 
 export interface EvalCostAssumptions {
   pricingModel?: string;
-  pricingStatus?: 'assumed' | 'unverified';
+  pricingStatus?: PricingStatus | 'assumed';
+  pricingScenarioId?: PricingScenarioId;
+  pricingScenarioLabel?: string;
   lastVerified?: string;
   inputCostPerMillion: number | null;
   outputCostPerMillion: number | null;
@@ -846,4 +850,5 @@ export interface SentinelWorkspaceState {
   securityMode: SecurityTestMode;
   selectedModel: string;
   freeTierMode: boolean;
+  pricingScenario?: PricingScenarioId;
 }

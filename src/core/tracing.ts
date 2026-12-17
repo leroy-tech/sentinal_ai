@@ -7,16 +7,21 @@ import type {
 } from '../types/sentinel.ts';
 
 import {
+  DEFAULT_PRICING_SCENARIO,
   GEMINI_MODELS,
   GEMINI_MODEL_PRICING,
   getModelPricingConfig,
+  type PricingScenarioId,
+  type PricingStatus,
 } from '../config/geminiModels.ts';
 
 export interface TokenPricing {
   model?: string;
   inputCostPerMillion: number;
   outputCostPerMillion: number;
-  status?: 'assumed' | 'unverified';
+  status?: PricingStatus | 'assumed';
+  scenarioId?: PricingScenarioId;
+  scenarioLabel?: string;
   lastVerified?: string;
 }
 
@@ -24,21 +29,29 @@ const DEFAULT_PRICING_CONFIG = GEMINI_MODEL_PRICING[GEMINI_MODELS.generation];
 
 export const DEFAULT_GEMINI_FLASH_PRICING: TokenPricing = {
   model: DEFAULT_PRICING_CONFIG.model,
-  inputCostPerMillion: DEFAULT_PRICING_CONFIG.inputCostPerMillion ?? 0.15,
-  outputCostPerMillion: DEFAULT_PRICING_CONFIG.outputCostPerMillion ?? 0.60,
+  inputCostPerMillion: DEFAULT_PRICING_CONFIG.inputCostPerMillion ?? 0.30,
+  outputCostPerMillion: DEFAULT_PRICING_CONFIG.outputCostPerMillion ?? 2.50,
   status: DEFAULT_PRICING_CONFIG.status,
+  scenarioId: DEFAULT_PRICING_CONFIG.scenarioId,
+  scenarioLabel: DEFAULT_PRICING_CONFIG.scenarioLabel,
   lastVerified: DEFAULT_PRICING_CONFIG.lastVerified,
 };
 
-export function getTokenPricingForModel(model?: string | null): {
+export function getTokenPricingForModel(
+  model?: string | null,
+  scenario: PricingScenarioId = DEFAULT_PRICING_SCENARIO,
+): {
   model: string;
   inputCostPerMillion: number | null;
   outputCostPerMillion: number | null;
-  status: 'assumed' | 'unverified';
+  status: PricingStatus;
+  scenarioId: PricingScenarioId;
+  scenarioLabel: string;
   lastVerified: string;
+  tierNote: string;
   note: string;
 } {
-  return getModelPricingConfig(model);
+  return getModelPricingConfig(model, scenario);
 }
 
 let idSequence = 0;
@@ -57,6 +70,26 @@ export function calculateEstimatedCost(
   const inputCost = (Math.max(0, inputTokens) / 1_000_000) * pricing.inputCostPerMillion;
   const outputCost = (Math.max(0, outputTokens) / 1_000_000) * pricing.outputCostPerMillion;
   return Number((inputCost + outputCost).toFixed(6));
+}
+
+export function calculateCostForPricingScenario(
+  inputTokens: number,
+  outputTokens: number,
+  model?: string | null,
+  scenario: PricingScenarioId = DEFAULT_PRICING_SCENARIO,
+): number | null {
+  const cfg = getModelPricingConfig(model, scenario);
+  if (
+    cfg.status === 'unverified' ||
+    cfg.inputCostPerMillion === null ||
+    cfg.outputCostPerMillion === null
+  ) {
+    return null;
+  }
+  return calculateEstimatedCost(inputTokens, outputTokens, {
+    inputCostPerMillion: cfg.inputCostPerMillion,
+    outputCostPerMillion: cfg.outputCostPerMillion,
+  });
 }
 
 export class TraceRecorder {

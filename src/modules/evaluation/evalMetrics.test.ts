@@ -8,6 +8,7 @@ import {
   aggregateFailureModes,
   auditComparisonFairness,
   buildEvalRunsCsv,
+  buildSavedBenchmarkCostAuditSummary,
   classifyApiFailureMode,
   compareTwoTraces,
   computeConfusionAndRates,
@@ -35,6 +36,7 @@ import {
   recalculateEvalRunCostReadOnly,
   requirePromptVersion,
   resolvePromptVersion,
+  SAVED_BENCHMARK_TOKEN_RECORDS,
   selectBalancedEvalSample,
   selectBalancedEvalSampleWithMeta,
   selectEvalSampleByPresetWithMeta,
@@ -43,7 +45,19 @@ import {
   verdictToPositivePrediction,
 } from './evalMetrics';
 import { evaluateAgentConsistency } from '../investigator/consistencyChecker';
-import { GEMINI_MODEL_PRICING, GEMINI_MODELS, getModelPricingConfig } from '../../config/geminiModels';
+import {
+  FLASH_LITE_PRICING_SCENARIOS,
+  FREE_TIER_SPEND_DISCLOSURE,
+  GEMINI_MODEL_PRICING,
+  GEMINI_MODELS,
+  OUTPUT_TOKEN_RECORDING_AUDIT,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
+  getModelPricingConfig,
+} from '../../config/geminiModels';
+import {
+  buildPortfolioResultsBundle,
+  buildPortfolioResultsMarkdown,
+} from '../../core/portfolioExporter';
 import {
   ALERT_TEMPLATE_COUNT,
   CONTEXT_DEPENDENT_TEMPLATE_COUNT,
@@ -3169,12 +3183,17 @@ test('CONSISTENCY ESCALATIONS VS FALLBACKS: evaluateAgentConsistency, multi-agen
   }
 });
 
-test('recalculateEvalRunCostReadOnly recomputes costs from saved tokens without mutating saved runs or inventing unverified rates', () => {
+test('recalculateEvalRunCostReadOnly recomputes dual-scenario costs from saved tokens without mutating saved runs or inventing unverified rates', () => {
   const flashLiteCfg = GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'];
-  assert.equal(flashLiteCfg.inputCostPerMillion, 0.15);
-  assert.equal(flashLiteCfg.outputCostPerMillion, 0.6);
-  assert.equal(flashLiteCfg.status, 'assumed');
+  assert.equal(flashLiteCfg.inputCostPerMillion, 0.30);
+  assert.equal(flashLiteCfg.outputCostPerMillion, 2.50);
+  assert.equal(flashLiteCfg.status, "verified from Google's pricing page");
   assert.equal(flashLiteCfg.lastVerified, '2026-12-16');
+
+  const prevCfg = FLASH_LITE_PRICING_SCENARIOS.previous_assumption;
+  assert.equal(prevCfg.inputCostPerMillion, 0.15);
+  assert.equal(prevCfg.outputCostPerMillion, 0.60);
+  assert.equal(prevCfg.scenarioLabel, 'previous assumption');
 
   const hydrogenCfg = getModelPricingConfig('gemini-4-hydrogen');
   assert.equal(hydrogenCfg.inputCostPerMillion, null);
@@ -3190,12 +3209,30 @@ test('recalculateEvalRunCostReadOnly recomputes costs from saved tokens without 
   ).evalRun as EvalRunResult;
   const origSnapshot = JSON.stringify(sampleRun);
 
-  const recalcFlash = recalculateEvalRunCostReadOnly(sampleRun, 'gemini-3.5-flash-lite');
-  assert.equal(recalcFlash.originalRecordedModel, sampleRun.modelUsed ?? sampleRun.config.model);
-  assert.equal(recalcFlash.pricingStatus, 'assumed');
-  assert.equal(recalcFlash.lastVerified, '2026-12-16');
-  assert.ok(recalcFlash.recalculatedCleanCostUsd !== null && recalcFlash.recalculatedCleanCostUsd > 0);
-  assert.ok(recalcFlash.disclosure.toLowerCase().includes('estimated at assumed gemini-3.5-flash-lite prices'));
+  const recalcVerified = recalculateEvalRunCostReadOnly(
+    sampleRun,
+    'gemini-3.5-flash-lite',
+    'verified',
+  );
+  assert.equal(recalcVerified.originalRecordedModel, sampleRun.modelUsed ?? sampleRun.config.model);
+  assert.equal(recalcVerified.pricingStatus, "verified from Google's pricing page");
+  assert.equal(recalcVerified.scenarioLabel, "verified from Google's pricing page");
+  assert.equal(recalcVerified.lowerBoundLabel, THINKING_TOKENS_LOWER_BOUND_LABEL);
+  assert.equal(recalcVerified.freeTierDisclosure, FREE_TIER_SPEND_DISCLOSURE);
+  assert.equal(recalcVerified.lastVerified, '2026-12-16');
+  // 63,463 * 0.30 / 1M + 13,456 * 2.50 / 1M = 0.0190389 + 0.03364 = 0.0526789 -> 0.052679
+  assert.ok(Math.abs((recalcVerified.recalculatedCleanCostUsd ?? 0) - 0.052679) < 1e-6);
+  assert.ok(Math.abs((recalcVerified.scenarios?.previousAssumption.cleanCostUsd ?? 0) - 0.017593) < 1e-6);
+  assert.ok(recalcVerified.disclosure.includes("verified from Google's pricing page"));
+  assert.ok(recalcVerified.disclosure.includes(THINKING_TOKENS_LOWER_BOUND_LABEL));
+
+  const recalcPrev = recalculateEvalRunCostReadOnly(
+    sampleRun,
+    'gemini-3.5-flash-lite',
+    'previous_assumption',
+  );
+  assert.equal(recalcPrev.scenarioLabel, 'previous assumption');
+  assert.ok(Math.abs((recalcPrev.recalculatedCleanCostUsd ?? 0) - 0.017593) < 1e-6);
 
   const recalcHydrogen = recalculateEvalRunCostReadOnly(sampleRun, 'gemini-4-hydrogen');
   assert.equal(recalcHydrogen.pricingStatus, 'unverified');
@@ -3208,4 +3245,128 @@ test('recalculateEvalRunCostReadOnly recomputes costs from saved tokens without 
   // Saved run record must remain strictly unmodified
   assert.equal(JSON.stringify(sampleRun), origSnapshot);
 });
+
+test('SAVED_BENCHMARK_TOKEN_RECORDS match saved eval_exports JSONs and produce exact dual-scenario cohort ratios', () => {
+  const phase1 = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase1_summary.json'), 'utf8'),
+  );
+  const phase2 = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase2_summary.json'), 'utf8'),
+  );
+  const phase3 = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase3_summary.json'), 'utf8'),
+  );
+  const phase3v23 = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase3_single_v23_summary.json'), 'utf8'),
+  );
+  const multiSmoke = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/multi_agent_smoke_v22_summary.json'), 'utf8'),
+  );
+  const multi23 = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase1_multi_v22_summary.json'), 'utf8'),
+  );
+
+  const byId = new Map(SAVED_BENCHMARK_TOKEN_RECORDS.map((r) => [r.id, r]));
+  assert.equal(byId.get('plain_llm_v22_std64')?.inputTokens, phase1.tokensAndCost.cleanInputTokens);
+  assert.equal(byId.get('plain_llm_v22_std64')?.outputTokens, phase1.tokensAndCost.cleanOutputTokens);
+  assert.equal(byId.get('plain_llm_v22_ctx24_raw')?.inputTokens, phase2.tokensAndCost.cleanInputTokens);
+  assert.equal(byId.get('plain_llm_v22_ctx24_raw')?.outputTokens, phase2.tokensAndCost.cleanOutputTokens);
+  assert.equal(byId.get('single_agent_v22_all52')?.inputTokens, phase3.tokensAndCost.cleanInputTokens);
+  assert.equal(byId.get('single_agent_v22_all52')?.outputTokens, phase3.tokensAndCost.cleanOutputTokens);
+  assert.equal(byId.get('single_agent_v23_all51')?.inputTokens, phase3v23.combinedEvalRun.metrics.cleanInputTokens);
+  assert.equal(byId.get('single_agent_v23_all51')?.outputTokens, phase3v23.combinedEvalRun.metrics.cleanOutputTokens);
+  assert.equal(byId.get('single_agent_v23_ctx23')?.inputTokens, phase3v23.context23EvalRun.metrics.cleanInputTokens);
+  assert.equal(byId.get('single_agent_v23_ctx23')?.outputTokens, phase3v23.context23EvalRun.metrics.cleanOutputTokens);
+  assert.equal(byId.get('single_agent_v23_hard28')?.inputTokens, phase3v23.hard28EvalRun.metrics.cleanInputTokens);
+  assert.equal(byId.get('single_agent_v23_hard28')?.outputTokens, phase3v23.hard28EvalRun.metrics.cleanOutputTokens);
+  assert.equal(byId.get('multi_agent_smoke_v22_cd3')?.inputTokens, multiSmoke.evalRun.metrics.cleanInputTokens);
+  assert.equal(byId.get('multi_agent_smoke_v22_cd3')?.outputTokens, multiSmoke.evalRun.metrics.cleanOutputTokens);
+  assert.equal(byId.get('multi_agent_v22_ctx23')?.inputTokens, multi23.evalRun.metrics.cleanInputTokens);
+  assert.equal(byId.get('multi_agent_v22_ctx23')?.outputTokens, multi23.evalRun.metrics.cleanOutputTokens);
+
+  const audit = buildSavedBenchmarkCostAuditSummary();
+  const rowById = new Map(audit.rows.map((r) => [r.id, r]));
+
+  // Multi-Agent CD-23: 550,921 in / 99,618 out
+  // Previous ($0.15/$0.60): 0.08263815 + 0.0597708 = 0.142409 -> $0.0061917/alert
+  // Verified ($0.30/$2.50): 0.1652763 + 0.249045 = 0.414321 -> $0.0180140/alert
+  const maCd23 = rowById.get('multi_agent_v22_ctx23')!;
+  assert.ok(Math.abs(maCd23.previousTotalUsd - 0.142409) < 1e-6);
+  assert.ok(Math.abs(maCd23.verifiedTotalUsd - 0.414321) < 1e-6);
+  assert.ok(Math.abs(maCd23.verifiedPerAlertUsd - 0.018014) < 1e-6);
+
+  // Confirm ratio entries exist for both 23 Context-Dependent and 28 Hard
+  assert.equal(audit.ratios.filter((r) => r.cohort === '23 Context-Dependent').length, 5);
+  assert.equal(audit.ratios.filter((r) => r.cohort === '28 Hard').length, 3);
+  const maVsPlain = audit.ratios.find(
+    (r) => r.cohort === '23 Context-Dependent' && r.comparison === 'Multi-Agent v2.2 vs Plain LLM v2.2',
+  )!;
+  assert.equal(maVsPlain.previousRatio, 71.01);
+  assert.equal(maVsPlain.verifiedRatio, 64.87);
+
+  const maVsSingle22 = audit.ratios.find(
+    (r) => r.cohort === '23 Context-Dependent' && r.comparison === 'Multi-Agent v2.2 vs Single Agent v2.2',
+  )!;
+  assert.equal(maVsSingle22.previousRatio, 8.58);
+  assert.equal(maVsSingle22.verifiedRatio, 9.86);
+});
+
+test('CSV, Research Notes, and Portfolio Exporter embed scenario names, lower-bound labels, $0 free-tier disclosure, and token audit', () => {
+  const multi23Run = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase1_multi_v22_summary.json'), 'utf8'),
+  ).evalRun as EvalRunResult;
+
+  const csvVerified = buildEvalRunsCsv([multi23Run], 'verified');
+  assert.ok(csvVerified.includes('pricing_scenario'));
+  assert.ok(csvVerified.includes('recalculated_verified_clean_cost_usd'));
+  assert.ok(csvVerified.includes('recalculated_prev_assumption_clean_cost_usd'));
+  assert.ok(csvVerified.includes('cost_lower_bound_note'));
+  assert.ok(csvVerified.includes('actual_free_tier_spend_usd'));
+  assert.ok(csvVerified.includes("verified from Google's pricing page"));
+  assert.ok(csvVerified.includes(THINKING_TOKENS_LOWER_BOUND_LABEL));
+
+  const notesVerified = generateResearchNotesMarkdown({
+    evalRuns: [multi23Run],
+    traces: [],
+    pricingScenario: 'verified',
+  });
+  assert.ok(notesVerified.includes("verified from Google's pricing page"));
+  assert.ok(notesVerified.includes(THINKING_TOKENS_LOWER_BOUND_LABEL));
+  assert.ok(notesVerified.includes('actual spend on the free tier was $0'));
+  assert.ok(notesVerified.includes('Output & Thinking Token Recording Audit'));
+  assert.ok(notesVerified.includes(OUTPUT_TOKEN_RECORDING_AUDIT.recordedField));
+  assert.ok(notesVerified.includes('Saved Benchmark Runs & Cohort Cost Ratios'));
+
+  const notesPrev = generateResearchNotesMarkdown({
+    evalRuns: [multi23Run],
+    traces: [],
+    pricingScenario: 'previous_assumption',
+  });
+  assert.ok(notesPrev.includes('Active Pricing Scenario: **previous assumption**'));
+  assert.ok(notesPrev.includes('$0.00619 (previous assumption; lower bound: may exclude thinking tokens'));
+
+  const portfolioParams = {
+    appMode: 'demo' as const,
+    evalRuns: [multi23Run],
+    traces: [],
+    ragBenchmarkRuns: [],
+    securityTestRuns: [],
+    securityMode: 'hardened' as const,
+    selectedModel: GEMINI_MODELS.generation,
+    pricingScenario: 'verified' as const,
+  };
+  const bundle = buildPortfolioResultsBundle(portfolioParams);
+  assert.equal(bundle.pricingAssumption.scenarioId, 'verified');
+  assert.equal(bundle.pricingAssumption.scenarioLabel, "verified from Google's pricing page");
+  assert.equal(bundle.pricingAssumption.lowerBoundLabel, THINKING_TOKENS_LOWER_BOUND_LABEL);
+  assert.equal(bundle.pricingAssumption.freeTierDisclosure, FREE_TIER_SPEND_DISCLOSURE);
+  assert.equal(bundle.pricingAssumption.outputTokenRecordingAudit.thinkingTokensRecorded, false);
+  assert.ok(bundle.savedBenchmarkCostAudit.rows.length >= 10);
+
+  const md = buildPortfolioResultsMarkdown(portfolioParams);
+  assert.ok(md.includes(THINKING_TOKENS_LOWER_BOUND_LABEL));
+  assert.ok(md.includes("verified from Google's pricing page"));
+  assert.ok(md.includes(FREE_TIER_SPEND_DISCLOSURE));
+});
+
 

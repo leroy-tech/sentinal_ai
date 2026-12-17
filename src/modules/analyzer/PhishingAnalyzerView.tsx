@@ -11,7 +11,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
-import { GEMINI_GENERATION_OPTIONS } from '../../config/geminiModels';
+import {
+  GEMINI_GENERATION_OPTIONS,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
+  getModelPricingConfig,
+} from '../../config/geminiModels';
 import type { DeterministicAnalysisResult, LLMAnalysisResult, Verdict } from '../../types/sentinel';
 import { riskScoreToSeverity, scoreRisk } from './deterministicAnalyzer';
 import { SAMPLE_EMAIL_PRESETS } from './sampleEmails';
@@ -30,6 +34,7 @@ export function PhishingAnalyzerView() {
     isDemoMode,
     workspace,
     setWorkspace,
+    pricingScenario,
     serverHealth,
     localTools,
     pendingAnalyzerInput,
@@ -629,7 +634,7 @@ export function PhishingAnalyzerView() {
                         <div className="text-[10px] text-slate-500 mt-0.5">
                           {llmResult.modelUsed === 'gemini-4-hydrogen'
                             ? 'Opt-in high-accuracy · pricing unverified'
-                            : 'Default generation · estimated at assumed prices'}
+                            : `Default generation · ${getModelPricingConfig(llmResult.modelUsed, pricingScenario).scenarioLabel} (${THINKING_TOKENS_LOWER_BOUND_LABEL})`}
                         </div>
                       </div>
                     </div>

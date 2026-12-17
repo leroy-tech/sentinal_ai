@@ -15,13 +15,17 @@ import {
 import { useSentinel } from '../../context/SentinelContext';
 import {
   DEFAULT_GENERATION_MODEL,
+  FLASH_LITE_PRICING_SCENARIOS,
+  FREE_TIER_SPEND_DISCLOSURE,
   GEMINI_GENERATION_OPTIONS,
   GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
   HIGH_ACCURACY_GENERATION_MODEL,
   LIVE_MODE_PRIVACY_NOTICE,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
   getModelPricingConfig,
   isHighAccuracyModel,
+  type PricingScenarioId,
 } from '../../config/geminiModels';
 
 export function SettingsModal() {
@@ -35,6 +39,8 @@ export function SettingsModal() {
     setWorkspace,
     setSecurityMode,
     setFreeTierMode,
+    pricingScenario,
+    setPricingScenario,
     serverHealth,
     healthError,
     geminiProbeResult,
@@ -50,7 +56,7 @@ export function SettingsModal() {
   const globalRemaining = serverHealth?.quotaTelemetry?.globalDailyRemaining;
   const serverDefaultModel = serverHealth?.models?.defaultGeneration ?? DEFAULT_GENERATION_MODEL;
   const highAccuracyEnabled = isHighAccuracyModel(workspace.selectedModel);
-  const activePricing = getModelPricingConfig(workspace.selectedModel);
+  const activePricing = getModelPricingConfig(workspace.selectedModel, pricingScenario);
 
   return (
     <div
@@ -290,9 +296,59 @@ export function SettingsModal() {
               </button>
             </div>
             <div className="pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
-              <span className="font-semibold text-slate-300">Active model pricing:</span>{' '}
+              <span className="font-semibold text-slate-300">Active model pricing ({activePricing.scenarioLabel}):</span>{' '}
               {activePricing.note}
             </div>
+          </div>
+
+          {/* Displayed Pricing Scenario Switcher */}
+          <div
+            data-testid="settings-pricing-scenario"
+            className="p-3.5 rounded-lg bg-[#0B1120] border border-slate-800 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">
+                Displayed Pricing Scenario ({GEMINI_MODELS.generation})
+              </span>
+              <span className="font-mono text-[10px] text-amber-300">
+                {THINKING_TOKENS_LOWER_BOUND_LABEL}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(['verified', 'previous_assumption'] as PricingScenarioId[]).map((scenarioId) => {
+                const sc = FLASH_LITE_PRICING_SCENARIOS[scenarioId];
+                const selected = pricingScenario === scenarioId;
+                return (
+                  <button
+                    key={scenarioId}
+                    type="button"
+                    aria-pressed={selected}
+                    data-testid={`pricing-scenario-btn-${scenarioId}`}
+                    onClick={() => setPricingScenario(scenarioId)}
+                    className={`p-2.5 rounded-lg border text-left transition-colors ${
+                      selected
+                        ? 'bg-sky-500/20 border-sky-500/45 text-sky-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <div className="font-semibold text-xs text-slate-100">{sc.scenarioLabel}</div>
+                    <div className="font-mono text-[11px] text-sky-300 mt-0.5">
+                      ${sc.inputCostPerMillion.toFixed(2)}/1M in · ${sc.outputCostPerMillion.toFixed(2)}/1M out
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      {sc.tierNote} · verified {sc.lastVerified}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Every recalculated cost figure displays its scenario name and is marked{' '}
+              <span className="font-mono text-amber-300">{THINKING_TOKENS_LOWER_BOUND_LABEL}</span>{' '}
+              because saved output tokens record <span className="font-mono text-slate-300">candidatesTokenCount</span>{' '}
+              only (<span className="font-mono text-slate-300">thoughtsTokenCount</span> was not recorded).{' '}
+              {FREE_TIER_SPEND_DISCLOSURE}
+            </p>
           </div>
 
           {/* Free-tier Quota Protection */}

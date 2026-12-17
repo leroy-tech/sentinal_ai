@@ -12,7 +12,11 @@ import {
 } from 'lucide-react';
 import type { ExecutionTrace, SpanKind, SpanStatus, TraceSpan } from '../../types/sentinel';
 import { useSentinel } from '../../context/SentinelContext';
-import { getModelPricingConfig } from '../../config/geminiModels';
+import {
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
+  getModelPricingConfig,
+} from '../../config/geminiModels';
+import { calculateCostForPricingScenario } from '../../core/tracing';
 import { compareTwoTraces, FAILURE_MODE_LABELS } from './evalMetrics';
 
 const KIND_STYLE: Record<SpanKind, { bar: string; text: string; label: string }> = {
@@ -67,7 +71,7 @@ export function TraceWaterfallPanel({
   selectedTraceId,
   onSelectTrace,
 }: TraceWaterfallPanelProps) {
-  const { workspace } = useSentinel();
+  const { workspace, pricingScenario } = useSentinel();
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [toolFilter, setToolFilter] = useState<string>('all');
   const [kindFilter, setKindFilter] = useState<string>('all');
@@ -215,19 +219,25 @@ export function TraceWaterfallPanel({
               {(() => {
                 const linkedCase = workspace.cases.find((c) => c.id === activeTrace.caseId);
                 const traceModel = linkedCase?.modelUsed ?? workspace.selectedModel;
-                const pricing = getModelPricingConfig(traceModel);
+                const pricing = getModelPricingConfig(traceModel, pricingScenario);
+                const dynamicCost = calculateCostForPricingScenario(
+                  activeTrace.totalInputTokens,
+                  activeTrace.totalOutputTokens,
+                  traceModel,
+                  pricingScenario,
+                );
                 return (
                   <>
                     <div className="text-[11px] text-slate-400">
                       Est. Cost ({traceModel})
                     </div>
                     <div className="font-mono tabular-nums font-semibold text-emerald-400">
-                      ${activeTrace.estimatedCostUsd.toFixed(5)}
+                      {dynamicCost !== null ? `$${dynamicCost.toFixed(5)}` : 'Unverified'}
                     </div>
-                    <div className="text-[10px] text-slate-500">
-                      {pricing.status === 'assumed'
-                        ? 'estimated at assumed prices'
-                        : 'unverified model rates'}
+                    <div className="text-[10px] text-slate-400">
+                      {pricing.status === 'unverified'
+                        ? 'unverified model rates'
+                        : `${pricing.scenarioLabel} · ${THINKING_TOKENS_LOWER_BOUND_LABEL} · free-tier $0`}
                     </div>
                   </>
                 );
@@ -609,15 +619,61 @@ export function TraceWaterfallPanel({
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-3 py-2 font-sans text-slate-300">Estimated Cost</td>
-                  <td className="px-3 py-2 text-slate-100">
-                    ${activeTrace.estimatedCostUsd.toFixed(5)}
+                  <td className="px-3 py-2 font-sans text-slate-300">
+                    Estimated Cost ({getModelPricingConfig(workspace.selectedModel, pricingScenario).scenarioLabel} · {THINKING_TOKENS_LOWER_BOUND_LABEL})
                   </td>
                   <td className="px-3 py-2 text-slate-100">
-                    ${compareTrace.estimatedCostUsd.toFixed(5)}
+                    {(() => {
+                      const traceModel =
+                        workspace.cases.find((c) => c.id === activeTrace.caseId)?.modelUsed ??
+                        workspace.selectedModel;
+                      const cost = calculateCostForPricingScenario(
+                        activeTrace.totalInputTokens,
+                        activeTrace.totalOutputTokens,
+                        traceModel,
+                        pricingScenario,
+                      );
+                      return cost !== null ? `$${cost.toFixed(5)}` : 'Unverified';
+                    })()}
+                  </td>
+                  <td className="px-3 py-2 text-slate-100">
+                    {(() => {
+                      const traceModel =
+                        workspace.cases.find((c) => c.id === compareTrace.caseId)?.modelUsed ??
+                        workspace.selectedModel;
+                      const cost = calculateCostForPricingScenario(
+                        compareTrace.totalInputTokens,
+                        compareTrace.totalOutputTokens,
+                        traceModel,
+                        pricingScenario,
+                      );
+                      return cost !== null ? `$${cost.toFixed(5)}` : 'Unverified';
+                    })()}
                   </td>
                   <td className="px-3 py-2 text-right text-emerald-300">
-                    {comparison.costDeltaUsd >= 0 ? '+' : ''}${comparison.costDeltaUsd.toFixed(5)}
+                    {(() => {
+                      const modelA =
+                        workspace.cases.find((c) => c.id === activeTrace.caseId)?.modelUsed ??
+                        workspace.selectedModel;
+                      const modelB =
+                        workspace.cases.find((c) => c.id === compareTrace.caseId)?.modelUsed ??
+                        workspace.selectedModel;
+                      const costA = calculateCostForPricingScenario(
+                        activeTrace.totalInputTokens,
+                        activeTrace.totalOutputTokens,
+                        modelA,
+                        pricingScenario,
+                      );
+                      const costB = calculateCostForPricingScenario(
+                        compareTrace.totalInputTokens,
+                        compareTrace.totalOutputTokens,
+                        modelB,
+                        pricingScenario,
+                      );
+                      if (costA === null || costB === null) return '—';
+                      const delta = Number((costB - costA).toFixed(5));
+                      return `${delta >= 0 ? '+' : ''}$${delta.toFixed(5)}`;
+                    })()}
                   </td>
                 </tr>
                 <tr>

@@ -1001,6 +1001,7 @@ export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
     securityMode: 'hardened',
     selectedModel: GEMINI_MODELS.generation,
     freeTierMode: true,
+    pricingScenario: 'verified',
   };
 }
 

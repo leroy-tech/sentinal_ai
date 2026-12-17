@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TraceRecorder, calculateEstimatedCost, getTraceSummary } from './tracing';
+import {
+  TraceRecorder,
+  calculateCostForPricingScenario,
+  calculateEstimatedCost,
+  getTraceSummary,
+} from './tracing';
 import { ToolRegistry, createBaselineToolRegistry } from './toolRegistry';
-import { GEMINI_MODELS } from '../config/geminiModels';
+import { DEFAULT_PRICING_SCENARIO, GEMINI_MODELS } from '../config/geminiModels';
+import { createRecordedDemoWorkspaceState } from './recordedDemoData';
 import {
   computeDashboardMetrics,
   createInitialWorkspaceState,
@@ -179,16 +185,48 @@ test('stateStore serializes, validates imports, and computes dashboard metrics',
     assert.equal(parsed.state.selectedModel, GEMINI_MODELS.generation);
     assert.equal(parsed.state.securityMode, 'hardened');
     assert.equal(parsed.state.freeTierMode, true);
+    assert.equal(parsed.state.pricingScenario, DEFAULT_PRICING_SCENARIO);
     assert.deepEqual(parsed.state.ragBenchmarkRuns, []);
   }
 
-  // Backward compatibility: older exported JSON without ragBenchmarkRuns
+  // Verify calculateCostForPricingScenario for both scenarios
+  assert.equal(
+    calculateCostForPricingScenario(1_000_000, 1_000_000, GEMINI_MODELS.generation, 'verified'),
+    2.80,
+  );
+  assert.equal(
+    calculateCostForPricingScenario(
+      1_000_000,
+      1_000_000,
+      GEMINI_MODELS.generation,
+      'previous_assumption',
+    ),
+    0.75,
+  );
+  assert.equal(
+    calculateCostForPricingScenario(1_000_000, 1_000_000, GEMINI_MODELS.highAccuracy, 'verified'),
+    null,
+  );
+
+  // Verify computeDashboardMetrics updates avgCostUsd dynamically with pricingScenario
+  const demoState = createRecordedDemoWorkspaceState();
+  const verifiedMetrics = computeDashboardMetrics({ ...demoState, pricingScenario: 'verified' });
+  const prevMetrics = computeDashboardMetrics({
+    ...demoState,
+    pricingScenario: 'previous_assumption',
+  });
+  assert.ok(verifiedMetrics.avgCostUsd !== null && prevMetrics.avgCostUsd !== null);
+  assert.ok(verifiedMetrics.avgCostUsd! > prevMetrics.avgCostUsd!);
+
+  // Backward compatibility: older exported JSON without ragBenchmarkRuns or pricingScenario
   const legacyObj = JSON.parse(json) as Record<string, unknown>;
   delete legacyObj.ragBenchmarkRuns;
+  delete legacyObj.pricingScenario;
   const parsedLegacy = parseWorkspaceStateJson(JSON.stringify(legacyObj));
   assert.equal(parsedLegacy.ok, true);
   if (parsedLegacy.ok) {
     assert.deepEqual(parsedLegacy.state.ragBenchmarkRuns, []);
+    assert.equal(parsedLegacy.state.pricingScenario, 'verified');
   }
 
   const badJson = parseWorkspaceStateJson('{broken');

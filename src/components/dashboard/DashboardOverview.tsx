@@ -13,7 +13,11 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
-import { getModelPricingConfig, isHighAccuracyModel } from '../../config/geminiModels';
+import {
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
+  getModelPricingConfig,
+  isHighAccuracyModel,
+} from '../../config/geminiModels';
 import type { Severity } from '../../types/sentinel';
 import { SeverityBadge, getSeverityBarClass } from '../common/SeverityBadge';
 
@@ -27,6 +31,7 @@ export function DashboardOverview() {
     exportPortfolioResults,
     workspace,
     metrics,
+    pricingScenario,
     setActiveRoute,
     setSelectedCaseId,
     serverHealth,
@@ -56,7 +61,7 @@ export function DashboardOverview() {
   const latestEvalModelForPricing =
     workspace.evalRuns[0]?.config.model ??
     latestEvalModel.replace(/\s*\(Recorded Demo\)\s*$/i, '');
-  const latestEvalPricing = getModelPricingConfig(latestEvalModelForPricing);
+  const latestEvalPricing = getModelPricingConfig(latestEvalModelForPricing, pricingScenario);
 
   return (
     <div className="space-y-6">
@@ -176,12 +181,10 @@ export function DashboardOverview() {
           <div className="mt-2 text-xs text-slate-400 tabular-nums">
             Avg latency {metrics.avgLatencyMs !== null ? `${metrics.avgLatencyMs}ms` : '—'} · Avg cost{' '}
             {metrics.avgCostUsd !== null ? `$${metrics.avgCostUsd.toFixed(4)}` : '—'}{' '}
-            <span className="text-[11px] text-slate-500">
-              (model <span className="font-mono text-slate-400">{latestEvalModel}</span> ·{' '}
-              {latestEvalPricing.status === 'assumed'
-                ? 'estimated at assumed prices'
-                : 'pricing unverified'}
-              )
+            <span className="block text-[11px] text-slate-400 mt-0.5">
+              Model <span className="font-mono text-slate-300">{latestEvalModel}</span> ·{' '}
+              <span className="text-sky-300">{latestEvalPricing.scenarioLabel}</span> ·{' '}
+              {THINKING_TOKENS_LOWER_BOUND_LABEL} · actual free-tier spend: $0
             </span>
           </div>
         </div>

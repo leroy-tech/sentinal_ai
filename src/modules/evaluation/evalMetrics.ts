@@ -21,9 +21,17 @@ import type {
   WilsonInterval,
 } from '../../types/sentinel.ts';
 import {
+  DEFAULT_PRICING_SCENARIO,
+  FLASH_LITE_PRICING_SCENARIOS,
+  FREE_TIER_SPEND_DISCLOSURE,
   GEMINI_MODELS,
   GEMINI_MODEL_PRICING,
+  OUTPUT_TOKEN_RECORDING_AUDIT,
+  THINKING_TOKENS_LOWER_BOUND_LABEL,
   getModelPricingConfig,
+  getPricingScenarioLabel,
+  type PricingScenarioId,
+  type PricingStatus,
 } from '../../config/geminiModels.ts';
 import { calculateEstimatedCost } from '../../core/tracing.ts';
 import {
@@ -1403,13 +1411,28 @@ export function finalizeEvalRunFromAttempts(params: {
   const pricingModel = modelUsed || requestedModel || config.model;
   const modelPricingCfg = getModelPricingConfig(pricingModel);
   const hasExplicitRates =
-    modelPricingCfg.status === 'assumed'
+    modelPricingCfg.status !== 'unverified'
       ? config.inputCostPerMillion !== modelPricingCfg.inputCostPerMillion ||
         config.outputCostPerMillion !== modelPricingCfg.outputCostPerMillion
       : config.inputCostPerMillion > 0 || config.outputCostPerMillion > 0;
-  const pricingStatus: 'assumed' | 'unverified' = hasExplicitRates
-    ? 'assumed'
-    : modelPricingCfg.status;
+  const pricingStatus: PricingStatus =
+    modelPricingCfg.status === 'unverified' && !hasExplicitRates
+      ? 'unverified'
+      : hasExplicitRates
+        ? 'previous assumption'
+        : modelPricingCfg.status;
+  const pricingScenarioId: PricingScenarioId | undefined =
+    pricingStatus === 'unverified'
+      ? undefined
+      : hasExplicitRates
+        ? 'previous_assumption'
+        : modelPricingCfg.scenarioId;
+  const pricingScenarioLabel =
+    pricingStatus === 'unverified'
+      ? 'unverified'
+      : hasExplicitRates
+        ? 'previous assumption'
+        : modelPricingCfg.scenarioLabel;
 
   const excludedAlertIds = contaminatedPrimary.map((r) => r.alert.id);
   const derivedComposition = computeDatasetComposition(
@@ -1522,6 +1545,8 @@ export function finalizeEvalRunFromAttempts(params: {
       costAssumptions: {
         pricingModel,
         pricingStatus,
+        ...(pricingScenarioId ? { pricingScenarioId } : {}),
+        pricingScenarioLabel,
         lastVerified: modelPricingCfg.lastVerified,
         inputCostPerMillion:
           pricingStatus === 'unverified' ? null : config.inputCostPerMillion,
@@ -1536,7 +1561,7 @@ export function finalizeEvalRunFromAttempts(params: {
         note:
           pricingStatus === 'unverified'
             ? `Pricing for ${pricingModel} is unverified (lastVerified: ${modelPricingCfg.lastVerified}); no token rates were invented.`
-            : `Estimated at assumed ${pricingModel} prices ($${config.inputCostPerMillion}/1M input · $${config.outputCostPerMillion}/1M output, last verified ${modelPricingCfg.lastVerified}). Clean & contaminated batch costs cover winning-attempt SDK usageMetadata only; failed retry HTTP attempts, LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches during eval are excluded.`,
+            : `${pricingScenarioLabel} for ${pricingModel} ($${config.inputCostPerMillion}/1M input · $${config.outputCostPerMillion}/1M output, last verified ${modelPricingCfg.lastVerified}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}). Clean & contaminated batch costs cover winning-attempt SDK usageMetadata.candidatesTokenCount only; failed retry HTTP attempts, LLM-as-Judge tokens (tracked separately), and offline lexical RAG searches are excluded. ${FREE_TIER_SPEND_DISCLOSURE}`,
       },
       costVarianceUsd2: Number(costStats.variance.toFixed(10)),
       costStdDevUsd: Number(costStats.stdDev.toFixed(6)),
@@ -1904,13 +1929,32 @@ export function compareTwoTraces(
   };
 }
 
+export interface ScenarioCostBreakdown {
+  scenarioId: PricingScenarioId;
+  scenarioLabel: string;
+  inputCostPerMillion: number;
+  outputCostPerMillion: number;
+  lastVerified: string;
+  tierNote: string;
+  cleanCostUsd: number;
+  cleanPerAlertUsd: number;
+  contaminatedCostUsd: number;
+  totalCostUsd: number;
+  judgeCostUsd: number;
+  diffTotalCostUsd: number;
+}
+
 export interface ReadOnlyCostRecalculation {
   runId: string;
   architecture: EvalArchitecture;
   originalRecordedModel: string;
   originalAssumedPricingModel: string;
   targetPricingModel: string;
-  pricingStatus: 'assumed' | 'unverified';
+  pricingStatus: PricingStatus;
+  scenarioId: PricingScenarioId;
+  scenarioLabel: string;
+  lowerBoundLabel: string;
+  freeTierDisclosure: string;
   lastVerified: string;
   inputCostPerMillion: number | null;
   outputCostPerMillion: number | null;
@@ -1932,6 +1976,10 @@ export interface ReadOnlyCostRecalculation {
   recalculatedTotalCostUsd: number | null;
   recalculatedJudgeCostUsd: number | null;
   diffTotalCostUsd: number | null;
+  scenarios?: {
+    verified: ScenarioCostBreakdown;
+    previousAssumption: ScenarioCostBreakdown;
+  };
   disclosure: string;
 }
 
@@ -1942,9 +1990,10 @@ export interface ReadOnlyCostRecalculation {
 export function recalculateEvalRunCostReadOnly(
   run: EvalRunResult,
   targetPricingModel: string = GEMINI_MODELS.generation,
+  scenario: PricingScenarioId = DEFAULT_PRICING_SCENARIO,
 ): ReadOnlyCostRecalculation {
   const m = run.metrics;
-  const pricingCfg = getModelPricingConfig(targetPricingModel);
+  const pricingCfg = getModelPricingConfig(targetPricingModel, scenario);
   const cleanAlertCount = Math.max(1, getRunCleanAlertCount(run));
   const cleanInputTokens = m.cleanInputTokens ?? m.totalInputTokens;
   const cleanOutputTokens = m.cleanOutputTokens ?? m.totalOutputTokens;
@@ -1973,6 +2022,10 @@ export function recalculateEvalRunCostReadOnly(
       originalAssumedPricingModel,
       targetPricingModel: pricingCfg.model,
       pricingStatus: 'unverified',
+      scenarioId: scenario,
+      scenarioLabel: 'unverified',
+      lowerBoundLabel: THINKING_TOKENS_LOWER_BOUND_LABEL,
+      freeTierDisclosure: FREE_TIER_SPEND_DISCLOSURE,
       lastVerified: pricingCfg.lastVerified,
       inputCostPerMillion: null,
       outputCostPerMillion: null,
@@ -1998,34 +2051,40 @@ export function recalculateEvalRunCostReadOnly(
     };
   }
 
-  const rates = {
-    inputCostPerMillion: pricingCfg.inputCostPerMillion,
-    outputCostPerMillion: pricingCfg.outputCostPerMillion,
+  const computeBreakdown = (scId: PricingScenarioId): ScenarioCostBreakdown => {
+    const cfg = getModelPricingConfig(targetPricingModel, scId);
+    const inRate = cfg.inputCostPerMillion ?? 0;
+    const outRate = cfg.outputCostPerMillion ?? 0;
+    const rates = { inputCostPerMillion: inRate, outputCostPerMillion: outRate };
+    const cleanCostUsd = calculateEstimatedCost(cleanInputTokens, cleanOutputTokens, rates);
+    const cleanPerAlertUsd = Number((cleanCostUsd / cleanAlertCount).toFixed(7));
+    const contaminatedCostUsd = calculateEstimatedCost(
+      contaminatedInputTokens,
+      contaminatedOutputTokens,
+      rates,
+    );
+    const totalCostUsd = calculateEstimatedCost(totalInputTokens, totalOutputTokens, rates);
+    const judgeCostUsd = calculateEstimatedCost(judgeInputTokens, judgeOutputTokens, rates);
+    const diffTotalCostUsd = Number((totalCostUsd - originalTotalCostUsd).toFixed(6));
+    return {
+      scenarioId: scId,
+      scenarioLabel: cfg.scenarioLabel,
+      inputCostPerMillion: inRate,
+      outputCostPerMillion: outRate,
+      lastVerified: cfg.lastVerified,
+      tierNote: cfg.tierNote,
+      cleanCostUsd,
+      cleanPerAlertUsd,
+      contaminatedCostUsd,
+      totalCostUsd,
+      judgeCostUsd,
+      diffTotalCostUsd,
+    };
   };
-  const recalculatedCleanCostUsd = calculateEstimatedCost(
-    cleanInputTokens,
-    cleanOutputTokens,
-    rates,
-  );
-  const recalculatedCleanPerAlertUsd = Number(
-    (recalculatedCleanCostUsd / cleanAlertCount).toFixed(7),
-  );
-  const recalculatedContaminatedCostUsd = calculateEstimatedCost(
-    contaminatedInputTokens,
-    contaminatedOutputTokens,
-    rates,
-  );
-  const recalculatedTotalCostUsd = calculateEstimatedCost(
-    totalInputTokens,
-    totalOutputTokens,
-    rates,
-  );
-  const recalculatedJudgeCostUsd = calculateEstimatedCost(
-    judgeInputTokens,
-    judgeOutputTokens,
-    rates,
-  );
-  const diffTotalCostUsd = Number((recalculatedTotalCostUsd - originalTotalCostUsd).toFixed(6));
+
+  const verifiedBreakdown = computeBreakdown('verified');
+  const prevBreakdown = computeBreakdown('previous_assumption');
+  const active = scenario === 'previous_assumption' ? prevBreakdown : verifiedBreakdown;
 
   return {
     runId: run.id,
@@ -2033,10 +2092,14 @@ export function recalculateEvalRunCostReadOnly(
     originalRecordedModel,
     originalAssumedPricingModel,
     targetPricingModel: pricingCfg.model,
-    pricingStatus: 'assumed',
-    lastVerified: pricingCfg.lastVerified,
-    inputCostPerMillion: pricingCfg.inputCostPerMillion,
-    outputCostPerMillion: pricingCfg.outputCostPerMillion,
+    pricingStatus: pricingCfg.status,
+    scenarioId: active.scenarioId,
+    scenarioLabel: active.scenarioLabel,
+    lowerBoundLabel: THINKING_TOKENS_LOWER_BOUND_LABEL,
+    freeTierDisclosure: FREE_TIER_SPEND_DISCLOSURE,
+    lastVerified: active.lastVerified,
+    inputCostPerMillion: active.inputCostPerMillion,
+    outputCostPerMillion: active.outputCostPerMillion,
     cleanAlertCount,
     cleanInputTokens,
     cleanOutputTokens,
@@ -2049,17 +2112,256 @@ export function recalculateEvalRunCostReadOnly(
     originalCleanCostUsd,
     originalTotalCostUsd,
     originalJudgeCostUsd,
-    recalculatedCleanCostUsd,
-    recalculatedCleanPerAlertUsd,
-    recalculatedContaminatedCostUsd,
-    recalculatedTotalCostUsd,
-    recalculatedJudgeCostUsd,
-    diffTotalCostUsd,
-    disclosure: `Estimated at assumed ${pricingCfg.model} prices ($${pricingCfg.inputCostPerMillion}/1M in · $${pricingCfg.outputCostPerMillion}/1M out; last verified ${pricingCfg.lastVerified}).`,
+    recalculatedCleanCostUsd: active.cleanCostUsd,
+    recalculatedCleanPerAlertUsd: active.cleanPerAlertUsd,
+    recalculatedContaminatedCostUsd: active.contaminatedCostUsd,
+    recalculatedTotalCostUsd: active.totalCostUsd,
+    recalculatedJudgeCostUsd: active.judgeCostUsd,
+    diffTotalCostUsd: active.diffTotalCostUsd,
+    scenarios: {
+      verified: verifiedBreakdown,
+      previousAssumption: prevBreakdown,
+    },
+    disclosure: `${active.scenarioLabel} for ${pricingCfg.model} ($${active.inputCostPerMillion.toFixed(2)}/1M in · $${active.outputCostPerMillion.toFixed(2)}/1M out; last verified ${active.lastVerified}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}). ${FREE_TIER_SPEND_DISCLOSURE}`,
   };
 }
 
-export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
+export interface SavedRunTokenRecord {
+  id: string;
+  label: string;
+  cohort: 'standard_64' | 'context_24_raw' | 'context_23' | 'hard_28' | 'combined_52_raw' | 'combined_51' | 'smoke_3';
+  cohortLabel: string;
+  promptsVersion: string;
+  model: string;
+  alertCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  sourceFile: string;
+}
+
+export const SAVED_BENCHMARK_TOKEN_RECORDS: readonly SavedRunTokenRecord[] = [
+  {
+    id: 'plain_llm_v22_std64',
+    label: 'Plain LLM (v2.2) — Standard 64',
+    cohort: 'standard_64',
+    cohortLabel: 'Standard Corpus (n=64)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 64,
+    inputTokens: 18015,
+    outputTokens: 5220,
+    sourceFile: 'eval_exports/phase1_summary.json',
+  },
+  {
+    id: 'plain_llm_v22_hard28',
+    label: 'Plain LLM (v2.2) — Hard 28',
+    cohort: 'hard_28',
+    cohortLabel: 'Hard Subset (n=28)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 28,
+    inputTokens: 8226,
+    outputTokens: 2272,
+    sourceFile: 'eval_exports/sentinelai_eval_results.json',
+  },
+  {
+    id: 'plain_llm_v22_ctx23',
+    label: 'Plain LLM (v2.2) — Context-Dependent 23',
+    cohort: 'context_23',
+    cohortLabel: 'Context-Dependent 23 (excl. CTX-2021)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 23,
+    inputTokens: 6052,
+    outputTokens: 1828,
+    sourceFile: 'eval_exports/phase2_summary.json',
+  },
+  {
+    id: 'plain_llm_v22_ctx24_raw',
+    label: 'Plain LLM (v2.2) — Context-Dependent 24 (raw)',
+    cohort: 'context_24_raw',
+    cohortLabel: 'Context-Dependent 24 (raw incl. CTX-2021)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 24,
+    inputTokens: 6304,
+    outputTokens: 1888,
+    sourceFile: 'eval_exports/phase2_summary.json',
+  },
+  {
+    id: 'single_agent_v22_ctx23',
+    label: 'Single Agent (v2.2) — Context-Dependent 23',
+    cohort: 'context_23',
+    cohortLabel: 'Context-Dependent 23 (excl. CTX-2021)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 23,
+    inputTokens: 83412,
+    outputTokens: 6801,
+    sourceFile: 'eval_exports/phase3_summary.json',
+  },
+  {
+    id: 'single_agent_v22_hard28',
+    label: 'Single Agent (v2.2) — Hard 28',
+    cohort: 'hard_28',
+    cohortLabel: 'Hard Subset (n=28)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 28,
+    inputTokens: 106079,
+    outputTokens: 10522,
+    sourceFile: 'eval_exports/phase3_summary.json',
+  },
+  {
+    id: 'single_agent_v22_all52',
+    label: 'Single Agent (v2.2) — Combined 52 (incl. CTX-2021)',
+    cohort: 'combined_52_raw',
+    cohortLabel: 'Hard 28 + Raw CD 24 (n=52)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 52,
+    inputTokens: 193594,
+    outputTokens: 17478,
+    sourceFile: 'eval_exports/phase3_summary.json',
+  },
+  {
+    id: 'single_agent_v23_ctx23',
+    label: 'Single Agent (v2.3) — Context-Dependent 23',
+    cohort: 'context_23',
+    cohortLabel: 'Context-Dependent 23 (excl. CTX-2021)',
+    promptsVersion: 'v2.3-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 23,
+    inputTokens: 115696,
+    outputTokens: 9064,
+    sourceFile: 'eval_exports/phase3_single_v23_summary.json',
+  },
+  {
+    id: 'single_agent_v23_hard28',
+    label: 'Single Agent (v2.3) — Hard 28',
+    cohort: 'hard_28',
+    cohortLabel: 'Hard Subset (n=28)',
+    promptsVersion: 'v2.3-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 28,
+    inputTokens: 170766,
+    outputTokens: 15289,
+    sourceFile: 'eval_exports/phase3_single_v23_summary.json',
+  },
+  {
+    id: 'single_agent_v23_all51',
+    label: 'Single Agent (v2.3) — Combined 51 (clean non-leaked)',
+    cohort: 'combined_51',
+    cohortLabel: 'Hard 28 + CD 23 (n=51)',
+    promptsVersion: 'v2.3-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 51,
+    inputTokens: 286462,
+    outputTokens: 24353,
+    sourceFile: 'eval_exports/phase3_single_v23_summary.json',
+  },
+  {
+    id: 'multi_agent_smoke_v22_cd3',
+    label: 'Multi-Agent Smoke (v2.2) — CTX-2001..2003 (n=3)',
+    cohort: 'smoke_3',
+    cohortLabel: 'Context-Dependent Smoke Pilot (n=3)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 3,
+    inputTokens: 63463,
+    outputTokens: 13456,
+    sourceFile: 'eval_exports/multi_agent_smoke_v22_summary.json',
+  },
+  {
+    id: 'multi_agent_v22_ctx23',
+    label: 'Multi-Agent (v2.2) — Context-Dependent 23',
+    cohort: 'context_23',
+    cohortLabel: 'Context-Dependent 23 (excl. CTX-2021)',
+    promptsVersion: 'v2.2-hardened-soc',
+    model: 'gemini-3.5-flash-lite',
+    alertCount: 23,
+    inputTokens: 550921,
+    outputTokens: 99618,
+    sourceFile: 'eval_exports/phase1_multi_v22_summary.json',
+  },
+];
+
+export interface SavedRunRecalculatedRow extends SavedRunTokenRecord {
+  verifiedTotalUsd: number;
+  verifiedPerAlertUsd: number;
+  previousTotalUsd: number;
+  previousPerAlertUsd: number;
+}
+
+export interface CohortRatioRow {
+  cohort: string;
+  comparison: string;
+  previousRatio: number;
+  verifiedRatio: number;
+}
+
+export interface SavedBenchmarkCostAuditSummary {
+  rows: SavedRunRecalculatedRow[];
+  ratios: CohortRatioRow[];
+}
+
+export function buildSavedBenchmarkCostAuditSummary(): SavedBenchmarkCostAuditSummary {
+  const prevRates = FLASH_LITE_PRICING_SCENARIOS.previous_assumption;
+  const verRates = FLASH_LITE_PRICING_SCENARIOS.verified;
+
+  const rows: SavedRunRecalculatedRow[] = SAVED_BENCHMARK_TOKEN_RECORDS.map((rec) => {
+    const previousTotalUsd = calculateEstimatedCost(rec.inputTokens, rec.outputTokens, {
+      inputCostPerMillion: prevRates.inputCostPerMillion,
+      outputCostPerMillion: prevRates.outputCostPerMillion,
+    });
+    const verifiedTotalUsd = calculateEstimatedCost(rec.inputTokens, rec.outputTokens, {
+      inputCostPerMillion: verRates.inputCostPerMillion,
+      outputCostPerMillion: verRates.outputCostPerMillion,
+    });
+    return {
+      ...rec,
+      previousTotalUsd,
+      previousPerAlertUsd: Number((previousTotalUsd / Math.max(1, rec.alertCount)).toFixed(7)),
+      verifiedTotalUsd,
+      verifiedPerAlertUsd: Number((verifiedTotalUsd / Math.max(1, rec.alertCount)).toFixed(7)),
+    };
+  });
+
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const ratioPair = (
+    cohort: string,
+    comparison: string,
+    numId: string,
+    denId: string,
+  ): CohortRatioRow => {
+    const num = byId.get(numId)!;
+    const den = byId.get(denId)!;
+    return {
+      cohort,
+      comparison,
+      previousRatio: Number((num.previousPerAlertUsd / den.previousPerAlertUsd).toFixed(2)),
+      verifiedRatio: Number((num.verifiedPerAlertUsd / den.verifiedPerAlertUsd).toFixed(2)),
+    };
+  };
+
+  const ratios: CohortRatioRow[] = [
+    ratioPair('23 Context-Dependent', 'Single Agent v2.2 vs Plain LLM v2.2', 'single_agent_v22_ctx23', 'plain_llm_v22_ctx23'),
+    ratioPair('23 Context-Dependent', 'Single Agent v2.3 vs Plain LLM v2.2', 'single_agent_v23_ctx23', 'plain_llm_v22_ctx23'),
+    ratioPair('23 Context-Dependent', 'Multi-Agent v2.2 vs Single Agent v2.2', 'multi_agent_v22_ctx23', 'single_agent_v22_ctx23'),
+    ratioPair('23 Context-Dependent', 'Multi-Agent v2.2 vs Single Agent v2.3', 'multi_agent_v22_ctx23', 'single_agent_v23_ctx23'),
+    ratioPair('23 Context-Dependent', 'Multi-Agent v2.2 vs Plain LLM v2.2', 'multi_agent_v22_ctx23', 'plain_llm_v22_ctx23'),
+    ratioPair('28 Hard', 'Single Agent v2.2 vs Plain LLM v2.2', 'single_agent_v22_hard28', 'plain_llm_v22_hard28'),
+    ratioPair('28 Hard', 'Single Agent v2.3 vs Plain LLM v2.2', 'single_agent_v23_hard28', 'plain_llm_v22_hard28'),
+    ratioPair('28 Hard', 'Single Agent v2.3 vs Single Agent v2.2', 'single_agent_v23_hard28', 'single_agent_v22_hard28'),
+  ];
+
+  return { rows, ratios };
+}
+
+export function buildEvalRunsCsv(
+  runs: EvalRunResult[],
+  scenario: PricingScenarioId = DEFAULT_PRICING_SCENARIO,
+): string {
   const header = [
     'run_id',
     'name',
@@ -2068,13 +2370,20 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
     'model_used',
     'pricing_model',
     'pricing_status',
+    'pricing_scenario',
     'pricing_last_verified',
     'recalculated_pricing_model',
     'recalculated_clean_cost_usd',
     'recalculated_clean_cost_per_alert_usd',
     'recalculated_total_cost_usd',
     'recalculated_judge_cost_usd',
+    'recalculated_verified_clean_cost_usd',
+    'recalculated_verified_per_alert_usd',
+    'recalculated_prev_assumption_clean_cost_usd',
+    'recalculated_prev_assumption_per_alert_usd',
     'cost_accounting_label',
+    'cost_lower_bound_note',
+    'actual_free_tier_spend_usd',
     'prompts_version',
     'sample_preset',
     'chunk_size',
@@ -2178,10 +2487,10 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       (run.deterministicFallbackCount ?? 0) > 0
         ? 'mixed_fallback'
         : 'live_gemini');
-    const recalc = recalculateEvalRunCostReadOnly(run, GEMINI_MODELS.generation);
+    const recalc = recalculateEvalRunCostReadOnly(run, GEMINI_MODELS.generation, scenario);
     const pricingModelUsed =
       run.metrics.costAssumptions?.pricingModel ?? run.modelUsed ?? run.config.model;
-    const pricingCfg = getModelPricingConfig(pricingModelUsed);
+    const pricingCfg = getModelPricingConfig(pricingModelUsed, scenario);
     const pricingStatus = run.metrics.costAssumptions?.pricingStatus ?? pricingCfg.status;
     const pricingLastVerified =
       run.metrics.costAssumptions?.lastVerified ?? pricingCfg.lastVerified;
@@ -2193,15 +2502,22 @@ export function buildEvalRunsCsv(runs: EvalRunResult[]): string {
       run.modelUsed ?? run.config.model,
       pricingModelUsed,
       pricingStatus,
+      recalc.scenarioLabel,
       pricingLastVerified,
       recalc.targetPricingModel,
       recalc.recalculatedCleanCostUsd ?? '',
       recalc.recalculatedCleanPerAlertUsd ?? '',
       recalc.recalculatedTotalCostUsd ?? '',
       recalc.recalculatedJudgeCostUsd ?? '',
+      recalc.scenarios?.verified.cleanCostUsd ?? '',
+      recalc.scenarios?.verified.cleanPerAlertUsd ?? '',
+      recalc.scenarios?.previousAssumption.cleanCostUsd ?? '',
+      recalc.scenarios?.previousAssumption.cleanPerAlertUsd ?? '',
       pricingStatus === 'unverified'
         ? 'pricing unverified'
-        : `estimated at assumed prices (${pricingModelUsed})`,
+        : `${recalc.scenarioLabel} (${pricingModelUsed})`,
+      THINKING_TOKENS_LOWER_BOUND_LABEL,
+      0,
       run.config.promptsVersion ?? 'unspecified',
       run.config.samplePreset ?? 'standard',
       run.config.chunkSize ?? 800,
@@ -2344,12 +2660,22 @@ export function generateResearchNotesMarkdown(params: {
   evalRuns: EvalRunResult[];
   traces: ExecutionTrace[];
   activeDefaultModel?: string;
+  pricingScenario?: PricingScenarioId;
 }): string {
-  const { evalRuns, traces, activeDefaultModel = GEMINI_MODELS.generation } = params;
+  const {
+    evalRuns,
+    traces,
+    activeDefaultModel = GEMINI_MODELS.generation,
+    pricingScenario = DEFAULT_PRICING_SCENARIO,
+  } = params;
+  const activeScenarioCfg = getModelPricingConfig(GEMINI_MODELS.generation, pricingScenario);
+  const activeScenarioLabel = getPricingScenarioLabel(pricingScenario);
+
   if (evalRuns.length === 0) {
     return `# SentinelAI — Experiment Research Notes
 
 - **Active Default Generation Model**: \`${activeDefaultModel}\` (Embedding: \`${GEMINI_MODELS.embedding}\` · High-Accuracy Opt-In: \`${GEMINI_MODELS.highAccuracy}\`)
+- **Active Pricing Scenario**: **${activeScenarioLabel}** (\`$${activeScenarioCfg.inputCostPerMillion?.toFixed(2)}/1M input · $${activeScenarioCfg.outputCostPerMillion?.toFixed(2)}/1M output\`, ${activeScenarioCfg.tierNote}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}; ${FREE_TIER_SPEND_DISCLOSURE})
 
 _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation & Observability to populate reproducible metrics, per-difficulty breakdowns, contamination audits, and comparative conclusions._
 `;
@@ -2368,6 +2694,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   lines.push('');
   lines.push(`Generated: ${new Date().toISOString()}`);
   lines.push(`Active App Default Generation Model: \`${activeDefaultModel}\` (Embedding: \`${GEMINI_MODELS.embedding}\`; Opt-in High-Accuracy Mode: \`${GEMINI_MODELS.highAccuracy}\`, never selected automatically)`);
+  lines.push(`Active Pricing Scenario: **${activeScenarioLabel}** (\`$${activeScenarioCfg.inputCostPerMillion?.toFixed(2)}/1M input · $${activeScenarioCfg.outputCostPerMillion?.toFixed(2)}/1M output\`; ${activeScenarioCfg.tierNote}; **${THINKING_TOKENS_LOWER_BOUND_LABEL}**; ${FREE_TIER_SPEND_DISCLOSURE})`);
   lines.push('');
 
   if (!fairness.isFair) {
@@ -2392,7 +2719,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     const leakedCount = refRun.metrics.leakedContextAlerts?.length ?? 0;
     const refPricingModel =
       refRun.metrics.costAssumptions?.pricingModel ?? refRun.modelUsed ?? refCfg.model;
-    const refPricingCfg = getModelPricingConfig(refPricingModel);
+    const refPricingCfg = getModelPricingConfig(refPricingModel, pricingScenario);
     const refPricingStatus =
       refRun.metrics.costAssumptions?.pricingStatus ?? refPricingCfg.status;
     lines.push(`- **Active App Default Model**: \`${activeDefaultModel}\` (saved runs below keep the model they were actually executed with)`);
@@ -2432,8 +2759,8 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     );
     lines.push(
       refPricingStatus === 'unverified'
-        ? `- **Token Pricing Assumption (\`${refPricingModel}\`)**: \`unverified\` (last verified: \`${refPricingCfg.lastVerified}\`) — no token rates are invented; costs below are not estimated from unverified rates`
-        : `- **Token Pricing Assumption (\`${refPricingModel}\`)**: **estimated at assumed prices** (\`$${refCfg.inputCostPerMillion}/1M input · $${refCfg.outputCostPerMillion}/1M output\`; last verified \`${refRun.metrics.costAssumptions?.lastVerified ?? refPricingCfg.lastVerified}\`; Judge, retry-attempt, and embedding tokens excluded from per-alert execution cost; Judge cost listed separately when run)`,
+        ? `- **Token Pricing (\`${refPricingModel}\`)**: \`unverified\` (last verified: \`${refPricingCfg.lastVerified}\`) — no token rates are invented; costs below are not estimated from unverified rates`
+        : `- **Active Token Pricing Scenario (\`${refPricingModel}\`)**: **${activeScenarioLabel}** (\`$${activeScenarioCfg.inputCostPerMillion?.toFixed(2)}/1M input · $${activeScenarioCfg.outputCostPerMillion?.toFixed(2)}/1M output\`; ${activeScenarioCfg.tierNote}; last verified \`${activeScenarioCfg.lastVerified}\`; **${THINKING_TOKENS_LOWER_BOUND_LABEL}**; recorded at run time: \`$${refCfg.inputCostPerMillion}/$${refCfg.outputCostPerMillion}\`; ${FREE_TIER_SPEND_DISCLOSURE})`,
     );
 
     const comp = getRunDatasetComposition(refRun);
@@ -2472,14 +2799,20 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
       const consEsc = getRunConsistencyEscalations(run);
       const realFb =
         run.fallbackCount ?? (run.fallbackModelCount ?? 0) + (run.deterministicFallbackCount ?? 0);
+      const recScenarioLabel =
+        run.metrics.costAssumptions?.pricingScenarioLabel ??
+        run.metrics.costAssumptions?.pricingStatus ??
+        'previous assumption';
       lines.push(
-        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: pinnedModel=\`${c.model}\`, modelUsed=\`${run.modelUsed ?? c.model}\`, origin=\`${run.executionOrigin ?? 'live_gemini'}\`, prompts=\`${c.promptsVersion ?? 'unspecified'}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`, fallbacks=\`${realFb}\`, consistencyEscalations=\`${consEsc}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, pricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok (estimated at assumed \`${run.metrics.costAssumptions?.pricingModel ?? run.modelUsed ?? c.model}\` prices)${compStr}`,
+        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: pinnedModel=\`${c.model}\`, modelUsed=\`${run.modelUsed ?? c.model}\`, origin=\`${run.executionOrigin ?? 'live_gemini'}\`, prompts=\`${c.promptsVersion ?? 'unspecified'}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`, fallbacks=\`${realFb}\`, consistencyEscalations=\`${consEsc}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, recordedPricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok (\`${recScenarioLabel}\`; ${THINKING_TOKENS_LOWER_BOUND_LABEL})${compStr}`,
       );
     }
   }
   lines.push('');
+  const verRates = FLASH_LITE_PRICING_SCENARIOS.verified;
+  const prevRates = FLASH_LITE_PRICING_SCENARIOS.previous_assumption;
   lines.push(
-    `**Model Pricing Registry (Single Source of Truth):** \`${GEMINI_MODELS.generation}\` = \`$${GEMINI_MODEL_PRICING[GEMINI_MODELS.generation].inputCostPerMillion}/1M input · $${GEMINI_MODEL_PRICING[GEMINI_MODELS.generation].outputCostPerMillion}/1M output\` (status: \`${GEMINI_MODEL_PRICING[GEMINI_MODELS.generation].status}\`, last verified: \`${GEMINI_MODEL_PRICING[GEMINI_MODELS.generation].lastVerified}\`); \`${GEMINI_MODELS.highAccuracy}\` = \`${GEMINI_MODEL_PRICING[GEMINI_MODELS.highAccuracy].status}\` (last verified: \`${GEMINI_MODEL_PRICING[GEMINI_MODELS.highAccuracy].lastVerified}\`, opt-in only).`,
+    `**Model Pricing Registry (Single Source of Truth):** \`${GEMINI_MODELS.generation}\` verified scenario (**${verRates.scenarioLabel}**): \`$${verRates.inputCostPerMillion.toFixed(2)}/1M input · $${verRates.outputCostPerMillion.toFixed(2)}/1M output\` (${verRates.tierNote}, last verified: \`${verRates.lastVerified}\`); comparison scenario (**${prevRates.scenarioLabel}**): \`$${prevRates.inputCostPerMillion.toFixed(2)}/1M input · $${prevRates.outputCostPerMillion.toFixed(2)}/1M output\`; \`${GEMINI_MODELS.highAccuracy}\` = \`${GEMINI_MODEL_PRICING[GEMINI_MODELS.highAccuracy].status}\` (last verified: \`${GEMINI_MODEL_PRICING[GEMINI_MODELS.highAccuracy].lastVerified}\`, opt-in only). Every cost figure is a **${THINKING_TOKENS_LOWER_BOUND_LABEL}**. ${FREE_TIER_SPEND_DISCLOSURE}`,
   );
   lines.push('');
 
@@ -2582,8 +2915,12 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
               : ''
           }`;
 
+    const recalcRun = recalculateEvalRunCostReadOnly(run, GEMINI_MODELS.generation, pricingScenario);
+    const dispPerAlertCost = recalcRun.recalculatedCleanPerAlertUsd ?? perAlert.costPerAlertUsd;
+    const dispCleanCost = recalcRun.recalculatedCleanCostUsd ?? cleanCost;
+    const dispContamCost = recalcRun.recalculatedContaminatedCostUsd ?? contamCost;
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | \`${originVal}\` | ${stdCount}/${totalAttempted} | ${contaminatedCount} | ${consEsc} | ${accStr} | ${precStr} | ${recStr} | ${f1Str} | ${consStr} | ${latText} | ${perAlert.avgLatencyMs} / ${perAlert.avgLatencyExclMs}ms (n=${perAlert.n}) | ${perAlert.inTokensPerAlert} / ${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${perAlert.costPerAlertUsd.toFixed(5)} (n=${perAlert.n}) | $${cleanCost.toFixed(4)} / $${contamCost.toFixed(4)} | ${judgeAvgText} |`,
+      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | \`${originVal}\` | ${stdCount}/${totalAttempted} | ${contaminatedCount} | ${consEsc} | ${accStr} | ${precStr} | ${recStr} | ${f1Str} | ${consStr} | ${latText} | ${perAlert.avgLatencyMs} / ${perAlert.avgLatencyExclMs}ms (n=${perAlert.n}) | ${perAlert.inTokensPerAlert} / ${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${dispPerAlertCost.toFixed(5)} (${activeScenarioLabel}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}; n=${perAlert.n}) | $${dispCleanCost.toFixed(4)} / $${dispContamCost.toFixed(4)} (${activeScenarioLabel}) | ${judgeAvgText} |`,
     );
   }
   lines.push('');
@@ -2787,34 +3124,76 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     const negCorrect = negSum?.correctCount ?? negCm.tp + negCm.tn;
     const accNeg = negSum?.accuracy ?? m.accuracy;
 
+    const recalcRow = recalculateEvalRunCostReadOnly(run, GEMINI_MODELS.generation, pricingScenario);
+    const rowCleanCost = recalcRow.recalculatedCleanCostUsd ?? cCost;
+    const rowPerAlertCost = recalcRow.recalculatedCleanPerAlertUsd ?? perAlert.costPerAlertUsd;
+    const rowContamCost = recalcRow.recalculatedContaminatedCostUsd ?? xCost;
+    const rowJudgeCost = recalcRow.recalculatedJudgeCostUsd ?? jCost;
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${cIn}/${cOut} | ${perAlert.inTokensPerAlert}/${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${cCost.toFixed(5)} / $${perAlert.costPerAlertUsd.toFixed(5)} (n=${perAlert.n}) | ${xIn}/${xOut} | $${xCost.toFixed(5)} | ${jIn}/${jOut} | $${jCost.toFixed(5)} | ${formatAccuracyWithCountAndCi(posCorrect, posTotal, posSum?.accuracyCi95, accPos)} | ${formatAccuracyWithCountAndCi(negCorrect, negTotal, negSum?.accuracyCi95, accNeg)} | ${m.suspiciousCount ?? 0} |`,
+      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | ${cIn}/${cOut} | ${perAlert.inTokensPerAlert}/${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${rowCleanCost.toFixed(5)} / $${rowPerAlertCost.toFixed(5)} (${activeScenarioLabel}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}; n=${perAlert.n}) | ${xIn}/${xOut} | $${rowContamCost.toFixed(5)} (${activeScenarioLabel}) | ${jIn}/${jOut} | $${rowJudgeCost.toFixed(5)} (${activeScenarioLabel}) | ${formatAccuracyWithCountAndCi(posCorrect, posTotal, posSum?.accuracyCi95, accPos)} | ${formatAccuracyWithCountAndCi(negCorrect, negTotal, negSum?.accuracyCi95, accNeg)} | ${m.suspiciousCount ?? 0} |`,
     );
   }
   lines.push('');
-  const refPricingModelForScope =
-    refRun.metrics.costAssumptions?.pricingModel ?? refRun.modelUsed ?? refCfg.model;
-  const refPricingCfgForScope = getModelPricingConfig(refPricingModelForScope);
   lines.push(
-    `> **Cost Accounting Scope (estimated at assumed prices):** Batch execution costs above are estimated at assumed \`${refPricingModelForScope}\` prices (\`$${refCfg.inputCostPerMillion}/1M input · $${refCfg.outputCostPerMillion}/1M output\`, last verified \`${refRun.metrics.costAssumptions?.lastVerified ?? refPricingCfgForScope.lastVerified}\`) over winning SDK \`usageMetadata\`. Failed retry HTTP attempts (no SDK usage returned), Judge calls (listed in Judge Cost column when enabled), and offline lexical RAG lookups are excluded.`,
+    `> **Cost Accounting & Output-Token Scope (${activeScenarioLabel}):** Every recalculated cost above is tagged **${THINKING_TOKENS_LOWER_BOUND_LABEL}**. ${OUTPUT_TOKEN_RECORDING_AUDIT.summary} ${FREE_TIER_SPEND_DISCLOSURE}`,
   );
   lines.push('');
-  lines.push(
-    `### Read-Only Cost Recalculation From Saved Token Totals (Estimated at Assumed \`${GEMINI_MODELS.generation}\` Prices)`,
-  );
+  lines.push('### Output & Thinking Token Recording Audit');
   lines.push('');
-  lines.push(
-    `_Read-only view computed solely from saved \`cleanInputTokens\`, \`cleanOutputTokens\`, \`totalInputTokens\`, \`totalOutputTokens\`, and \`judgeInputTokens\`/\`judgeOutputTokens\` at assumed \`${GEMINI_MODELS.generation}\` prices (\`$${GEMINI_MODEL_PRICING[GEMINI_MODELS.generation].inputCostPerMillion}/1M in · $${GEMINI_MODEL_PRICING[GEMINI_MODELS.generation].outputCostPerMillion}/1M out\`, last verified \`${GEMINI_MODEL_PRICING[GEMINI_MODELS.generation].lastVerified}\`). Original recorded run costs, recorded models, and token totals are unchanged._`,
-  );
-  lines.push('');
-  lines.push(
-    '| Configuration | Recorded Model (`modelUsed`) | Original Pricing Model | Recorded Clean Cost | Recalculated Clean Cost | Recalculated Per-Alert | Recorded Judge Cost | Recalculated Judge Cost |',
-  );
-  lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |');
-  for (const run of comparisonRuns) {
-    const recalc = recalculateEvalRunCostReadOnly(run, GEMINI_MODELS.generation);
+  lines.push('| Pipeline / Path | SDK Call Helper | Recorded Output Token Field | Thinking Token Handling |');
+  lines.push('| --- | --- | --- | --- |');
+  for (const row of OUTPUT_TOKEN_RECORDING_AUDIT.byArchitecture) {
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${recalc.originalRecordedModel}\` | \`${recalc.originalAssumedPricingModel}\` | $${recalc.originalCleanCostUsd.toFixed(5)} | ${recalc.recalculatedCleanCostUsd !== null ? `$${recalc.recalculatedCleanCostUsd.toFixed(5)}` : 'Unverified'} | ${recalc.recalculatedCleanPerAlertUsd !== null ? `$${recalc.recalculatedCleanPerAlertUsd.toFixed(5)}` : 'Unverified'} | $${recalc.originalJudgeCostUsd.toFixed(5)} | ${recalc.recalculatedJudgeCostUsd !== null ? `$${recalc.recalculatedJudgeCostUsd.toFixed(5)}` : 'Unverified'} |`,
+      `| ${row.path} | \`${row.callHelper}\` | ${row.recordedOutputTokens} | ${row.thinkingConfigSent} |`,
+    );
+  }
+  lines.push('');
+  lines.push(
+    `### Read-Only Dual-Scenario Cost Recalculation From Saved Token Totals (\`${GEMINI_MODELS.generation}\`)`,
+  );
+  lines.push('');
+  lines.push(
+    `_Computed read-only from saved \`cleanInputTokens\`, \`cleanOutputTokens\`, \`totalInputTokens\`, \`totalOutputTokens\`, and Judge tokens without mutating any saved run, recorded model, or token count. Active UI scenario: **${activeScenarioLabel}**. Every cost figure is a **${THINKING_TOKENS_LOWER_BOUND_LABEL}**. ${FREE_TIER_SPEND_DISCLOSURE}_`,
+  );
+  lines.push('');
+  lines.push(
+    '| Configuration | Recorded Model | Tokens (In / Out) | Recorded Cost (previous assumption) | Previous Assumption Clean / Per-Alert ($0.15 / $0.60) | Verified From Google\'s Pricing Page Clean / Per-Alert ($0.30 / $2.50) | Accounting Note |',
+  );
+  lines.push('| --- | --- | ---: | ---: | ---: | ---: | --- |');
+  for (const run of comparisonRuns) {
+    const recalc = recalculateEvalRunCostReadOnly(run, GEMINI_MODELS.generation, pricingScenario);
+    const prev = recalc.scenarios?.previousAssumption;
+    const ver = recalc.scenarios?.verified;
+    lines.push(
+      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${recalc.originalRecordedModel}\` | ${recalc.cleanInputTokens.toLocaleString()} / ${recalc.cleanOutputTokens.toLocaleString()} | $${recalc.originalCleanCostUsd.toFixed(5)} (previous assumption) | ${prev ? `$${prev.cleanCostUsd.toFixed(5)} / $${prev.cleanPerAlertUsd.toFixed(5)} (previous assumption)` : '—'} | ${ver ? `$${ver.cleanCostUsd.toFixed(5)} / $${ver.cleanPerAlertUsd.toFixed(5)} (verified from Google's pricing page)` : '—'} | ${THINKING_TOKENS_LOWER_BOUND_LABEL} |`,
+    );
+  }
+  lines.push('');
+
+  const savedAudit = buildSavedBenchmarkCostAuditSummary();
+  lines.push('### Saved Benchmark Runs & Cohort Cost Ratios (`eval_exports/`) — Both Scenarios');
+  lines.push('');
+  lines.push(
+    `_Read-only recalculation over all saved ` +
+      `eval_exports/` +
+      ` runs under **previous assumption** ($0.15/1M in · $0.60/1M out) and **verified from Google's pricing page** ($0.30/1M in · $2.50/1M out; paid tier, standard, text; output price includes thinking tokens; last verified 2026-12-16). Every figure is **${THINKING_TOKENS_LOWER_BOUND_LABEL}**. ${FREE_TIER_SPEND_DISCLOSURE}_`,
+  );
+  lines.push('');
+  lines.push(
+    '| Saved Run / Cohort | Alerts (n) | Saved Tokens (In / Out) | Previous Assumption Total / Per-Alert | Verified From Google\'s Pricing Page Total / Per-Alert | Note |',
+  );
+  lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
+  for (const row of savedAudit.rows) {
+    lines.push(
+      `| ${row.label} | ${row.alertCount} | ${row.inputTokens.toLocaleString()} / ${row.outputTokens.toLocaleString()} | $${row.previousTotalUsd.toFixed(6)} / $${row.previousPerAlertUsd.toFixed(7)} (previous assumption) | $${row.verifiedTotalUsd.toFixed(6)} / $${row.verifiedPerAlertUsd.toFixed(7)} (verified from Google's pricing page) | ${THINKING_TOKENS_LOWER_BOUND_LABEL} |`,
+    );
+  }
+  lines.push('');
+  lines.push('| Cohort | Comparison | Ratio (previous assumption) | Ratio (verified from Google\'s pricing page) |');
+  lines.push('| --- | --- | ---: | ---: |');
+  for (const ratio of savedAudit.ratios) {
+    lines.push(
+      `| ${ratio.cohort} | ${ratio.comparison} | ${ratio.previousRatio.toFixed(2)}x (previous assumption) | ${ratio.verifiedRatio.toFixed(2)}x (verified from Google's pricing page) |`,
     );
   }
   lines.push('');
