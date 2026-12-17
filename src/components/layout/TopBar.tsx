@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { ModuleRoute } from '../../types/sentinel';
 import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_MODELS, isHighAccuracyModel } from '../../config/geminiModels';
 
 const ROUTE_TITLES: Record<ModuleRoute, string> = {
   dashboard: 'SOC Overview',
@@ -32,6 +33,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
     isDemoMode,
     switchAppMode,
     exportPortfolioResults,
+    workspace,
     serverHealth,
     healthError,
     geminiProbeResult,
@@ -40,6 +42,9 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
     importWorkspaceJson,
     resetWorkspace,
   } = useSentinel();
+  const activeModel = workspace.selectedModel || GEMINI_MODELS.generation;
+  const highAccuracyActive = isHighAccuracyModel(activeModel);
+  const serverDefaultModel = serverHealth?.models?.defaultGeneration ?? GEMINI_MODELS.generation;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -157,6 +162,26 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
             <span>Live mode</span>
           </button>
         </div>
+
+        {/* Active Generation Model Badge */}
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          title={`Active generation model: ${activeModel}${highAccuracyActive ? ' (High-accuracy opt-in)' : ' (Default)'} · Server default: ${serverDefaultModel} · Embedding: ${GEMINI_MODELS.embedding}. Click to configure.`}
+          className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono transition-colors whitespace-nowrap shrink-0 hover:brightness-110 ${
+            highAccuracyActive
+              ? 'bg-purple-500/15 border-purple-500/40 text-purple-200'
+              : 'bg-[#0B1120] border-slate-700 text-slate-200'
+          }`}
+        >
+          <span className="text-slate-400 font-sans">Model:</span>
+          <span className="font-semibold">{activeModel}</span>
+          {highAccuracyActive && (
+            <span className="px-1 py-0.2 rounded bg-purple-500/20 text-[10px] font-sans text-purple-200">
+              High-accuracy
+            </span>
+          )}
+        </button>
 
         {/* Status Indicator (Recorded Demo vs Live Key Status) */}
         <button

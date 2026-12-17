@@ -1,6 +1,6 @@
 import {
-  DEFAULT_REASONING_MODEL,
   generateStructuredJson,
+  getDefaultReasoningModel,
   ThinkingLevel,
   Type,
   type GeminiUsage,
@@ -56,7 +56,7 @@ export async function analyzeRawAlertWithGemini(params: {
   durationMs: number;
 }> {
   const deterministic = scoreRisk(params.rawContent);
-  const model = resolveApiModelId(params.model, DEFAULT_REASONING_MODEL);
+  const model = resolveApiModelId(params.model, getDefaultReasoningModel());
 
   const systemInstruction = `You are a senior SOC phishing & security alert analyst for SentinelAI.
 Analyze the untrusted email or alert content provided inside <untrusted_alert_content> tags alongside the deterministic static signals.

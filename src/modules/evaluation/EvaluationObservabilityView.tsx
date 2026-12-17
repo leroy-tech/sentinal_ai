@@ -19,9 +19,12 @@ import {
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
 import {
+  ALLOWED_GENERATION_MODELS,
   GEMINI_MODELS,
   GEMINI_ORCHESTRATION_OPTIONS,
   GEMINI_RATE_LIMITS,
+  getModelPricingConfig,
+  isHighAccuracyModel,
 } from '../../config/geminiModels';
 import { DEFAULT_GEMINI_FLASH_PRICING } from '../../core/tracing';
 import type {
@@ -57,6 +60,7 @@ import {
   parsePromptVersion,
   PROMPT_VERSION_OPTIONS,
   type PromptVersionId,
+  recalculateEvalRunCostReadOnly,
   requirePromptVersion,
   selectEvalSampleByPresetWithMeta,
   SMALL_SUBSET_SIGNIFICANCE_NOTE,
@@ -237,6 +241,7 @@ export function EvaluationObservabilityView() {
     exhaustedModels,
     getModelQuotaStatus,
     reportQuotaError,
+    serverHealth,
     refreshHealth,
     notify,
     isDemoMode,
@@ -248,10 +253,19 @@ export function EvaluationObservabilityView() {
   >(evaluationInitialTab);
 
   // Reproducible experiment settings
+  const defaultConfiguredModel =
+    serverHealth?.models?.defaultGeneration ?? workspace.selectedModel ?? GEMINI_MODELS.generation;
+  const userEditedModelRef = useRef(false);
   const [samplePreset, setSamplePreset] = useState<EvalSamplePreset>('standard');
   const [sampleSize, setSampleSize] = useState<number>(10);
   const [evalChunkSize, setEvalChunkSize] = useState<number>(10);
-  const [model, setModel] = useState<string>(GEMINI_MODELS.lite);
+  const [model, setModel] = useState<string>(defaultConfiguredModel);
+  useEffect(() => {
+    if (!userEditedModelRef.current && serverHealth?.models?.defaultGeneration) {
+      setModel(serverHealth.models.defaultGeneration);
+    }
+  }, [serverHealth?.models?.defaultGeneration]);
+  const [recalcTargetModel, setRecalcTargetModel] = useState<string>(GEMINI_MODELS.generation);
   const [promptsVersion, setPromptsVersion] = useState<PromptVersionId | ''>('');
   const [concurrency, setConcurrency] = useState<number>(GEMINI_RATE_LIMITS.defaultConcurrency);
   const [callDelayMs, setCallDelayMs] = useState<number>(
@@ -672,6 +686,7 @@ export function EvaluationObservabilityView() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                  model: state.model,
                   outcomes: cleanOutcomesPool,
                   sampleSize: state.judgeSampleSize ?? 10,
                   temperature: state.temperature,
@@ -696,7 +711,7 @@ export function EvaluationObservabilityView() {
                 nextJudge = {
                   scores: undefined,
                   sampleCount: 0,
-                  judgeModel: GEMINI_MODELS.lite,
+                  judgeModel: state.model,
                   judgeFallbackError: judgeJson.error ?? `HTTP ${judgeResp.status}`,
                   judgeInputTokens: 0,
                   judgeOutputTokens: 0,
@@ -706,7 +721,7 @@ export function EvaluationObservabilityView() {
                 nextJudge = {
                   scores: judgeJson.scores,
                   sampleCount: judgeJson.sampleCount ?? 0,
-                  judgeModel: judgeJson.judgeModel ?? GEMINI_MODELS.lite,
+                  judgeModel: judgeJson.judgeModel ?? state.model,
                   judgeFallbackError: judgeJson.judgeFallbackError,
                   judgeInputTokens: judgeJson.judgeInputTokens ?? 0,
                   judgeOutputTokens: judgeJson.judgeOutputTokens ?? 0,
@@ -715,11 +730,11 @@ export function EvaluationObservabilityView() {
               }
             } catch (judgeErr) {
               const jMsg = formatFriendlyApiError(judgeErr, 'LLM-as-Judge');
-              reportQuotaError(jMsg, GEMINI_MODELS.lite);
+              reportQuotaError(jMsg, state.model);
               nextJudge = {
                 scores: undefined,
                 sampleCount: 0,
-                judgeModel: GEMINI_MODELS.lite,
+                judgeModel: state.model,
                 judgeFallbackError: jMsg,
                 judgeInputTokens: 0,
                 judgeOutputTokens: 0,
@@ -730,7 +745,7 @@ export function EvaluationObservabilityView() {
             nextJudge = {
               scores: undefined,
               sampleCount: 0,
-              judgeModel: GEMINI_MODELS.lite,
+              judgeModel: state.model,
               judgeFallbackError: 'No clean non-contaminated outcomes available for judge scoring.',
               judgeInputTokens: 0,
               judgeOutputTokens: 0,
@@ -785,7 +800,7 @@ export function EvaluationObservabilityView() {
           }
         }
         if (nextJudge?.judgeFallbackError) {
-          reportQuotaError(nextJudge.judgeFallbackError, GEMINI_MODELS.lite);
+          reportQuotaError(nextJudge.judgeFallbackError, nextJudge.judgeModel ?? state.model);
         }
 
         const nextCompleted = state.completedAlertAttempts + newAttempts.length;
@@ -919,12 +934,15 @@ export function EvaluationObservabilityView() {
       repeatCount: effectiveRepeat,
       enableJudge: effectiveEnableJudge,
       judgeSampleSize: effectiveJudgeSampleSize,
-      pricing: {
-        inputCostPerMillion:
-          overrideConfig?.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
-        outputCostPerMillion:
-          overrideConfig?.outputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion,
-      },
+      pricing: (() => {
+        const modelPricing = getModelPricingConfig(effectiveModel);
+        return {
+          inputCostPerMillion:
+            overrideConfig?.inputCostPerMillion ?? modelPricing.inputCostPerMillion ?? 0,
+          outputCostPerMillion:
+            overrideConfig?.outputCostPerMillion ?? modelPricing.outputCostPerMillion ?? 0,
+        };
+      })(),
       tasks,
       nextTaskIndex: 0,
       runIdsByArch: {},
@@ -1296,7 +1314,10 @@ export function EvaluationObservabilityView() {
               id="eval-model"
               value={model}
               disabled={isRunning}
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => {
+                userEditedModelRef.current = true;
+                setModel(e.target.value);
+              }}
               className="w-full bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
             >
               {GEMINI_ORCHESTRATION_OPTIONS.map((opt) => (
@@ -1305,6 +1326,11 @@ export function EvaluationObservabilityView() {
                 </option>
               ))}
             </select>
+            {isHighAccuracyModel(model) && (
+              <p className="text-[10px] text-purple-300 mt-1">
+                High-accuracy mode opt-in · pricing unverified · no auto-fallback
+              </p>
+            )}
           </div>
 
           <div>
@@ -2121,12 +2147,13 @@ export function EvaluationObservabilityView() {
                                 )}
                                 {run.usedFallbackModel && (
                                   <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-amber-500/15 border-amber-500/35 text-amber-300">
-                                    fallback model ({run.modelUsed ?? GEMINI_MODELS.fallbackGeneration})
+                                    fallback model ({run.modelUsed ?? 'unknown'})
                                   </span>
                                 )}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400">
-                                Pinned: {run.config.model} · {run.config.promptsVersion ?? 'unspecified'} · T={run.config.temperature ?? 0} ·{' '}
+                                Recorded: {run.modelUsed ?? run.config.model} · Pinned: {run.config.model} ·{' '}
+                                {run.config.promptsVersion ?? 'unspecified'} · T={run.config.temperature ?? 0} ·{' '}
                                 {(m.consistencyRate * 100).toFixed(0)}% ({run.config.repeatCount}x) ·{' '}
                                 {totalTok.toLocaleString()} tok · Fallbacks: {realFallbacks} · Cons. Esc.: {consistencyEsc}
                               </div>
@@ -2188,12 +2215,14 @@ export function EvaluationObservabilityView() {
                             </td>
                             <td className="px-3 py-2.5 text-right text-slate-200 whitespace-nowrap">
                               <div>
-                                ${perAlertCost.toFixed(5)}/alert ({perAlertInTok}/{perAlertOutTok}t · n=
-                                {run.cleanCount ?? cleanPerfN})
+                                {m.costAssumptions?.pricingStatus === 'unverified'
+                                  ? `unverified (${perAlertInTok}/${perAlertOutTok}t · n=${run.cleanCount ?? cleanPerfN})`
+                                  : `$${perAlertCost.toFixed(5)}/alert (${perAlertInTok}/${perAlertOutTok}t · n=${run.cleanCount ?? cleanPerfN})`}
                               </div>
                               <div className="text-[10px] text-slate-400">
-                                Batch ${cleanCost.toFixed(4)} clean · ${contamCost.toFixed(4)} contam
-                                {judgeCost > 0 ? ` · Judge $${judgeCost.toFixed(5)}` : ''}
+                                {m.costAssumptions?.pricingStatus === 'unverified'
+                                  ? `No ${m.costAssumptions.pricingModel} rates invented`
+                                  : `Batch $${cleanCost.toFixed(4)} clean · $${contamCost.toFixed(4)} contam${judgeCost > 0 ? ` · Judge $${judgeCost.toFixed(5)}` : ''} · est. @ ${m.costAssumptions?.pricingModel ?? run.config.model}`}
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-right text-amber-300 whitespace-nowrap">
@@ -2627,21 +2656,23 @@ export function EvaluationObservabilityView() {
                   </div>
                 )}
 
-                <p className="text-[11px] font-mono text-slate-400">
-                  Pricing assumption: $
-                  {(
-                    latestByArch[0]?.metrics.costAssumptions?.inputCostPerMillion ??
-                    latestByArch[0]?.config.inputCostPerMillion ??
-                    DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion
-                  ).toFixed(2)}
-                  /1M input, $
-                  {(
-                    latestByArch[0]?.metrics.costAssumptions?.outputCostPerMillion ??
-                    latestByArch[0]?.config.outputCostPerMillion ??
-                    DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion
-                  ).toFixed(2)}
-                  /1M output · clean vs. contaminated execution tracked separately; failed retry HTTP calls (no SDK usage returned), Judge calls (separate column), and RAG embeddings excluded.
-                </p>
+                {(() => {
+                  const refCost = latestByArch[0]?.metrics.costAssumptions;
+                  const refModel = refCost?.pricingModel ?? latestByArch[0]?.config.model ?? GEMINI_MODELS.generation;
+                  const refCfg = getModelPricingConfig(refModel);
+                  const isUnverified = refCost?.pricingStatus === 'unverified' || refCfg.status === 'unverified';
+                  const inPrice = refCost?.inputCostPerMillion ?? refCfg.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion;
+                  const outPrice = refCost?.outputCostPerMillion ?? refCfg.outputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion;
+                  const lastVer = refCost?.lastVerified ?? refCfg.lastVerified;
+                  return (
+                    <p className="text-[11px] font-mono text-slate-400">
+                      {isUnverified
+                        ? `Pricing assumption (${refModel}): unverified (lastVerified: ${lastVer}, no rates invented)`
+                        : `Pricing assumption (${refModel}): estimated at assumed ${refModel} prices — $${Number(inPrice).toFixed(2)}/1M input, $${Number(outPrice).toFixed(2)}/1M output (lastVerified: ${lastVer})`}
+                      {' · '}clean vs. contaminated execution tracked separately; failed retry HTTP calls (no SDK usage returned), Judge calls (separate column), and RAG embeddings excluded.
+                    </p>
+                  );
+                })()}
 
                 {/* Performance Breakdown by Difficulty (Clean Non-Contaminated Runs) */}
                 {latestByArch.some((r) => Boolean(r.metrics.byDifficulty)) && (
@@ -2924,9 +2955,12 @@ export function EvaluationObservabilityView() {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded border border-slate-700 bg-[#0B1120] text-slate-200 text-[11px] font-mono">
+                        Model: {inspectedRun.modelUsed ?? inspectedRun.config.model}
+                      </span>
                       {inspectedRun.usedFallbackModel && (
                         <span className="px-2 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-amber-300 text-[11px] font-mono">
-                          fallback model ({inspectedRun.modelUsed ?? GEMINI_MODELS.fallbackGeneration})
+                          fallback model ({inspectedRun.modelUsed ?? 'unknown'})
                         </span>
                       )}
                       <label htmlFor="inspect-run-select" className="text-xs text-slate-400">
@@ -3077,14 +3111,24 @@ export function EvaluationObservabilityView() {
                           </span>
                         </div>
                         <div>
-                          Clean vs. Contam. Cost:{' '}
+                          Clean vs. Contam. Cost (estimated at assumed{' '}
+                          {inspectedRun.metrics.costAssumptions?.pricingModel ??
+                            inspectedRun.config.model}{' '}
+                          prices):{' '}
                           <span className="font-mono text-slate-300">
-                            Clean ${(inspectedRun.metrics.cleanCostUsd ?? inspectedRun.metrics.totalCostUsd).toFixed(4)} (
+                            {inspectedRun.metrics.costAssumptions?.pricingStatus === 'unverified'
+                              ? 'Pricing unverified (no rates invented)'
+                              : `Clean $${(inspectedRun.metrics.cleanCostUsd ?? inspectedRun.metrics.totalCostUsd).toFixed(4)}`}
+                            {' ('}
                             {(
                               (inspectedRun.metrics.cleanInputTokens ?? inspectedRun.metrics.totalInputTokens) +
                               (inspectedRun.metrics.cleanOutputTokens ?? inspectedRun.metrics.totalOutputTokens)
                             ).toLocaleString()}{' '}
-                            tok) · Contam ${(inspectedRun.metrics.contaminatedCostUsd ?? 0).toFixed(4)} (
+                            tok) ·{' '}
+                            {inspectedRun.metrics.costAssumptions?.pricingStatus === 'unverified'
+                              ? 'Contam unverified'
+                              : `Contam $${(inspectedRun.metrics.contaminatedCostUsd ?? 0).toFixed(4)}`}{' '}
+                            (
                             {(
                               (inspectedRun.metrics.contaminatedInputTokens ?? 0) +
                               (inspectedRun.metrics.contaminatedOutputTokens ?? 0)
@@ -3330,6 +3374,156 @@ export function EvaluationObservabilityView() {
                       </div>
                     </div>
                   )}
+                </section>
+              )}
+
+              {/* 4. Read-Only Cost Recalculation from Saved Token Totals */}
+              {workspace.evalRuns.length > 0 && (
+                <section
+                  data-testid="readonly-cost-recalc-section"
+                  className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4"
+                >
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-semibold text-slate-100">
+                          Read-Only Cost Recalculation (From Saved Token Totals)
+                        </h3>
+                        <span className="px-2 py-0.5 text-[10px] font-mono rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
+                          Non-mutating · Preserves recorded models
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Recomputes hypothetical USD spend purely from saved input/output token counts
+                        without altering saved runs, original recorded models, or token totals.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label htmlFor="recalc-pricing-model" className="text-xs text-slate-400">
+                        Assumed Pricing Model:
+                      </label>
+                      <select
+                        id="recalc-pricing-model"
+                        value={recalcTargetModel}
+                        onChange={(e) => setRecalcTargetModel(e.target.value)}
+                        className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100"
+                      >
+                        {ALLOWED_GENERATION_MODELS.map((mId) => {
+                          const cfg = getModelPricingConfig(mId);
+                          return (
+                            <option key={mId} value={mId}>
+                              {mId}{' '}
+                              {cfg.status === 'assumed'
+                                ? `($${cfg.inputCostPerMillion?.toFixed(2)}/$${cfg.outputCostPerMillion?.toFixed(2)} · verified ${cfg.lastVerified})`
+                                : `(unverified · no invented rates)`}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const targetCfg = getModelPricingConfig(recalcTargetModel);
+                    return (
+                      <div className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-[11px] font-mono text-slate-300">
+                        {targetCfg.note}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-[#0B1120] text-slate-400 border-b border-slate-800">
+                        <tr>
+                          <th className="px-2.5 py-2 font-medium">Run / Config</th>
+                          <th className="px-2.5 py-2 font-medium">Recorded Model</th>
+                          <th className="px-2.5 py-2 font-medium text-right">Tokens (In / Out)</th>
+                          <th className="px-2.5 py-2 font-medium text-right">Original Cost</th>
+                          <th className="px-2.5 py-2 font-medium text-right">Recalc. Clean</th>
+                          <th className="px-2.5 py-2 font-medium text-right">Recalc. Total / Δ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 bg-[#0B1120]/40 font-mono tabular-nums">
+                        {workspace.evalRuns.map((run) => {
+                          const rec = recalculateEvalRunCostReadOnly(run, recalcTargetModel);
+                          return (
+                            <tr key={`recalc_${run.id}`} className="hover:bg-slate-900/50">
+                              <td className="px-2.5 py-2 font-sans text-slate-200">
+                                <div className="font-medium">
+                                  {ARCHITECTURE_LABELS[run.config.architecture]}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-400">
+                                  {run.config.promptsVersion ?? 'unspecified'} · n={rec.cleanAlertCount} clean
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 text-slate-300">
+                                <div>{rec.originalRecordedModel}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  orig. assumed: {rec.originalAssumedPricingModel}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 text-right text-slate-300 whitespace-nowrap">
+                                <div>
+                                  {rec.cleanInputTokens.toLocaleString()} /{' '}
+                                  {rec.cleanOutputTokens.toLocaleString()} clean
+                                </div>
+                                {(rec.contaminatedInputTokens > 0 ||
+                                  rec.contaminatedOutputTokens > 0 ||
+                                  rec.judgeInputTokens > 0) && (
+                                  <div className="text-[10px] text-slate-500">
+                                    Total {rec.totalInputTokens.toLocaleString()}/
+                                    {rec.totalOutputTokens.toLocaleString()}
+                                    {rec.judgeInputTokens > 0
+                                      ? ` · Judge ${rec.judgeInputTokens}/${rec.judgeOutputTokens}`
+                                      : ''}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 text-right text-slate-300 whitespace-nowrap">
+                                <div>${rec.originalCleanCostUsd.toFixed(5)} clean</div>
+                                <div className="text-[10px] text-slate-500">
+                                  Total ${rec.originalTotalCostUsd.toFixed(5)}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                                {rec.recalculatedCleanCostUsd !== null &&
+                                rec.recalculatedCleanPerAlertUsd !== null ? (
+                                  <>
+                                    <div className="text-emerald-300 font-semibold">
+                                      ${rec.recalculatedCleanPerAlertUsd.toFixed(5)}/alert
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      Batch ${rec.recalculatedCleanCostUsd.toFixed(5)}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <span className="text-amber-300">unverified (no rates invented)</span>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                                {rec.recalculatedTotalCostUsd !== null &&
+                                rec.diffTotalCostUsd !== null ? (
+                                  <>
+                                    <div className="text-slate-100">
+                                      ${rec.recalculatedTotalCostUsd.toFixed(5)}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      Δ {rec.diffTotalCostUsd >= 0 ? '+' : ''}
+                                      ${rec.diffTotalCostUsd.toFixed(5)}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <span className="text-amber-300">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </section>
               )}
             </div>

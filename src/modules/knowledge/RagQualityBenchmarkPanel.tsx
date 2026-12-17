@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   BarChart3,
@@ -43,7 +43,14 @@ export function RagQualityBenchmarkPanel({
   const [rerankerToCompare, setRerankerToCompare] = useState<'score_hybrid' | 'llm_gemini'>(
     latestRun?.rerankerTested ?? 'score_hybrid',
   );
-  const [model, setModel] = useState<string>(latestRun?.model ?? GEMINI_MODELS.lite);
+  const [model, setModel] = useState<string>(
+    latestRun?.model ?? workspace.selectedModel ?? GEMINI_MODELS.generation,
+  );
+  useEffect(() => {
+    if (!latestRun?.model && workspace.selectedModel) {
+      setModel(workspace.selectedModel);
+    }
+  }, [latestRun?.model, workspace.selectedModel]);
   const [isRunning, setIsRunning] = useState(false);
   const [selectedConfigId, setSelectedConfigId] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -446,12 +453,12 @@ export function RagQualityBenchmarkPanel({
           {/* Comparison Table & Visual Bar Chart */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
             <section className="xl:col-span-7 bg-[#111827] border border-slate-800 rounded-lg p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-slate-100">
                   Chunk Size × Reranking Comparison
                 </h4>
                 <span className="text-xs text-slate-400 font-mono tabular-nums">
-                  {results.length} configs evaluated
+                  {results.length} configs · Model: {latestRun?.model ?? model} · Embed: {GEMINI_MODELS.embedding}
                 </span>
               </div>
 
@@ -592,6 +599,7 @@ export function RagQualityBenchmarkPanel({
                     {rerankLabel(inspectedConfig.rerankMode)}
                   </h4>
                   <p className="text-xs text-slate-400">
+                    Model <span className="font-mono text-slate-300">{latestRun?.model ?? model}</span> ·{' '}
                     MRR{' '}
                     <span className="font-mono text-sky-300">{inspectedConfig.mrr.toFixed(3)}</span>{' '}
                     · Hit@1{' '}

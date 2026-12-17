@@ -12,8 +12,10 @@ import {
 import {
   GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
+  getConfiguredDefaultGenerationModel,
   getFallbackModelFor,
   resolveApiModelId,
+  type AllowedGenerationModel,
 } from '../src/config/geminiModels.ts';
 import {
   createModelExhaustionRecord,
@@ -38,8 +40,15 @@ export type { Gemini429Details, GeminiQuotaTelemetry, ModelQuotaExhaustionRecord
 
 export const DEFAULT_REASONING_MODEL = GEMINI_MODELS.generation;
 export const DEFAULT_LITE_MODEL = GEMINI_MODELS.lite;
-export const DEFAULT_FALLBACK_MODEL = GEMINI_MODELS.fallbackGeneration;
 export const DEFAULT_EMBEDDING_MODEL = GEMINI_MODELS.embedding;
+
+export function getDefaultReasoningModel(): AllowedGenerationModel {
+  return getConfiguredDefaultGenerationModel();
+}
+
+export function getDefaultLiteModel(): AllowedGenerationModel {
+  return getConfiguredDefaultGenerationModel();
+}
 
 export interface GeminiUsage {
   inputTokens: number;
@@ -566,7 +575,7 @@ export function classifyGeminiErrorMessage(err: unknown): {
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
     return {
       kind: 'rate_limit',
-      userMessage: `Gemini API rate limit exceeded (${compact}). Retrying with backoff or falling back to ${DEFAULT_FALLBACK_MODEL}.`,
+      userMessage: `Gemini API rate limit exceeded (${compact}). Retrying with exponential backoff (automatic model switching disabled).`,
     };
   }
   if (
@@ -811,7 +820,7 @@ export async function executeWithModelFallback<T>(params: {
 }> {
   const primaryModel = resolveApiModelId(
     params.requestedModel,
-    params.defaultModel ?? DEFAULT_REASONING_MODEL,
+    params.defaultModel ?? getDefaultReasoningModel(),
   );
   const allowFallback = params.allowFallback ?? true;
 
@@ -878,7 +887,7 @@ export async function generateStructuredJson<T>(
   try {
     const exec = await executeWithModelFallback({
       requestedModel: options.model,
-      defaultModel: DEFAULT_REASONING_MODEL,
+      defaultModel: getDefaultReasoningModel(),
       allowFallback: options.allowFallback ?? true,
       run: (activeModel) =>
         withRetryTelemetry(
@@ -1014,7 +1023,7 @@ export async function generateFunctionCallingTurn(
   try {
     const exec = await executeWithModelFallback({
       requestedModel: options.model,
-      defaultModel: DEFAULT_REASONING_MODEL,
+      defaultModel: getDefaultReasoningModel(),
       allowFallback: options.allowFallback ?? true,
       run: (activeModel) =>
         withRetryTelemetry(

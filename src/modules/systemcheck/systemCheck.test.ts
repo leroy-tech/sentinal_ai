@@ -25,10 +25,17 @@ import {
 } from '../../../server/geminiClient';
 import { applyFreeTierEvalBounds, scoreOutputsWithJudge } from '../../../server/evaluationService';
 import {
+  ALLOWED_GENERATION_MODELS,
+  DEFAULT_GENERATION_MODEL,
+  GEMINI_MODEL_PRICING,
   GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
+  HIGH_ACCURACY_GENERATION_MODEL,
   getFallbackModelFor,
+  isAllowedGenerationModel,
+  isHighAccuracyModel,
   resolveApiModelId,
+  validateEnvGenerationModel,
 } from '../../config/geminiModels';
 import { computeDashboardMetrics, createInitialWorkspaceState } from '../../core/stateStore';
 import { TraceRecorder } from '../../core/tracing';
@@ -167,20 +174,40 @@ test('Evaluation judge prompt is blind to groundTruth and avoids fabricated 3.5 
   assert.equal(judgeSection.includes('evidenceSupport: 3.5'), false);
 });
 
-test('Central Gemini config defaults to free-tier models, rate limits, and alias resolution', () => {
-  assert.equal(GEMINI_MODELS.generation, 'gemini-4-hydrogen');
+test('Central Gemini config defaults to gemini-3.5-flash-lite, strict allowlist validation, and zero auto-fallback', () => {
+  assert.equal(DEFAULT_GENERATION_MODEL, 'gemini-3.5-flash-lite');
+  assert.equal(HIGH_ACCURACY_GENERATION_MODEL, 'gemini-4-hydrogen');
+  assert.equal(GEMINI_MODELS.generation, 'gemini-3.5-flash-lite');
   assert.equal(GEMINI_MODELS.lite, 'gemini-3.5-flash-lite');
-  assert.equal(GEMINI_MODELS.fallbackGeneration, 'gemini-3.5-flash-lite');
+  assert.equal(GEMINI_MODELS.highAccuracy, 'gemini-4-hydrogen');
   assert.equal(GEMINI_MODELS.embedding, 'gemini-embedding-2');
+  assert.deepEqual(ALLOWED_GENERATION_MODELS, ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']);
+  assert.equal(isAllowedGenerationModel('gemini-3.5-flash-lite'), true);
+  assert.equal(isAllowedGenerationModel('gemini-4-hydrogen'), true);
+  assert.equal(isAllowedGenerationModel('gemini-nonexistent'), false);
+  assert.equal(isHighAccuracyModel('gemini-4-hydrogen'), true);
+  assert.equal(isHighAccuracyModel('gemini-3.5-flash-lite'), false);
+
+  assert.equal(validateEnvGenerationModel(undefined), 'gemini-3.5-flash-lite');
+  assert.equal(validateEnvGenerationModel('  '), 'gemini-3.5-flash-lite');
+  assert.equal(validateEnvGenerationModel('gemini-3.5-flash-lite'), 'gemini-3.5-flash-lite');
+  assert.equal(validateEnvGenerationModel('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+  assert.throws(() => validateEnvGenerationModel('gemini-2.5-pro'), /Invalid GEMINI_MODEL/);
+
+  assert.equal(GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'].status, 'assumed');
+  assert.equal(GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'].lastVerified, '2026-12-16');
+  assert.equal(GEMINI_MODEL_PRICING['gemini-4-hydrogen'].status, 'unverified');
+  assert.equal(GEMINI_MODEL_PRICING['gemini-4-hydrogen'].lastVerified, 'unverified');
+
   assert.equal(GEMINI_RATE_LIMITS.defaultConcurrency, 2);
   assert.ok(GEMINI_RATE_LIMITS.defaultCallDelayMs >= 200);
   assert.ok(
     GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts >= 10 &&
       GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts <= 20,
   );
-  assert.equal(resolveApiModelId(GEMINI_MODELS.hybridMode), GEMINI_MODELS.generation);
-  assert.equal(getFallbackModelFor(GEMINI_MODELS.generation), GEMINI_MODELS.fallbackGeneration);
-  assert.equal(getFallbackModelFor(GEMINI_MODELS.lite), null);
+  assert.equal(resolveApiModelId('hybrid-flash-lite'), GEMINI_MODELS.generation);
+  assert.equal(getFallbackModelFor(GEMINI_MODELS.generation), null);
+  assert.equal(getFallbackModelFor(GEMINI_MODELS.highAccuracy), null);
 });
 
 test('withRetry applies exponential backoff on 429 rate-limit errors and skips retry on 403 permission errors', async () => {
@@ -227,37 +254,35 @@ test('withRetry applies exponential backoff on 429 rate-limit errors and skips r
   assert.equal(permAttempts, 1);
 });
 
-test('executeWithModelFallback falls back to fallbackGeneration on 403/404 errors and records exact error', async () => {
+test('executeWithModelFallback never switches to or from gemini-4-hydrogen automatically', async () => {
   const seenModels: string[] = [];
-  const outcome = await executeWithModelFallback({
-    requestedModel: GEMINI_MODELS.generation,
-    run: async (activeModel) => {
-      seenModels.push(activeModel);
-      if (activeModel === GEMINI_MODELS.generation) {
-        throw new Error('403 PERMISSION_DENIED: Model requires billing enabled');
-      }
-      return { verdict: 'Phishing' };
-    },
-  });
-
-  assert.deepEqual(seenModels, [GEMINI_MODELS.generation, GEMINI_MODELS.fallbackGeneration]);
-  assert.equal(outcome.requestedModel, GEMINI_MODELS.generation);
-  assert.equal(outcome.actualModel, GEMINI_MODELS.fallbackGeneration);
-  assert.equal(outcome.usedFallbackModel, true);
-  assert.ok(outcome.fallbackError?.includes('403 PERMISSION_DENIED'));
-  assert.deepEqual(outcome.result, { verdict: 'Phishing' });
-
-  // Missing / invalid key errors should NOT silently fall back
   await assert.rejects(
     () =>
       executeWithModelFallback({
-        requestedModel: GEMINI_MODELS.generation,
-        run: async () => {
-          throw new Error('403 PERMISSION_DENIED: API_KEY_INVALID');
+        requestedModel: GEMINI_MODELS.highAccuracy,
+        run: async (activeModel) => {
+          seenModels.push(activeModel);
+          throw new Error('403 PERMISSION_DENIED: Model requires billing enabled');
         },
       }),
-    /API_KEY_INVALID/,
+    /PERMISSION_DENIED/,
   );
+
+  assert.deepEqual(seenModels, [GEMINI_MODELS.highAccuracy]);
+
+  const seenDefault: string[] = [];
+  const okOutcome = await executeWithModelFallback({
+    requestedModel: GEMINI_MODELS.generation,
+    run: async (activeModel) => {
+      seenDefault.push(activeModel);
+      return { verdict: 'Phishing' };
+    },
+  });
+  assert.deepEqual(seenDefault, [GEMINI_MODELS.generation]);
+  assert.equal(okOutcome.requestedModel, GEMINI_MODELS.generation);
+  assert.equal(okOutcome.actualModel, GEMINI_MODELS.generation);
+  assert.equal(okOutcome.usedFallbackModel, false);
+  assert.deepEqual(okOutcome.result, { verdict: 'Phishing' });
 });
 
 test('applyFreeTierEvalBounds clamps alerts, repeats, concurrency, and enforces call pacing delay', () => {
@@ -669,24 +694,23 @@ test('server quota snaps count to 500 on daily-quota 429, never returns remainin
   clearServerQuotaExhaustionForTests();
 });
 
-test('SDK wrappers count every HTTP attempt (retries, fallbacks, embeddings, failed calls) per model on disk', async () => {
+test('SDK wrappers count every HTTP attempt (retries, embeddings, failed calls) per model on disk with no auto-fallback', async () => {
   clearServerQuotaExhaustionForTests();
-  let primaryCalls = 0;
-  let fallbackCalls = 0;
+  let highAccuracyCalls = 0;
+  let defaultCalls = 0;
   let embedCalls = 0;
 
   const mockAi = {
     models: {
       generateContent: async (params: { model: string }) => {
-        if (params.model === GEMINI_MODELS.generation) {
-          primaryCalls += 1;
-          // Retries once on 503 then fails with 403 -> triggers fallback
-          if (primaryCalls === 1) {
+        if (params.model === GEMINI_MODELS.highAccuracy) {
+          highAccuracyCalls += 1;
+          if (highAccuracyCalls === 1) {
             throw new Error('503 UNAVAILABLE: transient upstream');
           }
-          throw new Error('403 PERMISSION_DENIED: Billing required for primary');
+          throw new Error('403 PERMISSION_DENIED: Billing required for opt-in model');
         }
-        fallbackCalls += 1;
+        defaultCalls += 1;
         return {
           text: JSON.stringify({ status: 'ok' }),
           usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
@@ -701,28 +725,44 @@ test('SDK wrappers count every HTTP attempt (retries, fallbacks, embeddings, fai
 
   setGeminiClientForTests(mockAi);
   try {
+    // High-accuracy opt-in model fails cleanly without switching to gemini-3.5-flash-lite
+    await assert.rejects(
+      () =>
+        generateStructuredJson<{ status: string }>({
+          model: GEMINI_MODELS.highAccuracy,
+          prompt: 'test',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: { status: { type: Type.STRING } },
+            required: ['status'],
+          },
+          maxRetries: 1,
+        }),
+      /PERMISSION_DENIED/,
+    );
+
     const res = await generateStructuredJson<{ status: string }>({
       model: GEMINI_MODELS.generation,
-      prompt: 'test',
+      prompt: 'test-default',
       responseSchema: {
         type: Type.OBJECT,
         properties: { status: { type: Type.STRING } },
         required: ['status'],
       },
-      maxRetries: 1,
+      maxRetries: 0,
     });
-    assert.equal(res.usedFallbackModel, true);
-    assert.equal(res.model, GEMINI_MODELS.lite);
+    assert.equal(res.usedFallbackModel, false);
+    assert.equal(res.model, GEMINI_MODELS.generation);
 
     await assert.rejects(() => embedTexts(['hello'], GEMINI_MODELS.embedding, 5000, 0));
 
     // Reload from disk to prove HTTP attempt counts persisted per model
     const telemetry = reloadServerQuotaStateFromDisk();
-    assert.equal(primaryCalls, 2); // 1 initial 503 + 1 retry -> 403
-    assert.equal(fallbackCalls, 1); // 1 fallback attempt on lite
+    assert.equal(highAccuracyCalls, 2); // 1 initial 503 + 1 retry -> 403, zero automatic fallback calls
+    assert.equal(defaultCalls, 1); // explicit call on gemini-3.5-flash-lite
     assert.equal(embedCalls, 1); // 1 failed embed attempt
-    assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.generation], 2);
-    assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.lite], 1);
+    assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.highAccuracy], 2);
+    assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.generation], 1);
     assert.equal(telemetry.countsByModel?.[GEMINI_MODELS.embedding], 1);
     assert.equal(telemetry.liveCallsAttempted, 4);
 
@@ -751,7 +791,7 @@ test('generateFunctionCallingTurn blocks exhausted models and global daily budge
   setGeminiClientForTests(mockAi);
   try {
     markServerModelExhaustedIfDaily429(
-      '429 RESOURCE_EXHAUSTED quotaId="GenerateRequestsPerDayPerProjectPerModel-FreeTier" model="gemini-4-hydrogen" retryDelay="3600s"',
+      `429 RESOURCE_EXHAUSTED quotaId="GenerateRequestsPerDayPerProjectPerModel-FreeTier" model="${GEMINI_MODELS.generation}" retryDelay="3600s"`,
       GEMINI_MODELS.generation,
     );
 

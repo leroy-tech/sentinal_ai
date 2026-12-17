@@ -1,5 +1,5 @@
 import type { SentinelWorkspaceState, Severity } from '../types/sentinel';
-import { GEMINI_MODELS } from '../config/geminiModels';
+import { GEMINI_MODELS, resolveApiModelId } from '../config/geminiModels';
 
 export const WORKSPACE_VERSION = '1.0.0';
 export const DEFAULT_REASONING_MODEL = GEMINI_MODELS.generation;
@@ -183,7 +183,7 @@ export function parseWorkspaceStateJson(rawJson: string): {
 
   const selectedModel =
     typeof obj.selectedModel === 'string' && obj.selectedModel.trim()
-      ? obj.selectedModel
+      ? resolveApiModelId(obj.selectedModel, DEFAULT_REASONING_MODEL)
       : DEFAULT_REASONING_MODEL;
 
   const freeTierMode =

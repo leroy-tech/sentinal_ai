@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -121,7 +121,14 @@ export function KnowledgeBaseView() {
     'score_hybrid',
   );
   const [topK, setTopK] = useState<number>(4);
-  const [qaModel, setQaModel] = useState<string>(GEMINI_MODELS.lite);
+  const [qaModel, setQaModel] = useState<string>(
+    workspace.selectedModel || GEMINI_MODELS.generation,
+  );
+  useEffect(() => {
+    if (workspace.selectedModel) {
+      setQaModel(workspace.selectedModel);
+    }
+  }, [workspace.selectedModel]);
 
   const [isIndexing, setIsIndexing] = useState(false);
   const [embeddingNote, setEmbeddingNote] = useState<string | null>(null);
@@ -617,7 +624,7 @@ export function KnowledgeBaseView() {
               </div>
             </div>
             <div className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800">
-              <div className="text-slate-400">Vector Index</div>
+              <div className="text-slate-400">Vector Index &amp; Models</div>
               <div
                 className={`font-mono text-xs font-medium mt-1 truncate ${
                   totalChunks === 0
@@ -632,6 +639,9 @@ export function KnowledgeBaseView() {
                   : embeddedChunksCount === totalChunks
                     ? `Active (${embeddedChunksCount})`
                     : `Lexical (${embeddedChunksCount}/${totalChunks})`}
+              </div>
+              <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                {qaModel} · {GEMINI_MODELS.embedding}
               </div>
             </div>
           </div>

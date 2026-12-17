@@ -373,7 +373,10 @@ export function PhishingAnalyzerView() {
                         Deterministic Static Engine · Zero Network Fetches
                       </span>
                       <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
-                        Deterministic
+                        Deterministic (0 LLM calls)
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-slate-700 bg-[#0B1120] text-slate-300">
+                        Active LLM: {workspace.selectedModel}
                       </span>
                     </div>
                     <div className="flex items-center gap-3 mt-1.5">
@@ -622,6 +625,11 @@ export function PhishingAnalyzerView() {
                               fallback model
                             </span>
                           )}
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          {llmResult.modelUsed === 'gemini-4-hydrogen'
+                            ? 'Opt-in high-accuracy · pricing unverified'
+                            : 'Default generation · estimated at assumed prices'}
                         </div>
                       </div>
                     </div>

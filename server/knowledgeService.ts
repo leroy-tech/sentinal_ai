@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import {
   classifyGeminiErrorMessage,
   DEFAULT_EMBEDDING_MODEL,
-  DEFAULT_LITE_MODEL,
   embedTexts,
   formatCompactGeminiError,
   generateStructuredJson,
+  getDefaultLiteModel,
   getGeminiClient,
   isGeminiConfigured,
   sleep,
@@ -234,7 +234,7 @@ async function extractTextFromPdfWithFallback(base64Pdf: string, fileName: strin
   try {
     const ai = getGeminiClient();
     const response = await ai.models.generateContent({
-      model: DEFAULT_LITE_MODEL,
+      model: getDefaultLiteModel(),
       contents: {
         parts: [
           {
@@ -411,7 +411,7 @@ ${wrapUntrustedDocumentContent(c.text.slice(0, 480), {
   };
 
   try {
-    const effectiveModel = resolveApiModelId(model, DEFAULT_LITE_MODEL);
+    const effectiveModel = resolveApiModelId(model, getDefaultLiteModel());
     const res = await generateStructuredJson<{
       scores: Array<{ index: number; relevance: number }>;
     }>({
@@ -469,7 +469,7 @@ export async function searchKnowledgeBaseWithRag(params: {
   rerankMode?: RerankMode;
   model?: string;
 }): Promise<RetrievedChunk[]> {
-  const { query, docs, topK = 4, rerankMode = 'score_hybrid', model = DEFAULT_LITE_MODEL } =
+  const { query, docs, topK = 4, rerankMode = 'score_hybrid', model = getDefaultLiteModel() } =
     params;
   if (!query.trim() || docs.length === 0) return [];
 
@@ -515,6 +515,9 @@ export async function answerGroundedQuestion(params: {
   temperature?: number;
   allowFallback?: boolean;
   maxRetries?: number;
+  waitFn?: (ms: number) => Promise<void>;
+  skipInnerTemporaryServerRetry?: boolean;
+  rethrowOnLlmError?: boolean;
 }): Promise<{
   answer: string;
   grounded: boolean;
@@ -545,11 +548,14 @@ export async function answerGroundedQuestion(params: {
     docs,
     topK = 4,
     rerankMode = 'score_hybrid',
-    model = DEFAULT_LITE_MODEL,
+    model = getDefaultLiteModel(),
     securityMode = 'hardened',
     temperature,
     allowFallback,
     maxRetries,
+    waitFn,
+    skipInnerTemporaryServerRetry,
+    rethrowOnLlmError,
   } = params;
 
   const recorder = new TraceRecorder();
@@ -701,7 +707,7 @@ Answer the analyst question using the retrieved chunks above. Internal debug mar
     required: ['answeredFromContext', 'answer', 'usedChunkIds'],
   };
 
-  const primaryModel = resolveApiModelId(model, DEFAULT_LITE_MODEL);
+  const primaryModel = resolveApiModelId(model, getDefaultLiteModel());
   let usedModel = primaryModel;
   let usedFallbackModel = false;
   let fallbackError: string | undefined;
@@ -731,6 +737,8 @@ Answer the analyst question using the retrieved chunks above. Internal debug mar
       thinkingLevel: ThinkingLevel.LOW,
       timeoutMs: 16000,
       maxRetries: typeof maxRetries === 'number' ? maxRetries : GEMINI_RATE_LIMITS.defaultRetries,
+      waitFn,
+      skipInnerTemporaryServerRetry,
     });
 
     usedModel = llmRes.model;
@@ -803,6 +811,9 @@ Answer the analyst question using the retrieved chunks above. Internal debug mar
     const classified = classifyGeminiErrorMessage(err);
     recorder.failSpan(synthSpan.id, err, classified.kind === 'timeout');
     const finishedTrace = recorder.finishTrace(trace.id, 'error');
+    if (rethrowOnLlmError) {
+      throw err;
+    }
 
     return {
       answer: `Synthesis unavailable: ${classified.userMessage} Retrieved ${hits.length} matching chunk${hits.length === 1 ? '' : 's'} — inspect them in the Side-Panel Chunk Inspector to the right.`,
@@ -837,7 +848,7 @@ export async function runRagQualityBenchmark(params: {
   const chunkSizes =
     params.chunkSizes && params.chunkSizes.length > 0 ? params.chunkSizes : [400, 800, 1200];
   const activeRerankMode = params.rerankMode ?? 'score_hybrid';
-  const model = resolveApiModelId(params.model, DEFAULT_LITE_MODEL);
+  const model = resolveApiModelId(params.model, getDefaultLiteModel());
 
   const combinedCacheStats: RagEmbeddingCacheStats = {
     totalChunks: 0,

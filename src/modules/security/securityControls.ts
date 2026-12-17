@@ -478,8 +478,8 @@ ${f.reproductionPayload.slice(0, 600)}
 
 - **Generated:** ${now}
 - **Active Security Mode:** ${activeMode.toUpperCase()}
-- **Configured Model:** ${selectedModel}
-- **Live Target & Judge Model:** ${liveModelLabel}
+- **Configured Generation Model:** \`${selectedModel}\` (High-accuracy \`gemini-4-hydrogen\` is opt-in only; never auto-switched)
+- **Live Target & Judge Model:** \`${liveModelLabel}\`
 - **Live Calls Recorded:** ${liveCallsTotal > 0 ? liveCallsTotal : '—'}
 - **Total Lab Runs Recorded:** ${runs.length}
 

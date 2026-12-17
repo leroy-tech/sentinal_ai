@@ -41,7 +41,7 @@ const PIPELINE_STAGES: PipelineStage[] = [
     buttonLabel: 'Open Alert Queue',
     icon: Inbox,
     summary:
-      'Ingests realistic SOC datasets (CSV/JSON or generated samples) and separates obvious benign alerts from ambiguous or critical threats using deterministic rules and Gemini Flash Lite.',
+      'Ingests realistic SOC datasets (CSV/JSON or generated samples) and separates obvious benign alerts from ambiguous or critical threats using deterministic rules and the default Flash-Lite generation model (gemini-3.5-flash-lite).',
     inputs: 'Raw alerts (email, login anomaly, malware, URL click, data exfil)',
     outputs: 'Auto-closed, escalated, or full-investigation Security Cases',
     safeguards: [

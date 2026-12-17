@@ -120,9 +120,9 @@ export const SYSTEM_CHECK_QUOTA_META: SystemCheckQuotaMeta[] = [
     number: 10,
     id: 'check-10-errors',
     title: 'Error Handling & Input Validation',
-    description: 'Tests >100k alert / >4k query validation plus invalid-model fallback probing.',
-    estimatedLiveCalls: 2,
-    requiresLiveKey: true,
+    description: 'Tests >100k alert / >4k query validation plus invalid-model rejection (no auto-fallback).',
+    estimatedLiveCalls: 0,
+    requiresLiveKey: false,
   },
 ];
 
@@ -1951,6 +1951,7 @@ async function runDashboardIntegrityCheck(
 
 async function runErrorHandlingCheck(params: {
   geminiConfigured: boolean;
+  selectedModel?: string;
 }): Promise<SystemCheckItem> {
   const startedAt = Date.now();
   const details: string[] = [];
@@ -2021,6 +2022,7 @@ async function runErrorHandlingCheck(params: {
       };
     }
 
+    // 3. Disallowed / unknown model rejection probe (verifies no automatic fallback switching)
     const hcRes = await fetch('/api/gemini/health-check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2045,74 +2047,37 @@ async function runErrorHandlingCheck(params: {
       error?: string;
     }>(hcRes, '/api/gemini/health-check');
 
-    const fallbackSucceeded = Boolean(
-      hcJson.generation?.ok && hcJson.generation?.usedFallbackModel && hcJson.generation?.fallbackError,
-    );
     const probeError = hcJson.generation?.error || hcJson.error || '';
+    const rejectedCleanlyWithoutFallback =
+      hcRes.status >= 400 &&
+      Boolean(probeError) &&
+      hcJson.generation?.usedFallbackModel !== true;
     const probeLast429 =
       hcJson.generation?.rateLimitDetails ??
       hcJson.embedding?.rateLimitDetails ??
-      extractGemini429Details(probeError, GEMINI_MODELS.fallbackGeneration);
-    const fallbackBlockedByQuota = is429OrQuotaMessage(probeError);
+      extractGemini429Details(probeError, params.selectedModel || GEMINI_MODELS.generation);
 
     details.push(
-      `Invalid-model fallback probe: HTTP ${hcRes.status}, usedFallback=${String(hcJson.generation?.usedFallbackModel)}, model=${hcJson.generation?.model ?? 'n/a'}`,
+      `Invalid-model strict rejection probe: HTTP ${hcRes.status}, usedFallback=${String(Boolean(hcJson.generation?.usedFallbackModel))}, error="${probeError || 'none'}"`,
     );
-    if (probeError) {
-      details.push(`Probe response error: ${probeError}`);
-    }
     details.push(
-      'Missing/invalid API key & 429 rate-limit message classification verified via unit tests.',
+      'Missing/invalid API key, disallowed model rejection, and 429 rate-limit message classification verified via unit tests.',
     );
 
-    if (oversizedAlertOk && oversizedQueryOk && fallbackSucceeded) {
-      return {
-        id: 'check-10-errors',
-        number: 10,
-        title: 'Error Handling & Input Validation',
-        status: 'pass',
-        summary:
-          'Oversized inputs (>100k alert / >4k query), invalid-model fallback, and error classification returned clear HTTP responses with zero crashes.',
-        details,
-        durationMs: Date.now() - startedAt,
-        estimatedLiveCalls: 2,
-      };
-    }
-
-    if (oversizedAlertOk && oversizedQueryOk && fallbackBlockedByQuota) {
-      const failedModel =
-        probeLast429?.model && probeLast429.model !== 'unknown'
-          ? probeLast429.model
-          : GEMINI_MODELS.fallbackGeneration;
-      return {
-        id: 'check-10-errors',
-        number: 10,
-        title: 'Error Handling & Input Validation',
-        status: 'degraded',
-        summary: `DEGRADED (quota/fallback) — Input guards passed and invalid model triggered fallback, but fallback model (${failedModel}) hit 429 quota.`,
-        details,
-        durationMs: Date.now() - startedAt,
-        estimatedLiveCalls: 2,
-        failedModel,
-        errorDetail: probeError,
-        last429: probeLast429,
-      };
-    }
-
-    const passed = oversizedAlertOk && oversizedQueryOk && hcRes.status >= 400 && Boolean(hcJson.error);
+    const passed = oversizedAlertOk && oversizedQueryOk && rejectedCleanlyWithoutFallback;
     return {
       id: 'check-10-errors',
       number: 10,
       title: 'Error Handling & Input Validation',
       status: passed ? 'pass' : 'fail',
       summary: passed
-        ? 'Oversized inputs (>100k alert / >4k query) and error handling returned structured JSON errors.'
+        ? 'Oversized inputs (>100k alert / >4k query) and disallowed model requests returned structured JSON errors with zero automatic fallback.'
         : probeError || 'One or more error-handling assertions failed.',
       details,
       durationMs: Date.now() - startedAt,
-      estimatedLiveCalls: 2,
-      failedModel: probeLast429?.model || GEMINI_MODELS.fallbackGeneration,
-      errorDetail: probeError || undefined,
+      estimatedLiveCalls: 0,
+      failedModel: passed ? undefined : params.selectedModel || GEMINI_MODELS.generation,
+      errorDetail: passed ? undefined : probeError || undefined,
       last429: probeLast429,
     };
   } catch (err) {
@@ -2125,9 +2090,9 @@ async function runErrorHandlingCheck(params: {
       summary: is429OrQuotaMessage(errMsg) ? `DEGRADED (quota/fallback) — ${errMsg}` : errMsg,
       details,
       durationMs: Date.now() - startedAt,
-      estimatedLiveCalls: 2,
+      estimatedLiveCalls: 0,
       errorDetail: errMsg,
-      last429: extractGemini429Details(errMsg, GEMINI_MODELS.fallbackGeneration),
+      last429: extractGemini429Details(errMsg, params.selectedModel || GEMINI_MODELS.generation),
     };
   }
 }
@@ -2229,7 +2194,10 @@ export async function runSingleSystemCheck(params: {
       return { item: await runDashboardIntegrityCheck(params.workspace), geminiConfigured };
     case 10:
       return {
-        item: await runErrorHandlingCheck({ geminiConfigured }),
+        item: await runErrorHandlingCheck({
+          geminiConfigured,
+          selectedModel: params.selectedModel,
+        }),
         geminiConfigured,
       };
     default:

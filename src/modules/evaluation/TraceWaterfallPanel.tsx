@@ -11,6 +11,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ExecutionTrace, SpanKind, SpanStatus, TraceSpan } from '../../types/sentinel';
+import { useSentinel } from '../../context/SentinelContext';
+import { getModelPricingConfig } from '../../config/geminiModels';
 import { compareTwoTraces, FAILURE_MODE_LABELS } from './evalMetrics';
 
 const KIND_STYLE: Record<SpanKind, { bar: string; text: string; label: string }> = {
@@ -65,6 +67,7 @@ export function TraceWaterfallPanel({
   selectedTraceId,
   onSelectTrace,
 }: TraceWaterfallPanelProps) {
+  const { workspace } = useSentinel();
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [toolFilter, setToolFilter] = useState<string>('all');
   const [kindFilter, setKindFilter] = useState<string>('all');
@@ -209,10 +212,26 @@ export function TraceWaterfallPanel({
               </div>
             </div>
             <div className="px-3 py-2 bg-[#0B1120] border border-slate-800 rounded-lg">
-              <div className="text-[11px] text-slate-400">Est. Cost</div>
-              <div className="font-mono tabular-nums font-semibold text-emerald-400">
-                ${activeTrace.estimatedCostUsd.toFixed(5)}
-              </div>
+              {(() => {
+                const linkedCase = workspace.cases.find((c) => c.id === activeTrace.caseId);
+                const traceModel = linkedCase?.modelUsed ?? workspace.selectedModel;
+                const pricing = getModelPricingConfig(traceModel);
+                return (
+                  <>
+                    <div className="text-[11px] text-slate-400">
+                      Est. Cost ({traceModel})
+                    </div>
+                    <div className="font-mono tabular-nums font-semibold text-emerald-400">
+                      ${activeTrace.estimatedCostUsd.toFixed(5)}
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      {pricing.status === 'assumed'
+                        ? 'estimated at assumed prices'
+                        : 'unverified model rates'}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
             <div className="px-3 py-2 bg-[#0B1120] border border-slate-800 rounded-lg">
               <div className="text-[11px] text-slate-400">Failures</div>

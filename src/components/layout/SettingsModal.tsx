@@ -4,17 +4,24 @@ import {
   Database,
   KeyRound,
   Loader2,
+  Lock,
   Radio,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
 import {
+  DEFAULT_GENERATION_MODEL,
   GEMINI_GENERATION_OPTIONS,
   GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
+  HIGH_ACCURACY_GENERATION_MODEL,
+  LIVE_MODE_PRIVACY_NOTICE,
+  getModelPricingConfig,
+  isHighAccuracyModel,
 } from '../../config/geminiModels';
 
 export function SettingsModal() {
@@ -41,6 +48,9 @@ export function SettingsModal() {
   const liveVerified = Boolean(isKeyConfigured && geminiProbeResult?.ok);
   const globalBudget = serverHealth?.quotaTelemetry?.globalDailyBudget;
   const globalRemaining = serverHealth?.quotaTelemetry?.globalDailyRemaining;
+  const serverDefaultModel = serverHealth?.models?.defaultGeneration ?? DEFAULT_GENERATION_MODEL;
+  const highAccuracyEnabled = isHighAccuracyModel(workspace.selectedModel);
+  const activePricing = getModelPricingConfig(workspace.selectedModel);
 
   return (
     <div
@@ -110,6 +120,15 @@ export function SettingsModal() {
               and security lab runs labeled as <strong className="text-slate-200">Recorded demo data</strong>.
               Live mode preserves a separate workspace and sends requests through the Express proxy.
             </p>
+            {!isDemoMode && (
+              <div
+                role="note"
+                className="p-2.5 rounded-md bg-sky-950/60 border border-sky-500/35 text-[11px] text-sky-100 flex items-start gap-2"
+              >
+                <Lock className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{LIVE_MODE_PRIVACY_NOTICE}</span>
+              </div>
+            )}
           </div>
 
           {/* Runtime Mode Banner */}
@@ -176,12 +195,12 @@ export function SettingsModal() {
             </p>
           </div>
 
-          {/* Model, Security Posture & Free-tier Controls */}
+          {/* Model, High-Accuracy Opt-In & Security Posture Controls */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block space-y-1.5">
-              <span className="font-medium text-slate-300">Primary Reasoning Model</span>
+              <span className="font-medium text-slate-300">Primary Generation Model</span>
               <select
-                aria-label="Primary Reasoning Model"
+                aria-label="Primary Generation Model"
                 value={workspace.selectedModel}
                 onChange={(e) =>
                   setWorkspace((prev) => ({ ...prev, selectedModel: e.target.value }))
@@ -194,6 +213,11 @@ export function SettingsModal() {
                   </option>
                 ))}
               </select>
+              <div className="text-[11px] text-slate-400">
+                Server default (<span className="font-mono">GEMINI_MODEL</span>):{' '}
+                <span className="font-mono text-slate-200">{serverDefaultModel}</span> · Embedding:{' '}
+                <span className="font-mono text-slate-200">{GEMINI_MODELS.embedding}</span>
+              </div>
             </label>
 
             <div className="space-y-1.5">
@@ -227,19 +251,62 @@ export function SettingsModal() {
             </div>
           </div>
 
+          {/* Explicit Opt-In High-Accuracy Mode & Pricing Disclosure */}
+          <div className="p-3.5 rounded-lg bg-[#0B1120] border border-slate-800 space-y-2.5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-purple-400" aria-hidden="true" />
+                  <span>High-accuracy mode ({HIGH_ACCURACY_GENERATION_MODEL})</span>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Explicit opt-in only. SentinelAI defaults to{' '}
+                  <span className="font-mono text-slate-200">{serverDefaultModel}</span> and never
+                  switches to or from{' '}
+                  <span className="font-mono text-slate-200">{HIGH_ACCURACY_GENERATION_MODEL}</span>{' '}
+                  automatically (including as a fallback).
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={highAccuracyEnabled}
+                aria-label="Toggle High-accuracy mode"
+                onClick={() =>
+                  setWorkspace((prev) => ({
+                    ...prev,
+                    selectedModel: highAccuracyEnabled
+                      ? serverDefaultModel
+                      : HIGH_ACCURACY_GENERATION_MODEL,
+                  }))
+                }
+                className={`shrink-0 px-3 py-1.5 rounded-lg border text-xs font-mono font-medium transition-colors ${
+                  highAccuracyEnabled
+                    ? 'bg-purple-500/20 border-purple-500/45 text-purple-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {highAccuracyEnabled ? 'OPTED IN' : 'OFF'}
+              </button>
+            </div>
+            <div className="pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
+              <span className="font-semibold text-slate-300">Active model pricing:</span>{' '}
+              {activePricing.note}
+            </div>
+          </div>
+
           {/* Free-tier Quota Protection */}
           <div className="p-3.5 rounded-lg bg-[#0B1120] border border-slate-800 flex items-start justify-between gap-4">
             <div className="space-y-1">
               <div className="font-semibold text-slate-200">
-                Free-Tier Mode (Quota Protection &amp; Auto-Fallback)
+                Free-Tier Mode (Quota Protection)
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 Caps batch evaluations at {GEMINI_RATE_LIMITS.freeTierMaxEvalAlerts} alerts,{' '}
                 {GEMINI_RATE_LIMITS.freeTierMaxRepeats}x repeat, concurrency{' '}
                 {GEMINI_RATE_LIMITS.freeTierConcurrency}, and {GEMINI_RATE_LIMITS.freeTierCallDelayMs}ms
-                call pacing. Automatically falls back to{' '}
-                <span className="font-mono text-slate-200">{GEMINI_MODELS.fallbackGeneration}</span>{' '}
-                with backoff on 429/permission/billing errors.
+                call pacing. Uses exponential backoff on RPM 429s and never switches models
+                automatically.
               </p>
             </div>
             <button
@@ -266,9 +333,10 @@ export function SettingsModal() {
                   Live Generation &amp; Embedding Probe
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
-                  Sends one minimal test request to{' '}
-                  <span className="font-mono text-slate-300">{workspace.selectedModel}</span> and
-                  one to <span className="font-mono text-slate-300">{GEMINI_MODELS.embedding}</span>.
+                  Sends one minimal test request to active model{' '}
+                  <span className="font-mono text-slate-200">{workspace.selectedModel}</span> and
+                  one to <span className="font-mono text-slate-200">{GEMINI_MODELS.embedding}</span>
+                  {' '}(no automatic model switching).
                 </div>
               </div>
               <button

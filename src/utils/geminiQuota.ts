@@ -368,13 +368,8 @@ export function getModelsUsedBySelection(
   options?: { includeLiteJudge?: boolean; includeEmbedding?: boolean },
 ): string[] {
   const models = new Set<string>();
-  const clean = modelOrAlias?.trim();
-  if (clean === GEMINI_MODELS.hybridMode) {
-    models.add(GEMINI_MODELS.generation);
-    models.add(GEMINI_MODELS.lite);
-  } else {
-    models.add(resolveApiModelId(clean, GEMINI_MODELS.generation));
-  }
+  const resolved = resolveApiModelId(modelOrAlias, GEMINI_MODELS.generation);
+  models.add(resolved);
   if (options?.includeLiteJudge) {
     models.add(GEMINI_MODELS.lite);
   }
@@ -414,7 +409,7 @@ export function getSystemCheckModels(
     case 8:
       return getModelsUsedBySelection(selectedModel, { includeLiteJudge: true });
     case 10:
-      return [GEMINI_MODELS.fallbackGeneration, GEMINI_MODELS.embedding];
+      return [resolveApiModelId(selectedModel, GEMINI_MODELS.generation)];
     default:
       return getModelsUsedBySelection(selectedModel);
   }

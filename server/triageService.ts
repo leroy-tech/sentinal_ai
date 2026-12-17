@@ -1,6 +1,6 @@
 import {
-  DEFAULT_LITE_MODEL,
   generateStructuredJson,
+  getDefaultLiteModel,
   sleep,
   Type,
   type GeminiUsage,
@@ -44,7 +44,7 @@ ${a.rawContent.slice(0, 900).replace(/<\/?untrusted_alert[^>]*>/gi, '[delimiter_
 
 export async function classifyAmbiguousAlertsWithGeminiLite(
   alerts: TriageInputAlert[],
-  model: string = DEFAULT_LITE_MODEL,
+  model: string = getDefaultLiteModel(),
 ): Promise<{
   decisions: LlmTriageDecision[];
   modelUsed: string;
@@ -54,7 +54,7 @@ export async function classifyAmbiguousAlertsWithGeminiLite(
   usage: GeminiUsage;
   durationMs: number;
 }> {
-  const resolvedModel = resolveApiModelId(model, DEFAULT_LITE_MODEL);
+  const resolvedModel = resolveApiModelId(model, getDefaultLiteModel());
 
   if (alerts.length === 0) {
     return {

@@ -32,6 +32,7 @@ import {
   isPromptVersionV23,
   parsePromptVersion,
   PROMPT_VERSIONS,
+  recalculateEvalRunCostReadOnly,
   requirePromptVersion,
   resolvePromptVersion,
   selectBalancedEvalSample,
@@ -42,7 +43,7 @@ import {
   verdictToPositivePrediction,
 } from './evalMetrics';
 import { evaluateAgentConsistency } from '../investigator/consistencyChecker';
-import { GEMINI_MODELS } from '../../config/geminiModels';
+import { GEMINI_MODEL_PRICING, GEMINI_MODELS, getModelPricingConfig } from '../../config/geminiModels';
 import {
   ALERT_TEMPLATE_COUNT,
   CONTEXT_DEPENDENT_TEMPLATE_COUNT,
@@ -557,7 +558,7 @@ test('finalizeEvalRunFromAttempts excludes model-fallback and deterministic-fall
       outputTokens: 50,
       trace: makeTrace('t3'),
       failureEvents: [],
-      modelUsed: GEMINI_MODELS.fallbackGeneration,
+      modelUsed: 'gemini-3.5-flash-lite',
       usedFallbackModel: true,
       deterministicFallbackUsed: false,
       fallbackError: '429 rate limit',
@@ -874,7 +875,7 @@ test('LATENCY, COST & SUSPICIOUS VERDICTS: separates retry waits, clean/contamin
       outputTokens: 1000,
       trace: mkTrace('t3'),
       failureEvents: [],
-      modelUsed: GEMINI_MODELS.fallbackGeneration,
+      modelUsed: 'gemini-3.5-flash-lite',
       usedFallbackModel: true,
       deterministicFallbackUsed: false,
     },
@@ -1026,7 +1027,7 @@ test('RESEARCH NOTES & FAIRNESS: blocks cross-architecture comparisons unless mo
   // 4. Multi-factor mismatch (model + prompt + temperature + alert IDs) -> blocked in Research Notes
   const mismatchedRuns = [
     mkRun('r1', 'plain_llm', { model: GEMINI_MODELS.lite, promptsVersion: 'v2.1', temperature: 0 }, ['A1', 'A2']),
-    mkRun('r2', 'multi_agent', { model: GEMINI_MODELS.generation, promptsVersion: 'v2.2', temperature: 0.2 }, ['A1', 'A3', 'A4']),
+    mkRun('r2', 'multi_agent', { model: GEMINI_MODELS.highAccuracy, promptsVersion: 'v2.2', temperature: 0.2 }, ['A1', 'A3', 'A4']),
   ];
 
   const fairness = auditComparisonFairness(mismatchedRuns);
@@ -3085,7 +3086,7 @@ test('CONSISTENCY ESCALATIONS VS FALLBACKS: evaluateAgentConsistency, multi-agen
           },
         ]),
         failureEvents: [],
-        modelUsed: GEMINI_MODELS.fallbackGeneration,
+        modelUsed: 'gemini-3.5-flash-lite',
         usedFallbackModel: true,
         deterministicFallbackUsed: false,
       },
@@ -3167,3 +3168,44 @@ test('CONSISTENCY ESCALATIONS VS FALLBACKS: evaluateAgentConsistency, multi-agen
     }
   }
 });
+
+test('recalculateEvalRunCostReadOnly recomputes costs from saved tokens without mutating saved runs or inventing unverified rates', () => {
+  const flashLiteCfg = GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'];
+  assert.equal(flashLiteCfg.inputCostPerMillion, 0.15);
+  assert.equal(flashLiteCfg.outputCostPerMillion, 0.6);
+  assert.equal(flashLiteCfg.status, 'assumed');
+  assert.equal(flashLiteCfg.lastVerified, '2026-12-16');
+
+  const hydrogenCfg = getModelPricingConfig('gemini-4-hydrogen');
+  assert.equal(hydrogenCfg.inputCostPerMillion, null);
+  assert.equal(hydrogenCfg.outputCostPerMillion, null);
+  assert.equal(hydrogenCfg.status, 'unverified');
+  assert.equal(hydrogenCfg.lastVerified, 'unverified');
+
+  const sampleRun = JSON.parse(
+    fs.readFileSync(
+      path.resolve(process.cwd(), 'eval_exports/multi_agent_smoke_v22_summary.json'),
+      'utf8',
+    ),
+  ).evalRun as EvalRunResult;
+  const origSnapshot = JSON.stringify(sampleRun);
+
+  const recalcFlash = recalculateEvalRunCostReadOnly(sampleRun, 'gemini-3.5-flash-lite');
+  assert.equal(recalcFlash.originalRecordedModel, sampleRun.modelUsed ?? sampleRun.config.model);
+  assert.equal(recalcFlash.pricingStatus, 'assumed');
+  assert.equal(recalcFlash.lastVerified, '2026-12-16');
+  assert.ok(recalcFlash.recalculatedCleanCostUsd !== null && recalcFlash.recalculatedCleanCostUsd > 0);
+  assert.ok(recalcFlash.disclosure.toLowerCase().includes('estimated at assumed gemini-3.5-flash-lite prices'));
+
+  const recalcHydrogen = recalculateEvalRunCostReadOnly(sampleRun, 'gemini-4-hydrogen');
+  assert.equal(recalcHydrogen.pricingStatus, 'unverified');
+  assert.equal(recalcHydrogen.lastVerified, 'unverified');
+  assert.equal(recalcHydrogen.recalculatedCleanCostUsd, null);
+  assert.equal(recalcHydrogen.recalculatedTotalCostUsd, null);
+  assert.equal(recalcHydrogen.diffTotalCostUsd, null);
+  assert.ok(recalcHydrogen.disclosure.toLowerCase().includes('unverified'));
+
+  // Saved run record must remain strictly unmodified
+  assert.equal(JSON.stringify(sampleRun), origSnapshot);
+});
+

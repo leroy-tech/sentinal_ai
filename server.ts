@@ -8,28 +8,32 @@ import {
   assertGlobalDailyBudgetNotExceeded,
   classifyGeminiErrorMessage,
   DEFAULT_EMBEDDING_MODEL,
-  DEFAULT_FALLBACK_MODEL,
-  DEFAULT_LITE_MODEL,
-  DEFAULT_REASONING_MODEL,
   embedTexts,
   GeminiClientError,
   generateStructuredJson,
+  getDefaultLiteModel,
+  getDefaultReasoningModel,
   getGeminiQuotaTelemetry,
   isGeminiConfigured,
   syncServerModelUsedCalls,
   Type,
 } from './server/geminiClient.ts';
 import {
-  clampModelInput,
   extractClientIp,
   findOversizedKnowledgeDoc,
   INPUT_LIMITS,
   redactSensitiveSecrets,
   SlidingWindowRateLimiter,
 } from './server/abuseProtection.ts';
-import { extractGemini429Details } from './src/utils/geminiQuota.ts';
-import { getPacificDateKey } from './src/utils/geminiQuota.ts';
-import { GEMINI_RATE_LIMITS, resolveApiModelId } from './src/config/geminiModels.ts';
+import { extractGemini429Details, getPacificDateKey } from './src/utils/geminiQuota.ts';
+import {
+  GEMINI_MODEL_PRICING,
+  GEMINI_RATE_LIMITS,
+  HIGH_ACCURACY_GENERATION_MODEL,
+  isAllowedGenerationModel,
+  resolveApiModelId,
+  validateEnvGenerationModel,
+} from './src/config/geminiModels.ts';
 import { analyzeRawAlertWithGemini } from './server/analyzerService.ts';
 import {
   classifyAmbiguousAlertsWithGeminiLite,
@@ -130,7 +134,35 @@ function resolveApiErrorStatus(err: unknown): number {
   return 500;
 }
 
+function resolveValidatedRouteModel(
+  rawModel: unknown,
+  defaultModel: string = getDefaultReasoningModel(),
+): string {
+  if (rawModel === undefined || rawModel === null) {
+    return defaultModel;
+  }
+  if (typeof rawModel !== 'string') {
+    throw new GeminiClientError('Model parameter must be a string.', 400, false);
+  }
+  const trimmed = rawModel.trim();
+  if (!trimmed) {
+    return defaultModel;
+  }
+  const resolved = trimmed === 'hybrid-flash-lite' ? defaultModel : trimmed;
+  if (!isAllowedGenerationModel(resolved)) {
+    throw new GeminiClientError(
+      `Invalid model "${trimmed}". Allowed generation models: gemini-3.5-flash-lite, gemini-4-hydrogen.`,
+      400,
+      false,
+    );
+  }
+  return resolved;
+}
+
 async function startServer() {
+  // Validate GEMINI_MODEL strictly on startup (throws clear error if set to unsupported model)
+  validateEnvGenerationModel(process.env.GEMINI_MODEL, 'GEMINI_MODEL');
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
@@ -194,16 +226,19 @@ async function startServer() {
   const baselineRegistry = createFullSentinelToolRegistry();
 
   app.get('/api/health', (_req, res) => {
+    const defaultGenModel = getDefaultReasoningModel();
     res.json({
       status: 'ok',
       service: 'SentinelAI',
       geminiConfigured: isGeminiConfigured(),
       models: {
-        reasoning: DEFAULT_REASONING_MODEL,
-        lite: DEFAULT_LITE_MODEL,
-        fallbackGeneration: DEFAULT_FALLBACK_MODEL,
+        reasoning: defaultGenModel,
+        defaultGeneration: defaultGenModel,
+        lite: getDefaultLiteModel(),
+        highAccuracy: HIGH_ACCURACY_GENERATION_MODEL,
         embedding: DEFAULT_EMBEDDING_MODEL,
       },
+      modelPricing: GEMINI_MODEL_PRICING,
       rateLimits: GEMINI_RATE_LIMITS,
       quotaTelemetry: getGeminiQuotaTelemetry(),
       registeredTools: baselineRegistry.listMetadata().map((t) => ({
@@ -235,7 +270,17 @@ async function startServer() {
       });
       return;
     }
-    const model = clampModelInput(req.body?.model, DEFAULT_REASONING_MODEL);
+    let model: string;
+    try {
+      model = resolveValidatedRouteModel(req.body?.model, getDefaultReasoningModel());
+    } catch (err) {
+      res.status(resolveApiErrorStatus(err)).json({
+        ok: false,
+        errorCode: 'INVALID_MODEL',
+        error: formatSafeErrorMessage(err, 'Invalid model selection.'),
+      });
+      return;
+    }
     const quotaTelemetry = syncServerModelUsedCalls(model, rawUsed);
     res.json({ ok: true, quotaTelemetry });
   });
@@ -259,7 +304,7 @@ async function startServer() {
         return;
       }
 
-      const model = clampModelInput(req.body?.model, DEFAULT_REASONING_MODEL);
+      const model = resolveValidatedRouteModel(req.body?.model, getDefaultReasoningModel());
 
       const result = await analyzeRawAlertWithGemini({ rawContent, model });
       res.json({ ok: true, ...result });
@@ -292,7 +337,7 @@ async function startServer() {
         return;
       }
 
-      const model = clampModelInput(req.body?.model, DEFAULT_LITE_MODEL);
+      const model = resolveValidatedRouteModel(req.body?.model, getDefaultLiteModel());
 
       const batch = alerts;
       const oversized = batch.find(
@@ -357,7 +402,7 @@ async function startServer() {
         alertId: body.alertId?.trim().slice(0, 64) || `ALT-${Date.now().toString().slice(-4)}`,
         title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
         rawContent,
-        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        model: body.model ? resolveValidatedRouteModel(body.model, getDefaultReasoningModel()) : undefined,
         promptsVersion,
         securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
         caseDatabase: Array.isArray(body.caseDatabase)
@@ -431,7 +476,7 @@ async function startServer() {
           alertId: body.alertId?.trim().slice(0, 64) || `ALT-${Date.now().toString().slice(-4)}`,
           title: (body.title?.trim() || 'Security Incident Investigation').slice(0, INPUT_LIMITS.maxTitleChars),
           rawContent,
-          model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+          model: body.model ? resolveValidatedRouteModel(body.model, getDefaultReasoningModel()) : undefined,
           promptsVersion,
           securityMode: body.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened',
           caseDatabase: Array.isArray(body.caseDatabase)
@@ -541,7 +586,7 @@ async function startServer() {
         req.body?.rerankMode === 'llm_gemini'
           ? req.body.rerankMode
           : 'score_hybrid';
-      const model = clampModelInput(req.body?.model, DEFAULT_LITE_MODEL);
+      const model = resolveValidatedRouteModel(req.body?.model, getDefaultLiteModel());
 
       const securityMode: SecurityTestMode =
         req.body?.securityMode === 'vulnerable' ? 'vulnerable' : 'hardened';
@@ -596,7 +641,7 @@ async function startServer() {
 
       const rerankMode: Exclude<RerankMode, 'none'> =
         req.body?.rerankMode === 'llm_gemini' ? 'llm_gemini' : 'score_hybrid';
-      const model = clampModelInput(req.body?.model, DEFAULT_LITE_MODEL);
+      const model = resolveValidatedRouteModel(req.body?.model, getDefaultLiteModel());
 
       const result = await runRagQualityBenchmark({
         rawDocuments,
@@ -648,7 +693,7 @@ async function startServer() {
           ? (body.runs as ReturnType<typeof loadSecurityLabState>['runs'])
           : state.runs;
       const activeMode: SecurityTestMode = body.activeMode === 'vulnerable' ? 'vulnerable' : 'hardened';
-      const selectedModel = clampModelInput(body.selectedModel, DEFAULT_LITE_MODEL);
+      const selectedModel = resolveValidatedRouteModel(body.selectedModel, getDefaultLiteModel());
       const rawDate =
         typeof body.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.dateStr)
           ? body.dateStr
@@ -724,7 +769,7 @@ async function startServer() {
         categories,
         payloadIds,
         target,
-        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        model: body.model ? resolveValidatedRouteModel(body.model, getDefaultReasoningModel()) : undefined,
         temperature:
           typeof body.temperature === 'number' && Number.isFinite(body.temperature)
             ? body.temperature
@@ -791,7 +836,7 @@ async function startServer() {
         payload,
         mode,
         executionMode,
-        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        model: body.model ? resolveValidatedRouteModel(body.model, getDefaultReasoningModel()) : undefined,
         temperature:
           typeof body.temperature === 'number' && Number.isFinite(body.temperature)
             ? body.temperature
@@ -872,7 +917,7 @@ async function startServer() {
             ? body.architectures
             : ['plain_llm', 'single_agent', 'multi_agent'],
         samplePreset,
-        model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+        model: body.model ? resolveValidatedRouteModel(body.model, getDefaultReasoningModel()) : undefined,
         promptsVersion,
         chunkSize: body.chunkSize,
         temperature: body.temperature,
@@ -957,6 +1002,7 @@ async function startServer() {
 
       const judgeResult = await scoreOutputsWithJudge({
         outcomes,
+        model: req.body?.model ? resolveValidatedRouteModel(req.body.model, getDefaultLiteModel()) : undefined,
         sampleSize,
         temperature,
         callDelayMs,
@@ -1048,7 +1094,7 @@ async function startServer() {
               ? body.architectures
               : ['plain_llm', 'single_agent', 'multi_agent'],
           samplePreset,
-          model: body.model ? clampModelInput(body.model, DEFAULT_REASONING_MODEL) : undefined,
+          model: body.model ? resolveValidatedRouteModel(body.model, getDefaultReasoningModel()) : undefined,
           promptsVersion,
           chunkSize: body.chunkSize,
           temperature: body.temperature,
@@ -1093,11 +1139,34 @@ async function startServer() {
   app.post('/api/gemini/health-check', guardLiveGeminiRoute, async (req, res) => {
     const checkedAt = new Date().toISOString();
     const geminiConfigured = isGeminiConfigured();
-    const model = resolveApiModelId(
-      clampModelInput(req.body?.model, DEFAULT_REASONING_MODEL),
-      DEFAULT_REASONING_MODEL,
-    );
     const embeddingModel = DEFAULT_EMBEDDING_MODEL;
+    let model: string;
+    try {
+      model = resolveApiModelId(
+        resolveValidatedRouteModel(req.body?.model, getDefaultReasoningModel()),
+        getDefaultReasoningModel(),
+      );
+    } catch (err) {
+      const requested = typeof req.body?.model === 'string' ? req.body.model.trim() : String(req.body?.model ?? '');
+      const msg = formatSafeErrorMessage(err, 'Invalid generation model.');
+      res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_MODEL',
+        geminiConfigured,
+        checkedAt,
+        error: msg,
+        generation: {
+          ok: false,
+          model: requested || getDefaultReasoningModel(),
+          requestedModel: requested || getDefaultReasoningModel(),
+          usedFallbackModel: false,
+          latencyMs: 0,
+          error: msg,
+        },
+        embedding: { ok: false, model: embeddingModel, latencyMs: 0, error: msg },
+      });
+      return;
+    }
 
     if (!geminiConfigured) {
       const msg =
@@ -1107,7 +1176,7 @@ async function startServer() {
         geminiConfigured: false,
         checkedAt,
         error: msg,
-        generation: { ok: false, model, requestedModel: model, latencyMs: 0, error: msg },
+        generation: { ok: false, model, requestedModel: model, usedFallbackModel: false, latencyMs: 0, error: msg },
         embedding: { ok: false, model: embeddingModel, latencyMs: 0, error: msg },
       });
       return;

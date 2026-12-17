@@ -91,6 +91,11 @@ export function MultiAgentInvestigatorView() {
   const [selectedModel, setSelectedModel] = useState(
     workspace.selectedModel || GEMINI_MODELS.generation,
   );
+  useEffect(() => {
+    if (workspace.selectedModel) {
+      setSelectedModel(workspace.selectedModel);
+    }
+  }, [workspace.selectedModel]);
   const [selectedPromptsVersion, setSelectedPromptsVersion] =
     useState<PromptVersionId | ''>('');
   const [pendingLiveConfirmCase, setPendingLiveConfirmCase] = useState<{
@@ -718,13 +723,17 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                         <span>Status: {activeCase.status.replace('_', ' ')}</span>
                         <span aria-hidden="true">·</span>
                         <span>Analyst Decision: {activeCase.analystDecision}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-slate-300">
+                          Model: {activeCase.modelUsed ?? displayedReport?.modelUsed ?? selectedModel}
+                        </span>
                         {linkedTrace && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono tabular-nums text-slate-300">
                               {(linkedTrace.totalDurationMs / 1000).toFixed(1)}s ·{' '}
                               {linkedTrace.totalInputTokens + linkedTrace.totalOutputTokens} tokens · $
-                              {linkedTrace.estimatedCostUsd.toFixed(4)}
+                              {linkedTrace.estimatedCostUsd.toFixed(4)} (est. assumed prices)
                             </span>
                           </>
                         )}
@@ -891,6 +900,9 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                             </div>
 
                             <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-400">
+                              <span className="px-1.5 py-0.5 rounded bg-[#0B1120] border border-slate-800 text-slate-300">
+                                {activeCase.modelUsed ?? displayedReport?.modelUsed ?? selectedModel}
+                              </span>
                               <span className="inline-flex items-center gap-1">
                                 <Clock className="w-3 h-3" aria-hidden="true" />
                                 {step.durationMs}ms
@@ -1077,6 +1089,9 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                             fallback model ({displayedReport.modelUsed})
                           </span>
                         )}
+                        <span className="px-2 py-0.5 rounded border border-slate-700 bg-[#0B1120] text-slate-200 text-[10px] font-mono">
+                          Model: {displayedReport.modelUsed ?? activeCase.modelUsed ?? selectedModel}
+                        </span>
                         <span className="px-2 py-0.5 rounded border border-slate-700 bg-[#0B1120] text-slate-300 text-[10px] font-mono">
                           {displayedReport.promptsVersion ?? 'unspecified'}
                         </span>

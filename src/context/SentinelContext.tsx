@@ -59,10 +59,23 @@ export interface ServerHealthStatus {
   geminiConfigured: boolean;
   models: {
     reasoning: string;
+    defaultGeneration?: string;
     lite?: string;
-    fallbackGeneration?: string;
+    highAccuracy?: string;
     embedding: string;
   };
+  modelPricing?: Record<
+    string,
+    {
+      model: string;
+      label: string;
+      inputCostPerMillion: number | null;
+      outputCostPerMillion: number | null;
+      status: 'assumed' | 'unverified';
+      lastVerified: string;
+      note: string;
+    }
+  >;
   rateLimits?: typeof GEMINI_RATE_LIMITS;
   quotaTelemetry?: GeminiQuotaTelemetry;
   registeredTools: Array<{
@@ -203,6 +216,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   const liveWorkspaceCacheRef = useRef<SentinelWorkspaceState>(createInitialWorkspaceState());
   const demoRagCacheRef = useRef<RagChatMessage[]>(initialDemoRagMessages);
   const liveRagCacheRef = useRef<RagChatMessage[]>([]);
+  const serverDefaultAppliedRef = useRef(false);
 
   const [serverHealth, setServerHealth] = useState<ServerHealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -366,6 +380,22 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         syncQuotaFromStorage();
       }
       setServerHealth(data);
+      const serverDefaultModel = data.models?.defaultGeneration || data.models?.reasoning;
+      if (!serverDefaultAppliedRef.current && serverDefaultModel) {
+        serverDefaultAppliedRef.current = true;
+        demoWorkspaceCacheRef.current = {
+          ...demoWorkspaceCacheRef.current,
+          selectedModel: serverDefaultModel,
+        };
+        liveWorkspaceCacheRef.current = {
+          ...liveWorkspaceCacheRef.current,
+          selectedModel: serverDefaultModel,
+        };
+        setWorkspace((prev) => ({
+          ...prev,
+          selectedModel: serverDefaultModel,
+        }));
+      }
       return data;
     } catch (err) {
       const message = formatFriendlyApiError(err, 'Backend health check');

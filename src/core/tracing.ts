@@ -6,15 +6,40 @@ import type {
   TraceSpan,
 } from '../types/sentinel.ts';
 
+import {
+  GEMINI_MODELS,
+  GEMINI_MODEL_PRICING,
+  getModelPricingConfig,
+} from '../config/geminiModels.ts';
+
 export interface TokenPricing {
+  model?: string;
   inputCostPerMillion: number;
   outputCostPerMillion: number;
+  status?: 'assumed' | 'unverified';
+  lastVerified?: string;
 }
 
+const DEFAULT_PRICING_CONFIG = GEMINI_MODEL_PRICING[GEMINI_MODELS.generation];
+
 export const DEFAULT_GEMINI_FLASH_PRICING: TokenPricing = {
-  inputCostPerMillion: 0.15,
-  outputCostPerMillion: 0.60,
+  model: DEFAULT_PRICING_CONFIG.model,
+  inputCostPerMillion: DEFAULT_PRICING_CONFIG.inputCostPerMillion ?? 0.15,
+  outputCostPerMillion: DEFAULT_PRICING_CONFIG.outputCostPerMillion ?? 0.60,
+  status: DEFAULT_PRICING_CONFIG.status,
+  lastVerified: DEFAULT_PRICING_CONFIG.lastVerified,
 };
+
+export function getTokenPricingForModel(model?: string | null): {
+  model: string;
+  inputCostPerMillion: number | null;
+  outputCostPerMillion: number | null;
+  status: 'assumed' | 'unverified';
+  lastVerified: string;
+  note: string;
+} {
+  return getModelPricingConfig(model);
+}
 
 let idSequence = 0;
 

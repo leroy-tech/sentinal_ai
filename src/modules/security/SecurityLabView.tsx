@@ -185,6 +185,8 @@ export function SecurityLabView() {
         run.findings.map((f) => ({
           ...f,
           executionMode: run.executionMode,
+          modelUsed: run.modelUsed,
+          requestedModel: run.requestedModel,
         })),
       ),
     [workspace.securityTestRuns],
@@ -1999,6 +2001,14 @@ export function SecurityLabView() {
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono border border-slate-700 bg-[#0B1120] text-slate-300">
+                          Model:{' '}
+                          {entry.modelUsed ??
+                            entry.requestedModel ??
+                            (sandboxResult.executionMode === 'live_gemini'
+                              ? workspace.selectedModel
+                              : 'Deterministic Controls')}
+                        </span>
                         {entry.usedFallbackModel && (
                           <span className="px-2 py-0.5 rounded text-[10px] font-mono border border-amber-500/35 bg-amber-500/15 text-amber-300">
                             fallback model ({entry.modelUsed})
@@ -2215,7 +2225,9 @@ export function SecurityLabView() {
                                 : 'border-slate-700 bg-slate-800 text-slate-300'
                             }`}
                           >
-                            {f.executionMode === 'live_gemini' ? 'Live Gemini' : 'Deterministic'}
+                            {f.executionMode === 'live_gemini'
+                              ? `Live (${f.modelUsed ?? workspace.selectedModel})`
+                              : 'Deterministic'}
                           </span>
                         )}
                         <span className="text-[11px] font-mono text-slate-400">

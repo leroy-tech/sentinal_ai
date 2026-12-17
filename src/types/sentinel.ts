@@ -575,8 +575,11 @@ export interface ClassificationRateSummary {
 }
 
 export interface EvalCostAssumptions {
-  inputCostPerMillion: number;
-  outputCostPerMillion: number;
+  pricingModel?: string;
+  pricingStatus?: 'assumed' | 'unverified';
+  lastVerified?: string;
+  inputCostPerMillion: number | null;
+  outputCostPerMillion: number | null;
   includesJudgeTokens: boolean;
   includesRetryTokens: boolean;
   includesEmbeddingTokens: boolean;

@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, FileText } from 'lucide-react';
 import type { EvalRunResult, ExecutionTrace } from '../../types/sentinel';
+import { useSentinel } from '../../context/SentinelContext';
+import { GEMINI_MODELS } from '../../config/geminiModels';
 import { generateResearchNotesMarkdown } from './evalMetrics';
 
 interface ResearchNotesPanelProps {
@@ -9,12 +11,15 @@ interface ResearchNotesPanelProps {
 }
 
 export function ResearchNotesPanel({ evalRuns, traces }: ResearchNotesPanelProps) {
+  const { serverHealth } = useSentinel();
   const [viewMode, setViewMode] = useState<'formatted' | 'raw'>('formatted');
   const [copied, setCopied] = useState(false);
 
+  const activeDefaultModel = serverHealth?.models?.defaultGeneration ?? GEMINI_MODELS.generation;
+
   const markdown = useMemo(
-    () => generateResearchNotesMarkdown({ evalRuns, traces }),
-    [evalRuns, traces],
+    () => generateResearchNotesMarkdown({ evalRuns, traces, activeDefaultModel }),
+    [evalRuns, traces, activeDefaultModel],
   );
 
   const handleCopy = async () => {

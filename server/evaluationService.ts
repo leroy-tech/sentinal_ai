@@ -1,11 +1,11 @@
 import type { Content, FunctionDeclaration, Schema } from '@google/genai';
 import {
-  DEFAULT_LITE_MODEL,
-  DEFAULT_REASONING_MODEL,
   formatCompactGeminiError,
   GeminiClientError,
   generateFunctionCallingTurn,
   generateStructuredJson,
+  getDefaultLiteModel,
+  getDefaultReasoningModel,
   isInvalidKeyOrMissingKeyError,
   type RetryTelemetryRef,
   sleep,
@@ -13,8 +13,8 @@ import {
   Type,
 } from './geminiClient.ts';
 import {
-  GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
+  getModelPricingConfig,
   resolveApiModelId,
 } from '../src/config/geminiModels.ts';
 import {
@@ -375,7 +375,7 @@ async function runPlainLlmAlertEval(params: {
   fallbackError?: string;
 }> {
   const { alert, model, temperature, pricing } = params;
-  const effectiveModel = resolveApiModelId(model, DEFAULT_REASONING_MODEL);
+  const effectiveModel = resolveApiModelId(model, getDefaultReasoningModel());
   const recorder = new TraceRecorder(pricing);
   const trace = recorder.createTrace({
     label: `Plain LLM · ${alert.id}`,
@@ -557,7 +557,7 @@ async function runSingleAgentAlertEval(params: {
 }> {
   const { alert, model, promptsVersion, temperature, caseDatabase, knowledgeDocs, pricing } = params;
   // Pin strictly to the selected evaluation model for fair comparison across architectures
-  const effectiveToolModel = resolveApiModelId(model, DEFAULT_REASONING_MODEL);
+  const effectiveToolModel = resolveApiModelId(model, getDefaultReasoningModel());
   const resolvedPromptsVersion = requirePromptVersion(promptsVersion, 'single-agent evaluation');
   const useV23Prompts = isPromptVersionV23(resolvedPromptsVersion);
 
@@ -847,6 +847,7 @@ export async function scoreOutputsWithJudge(params: {
     explanation: string;
     contaminated?: boolean;
   }>;
+  model?: string;
   temperature: number;
   callDelayMs: number;
   sampleSize?: number;
@@ -861,7 +862,7 @@ export async function scoreOutputsWithJudge(params: {
   judgeOutputTokens: number;
   judgeCostUsd: number;
 }> {
-  const judgeModel = DEFAULT_LITE_MODEL;
+  const judgeModel = resolveApiModelId(params.model, getDefaultLiteModel());
   const eligible = params.outcomes.filter((o) => !o.contaminated);
   const targetN = Math.max(1, Math.min(eligible.length, Math.round(params.sampleSize ?? 10)));
   if (eligible.length === 0) {
@@ -1000,7 +1001,7 @@ export async function runEvaluationSuite(
       ? request.architectures
       : ['plain_llm', 'single_agent', 'multi_agent'];
 
-  const requestedModel = request.model?.trim() || DEFAULT_REASONING_MODEL;
+  const requestedModel = resolveApiModelId(request.model?.trim(), getDefaultReasoningModel());
   const promptsVersion = parsePromptVersion(request.promptsVersion);
   if (!promptsVersion) {
     throw new GeminiClientError(
@@ -1034,11 +1035,16 @@ export async function runEvaluationSuite(
   const callDelayMs = bounds.callDelayMs;
   const enableJudge = Boolean(request.enableJudge) && !request.skipJudge;
   const judgeSampleSize = Math.max(1, Math.min(64, Math.round(request.judgeSampleSize ?? 10)));
+  const modelPricingCfg = getModelPricingConfig(requestedModel);
   const pricing = {
     inputCostPerMillion:
-      request.inputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
+      typeof request.inputCostPerMillion === 'number'
+        ? request.inputCostPerMillion
+        : (modelPricingCfg.inputCostPerMillion ?? 0),
     outputCostPerMillion:
-      request.outputCostPerMillion ?? DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion,
+      typeof request.outputCostPerMillion === 'number'
+        ? request.outputCostPerMillion
+        : (modelPricingCfg.outputCostPerMillion ?? 0),
   };
 
   onEvent?.({
@@ -1263,7 +1269,7 @@ export async function runEvaluationSuite(
       ? {
           scores: undefined,
           sampleCount: 0,
-          judgeModel: DEFAULT_LITE_MODEL,
+          judgeModel: requestedModel,
           judgeInputTokens: 0,
           judgeOutputTokens: 0,
           judgeCostUsd: 0,
@@ -1274,6 +1280,7 @@ export async function runEvaluationSuite(
             verdict: r.verdict,
             explanation: r.explanation,
           })),
+          model: requestedModel,
           temperature,
           callDelayMs,
           sampleSize: judgeSampleSize,

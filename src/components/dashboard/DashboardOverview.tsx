@@ -13,6 +13,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useSentinel } from '../../context/SentinelContext';
+import { getModelPricingConfig, isHighAccuracyModel } from '../../config/geminiModels';
 import type { Severity } from '../../types/sentinel';
 import { SeverityBadge, getSeverityBarClass } from '../common/SeverityBadge';
 
@@ -47,6 +48,15 @@ export function DashboardOverview() {
     workspace.alerts.some((a) => a.isRecordedDemo) ||
     workspace.cases.some((c) => c.isRecordedDemo) ||
     workspace.evalRuns.some((r) => r.isRecordedDemo);
+
+  const latestEvalModel =
+    workspace.evalRuns[0]?.modelUsed ??
+    workspace.evalRuns[0]?.config.model ??
+    workspace.selectedModel;
+  const latestEvalModelForPricing =
+    workspace.evalRuns[0]?.config.model ??
+    latestEvalModel.replace(/\s*\(Recorded Demo\)\s*$/i, '');
+  const latestEvalPricing = getModelPricingConfig(latestEvalModelForPricing);
 
   return (
     <div className="space-y-6">
@@ -131,6 +141,7 @@ export function DashboardOverview() {
           </div>
           <span className="font-mono text-slate-300 tabular-nums whitespace-nowrap">
             Active Model: {workspace.selectedModel}
+            {isHighAccuracyModel(workspace.selectedModel) ? ' (High-accuracy opt-in)' : ''}
           </span>
         </div>
       </section>
@@ -164,7 +175,14 @@ export function DashboardOverview() {
           </div>
           <div className="mt-2 text-xs text-slate-400 tabular-nums">
             Avg latency {metrics.avgLatencyMs !== null ? `${metrics.avgLatencyMs}ms` : '—'} · Avg cost{' '}
-            {metrics.avgCostUsd !== null ? `$${metrics.avgCostUsd.toFixed(4)}` : '—'}
+            {metrics.avgCostUsd !== null ? `$${metrics.avgCostUsd.toFixed(4)}` : '—'}{' '}
+            <span className="text-[11px] text-slate-500">
+              (model <span className="font-mono text-slate-400">{latestEvalModel}</span> ·{' '}
+              {latestEvalPricing.status === 'assumed'
+                ? 'estimated at assumed prices'
+                : 'pricing unverified'}
+              )
+            </span>
           </div>
         </div>
 
@@ -288,7 +306,12 @@ export function DashboardOverview() {
                       <td className="py-2.5 pr-4">
                         <SeverityBadge severity={c.severity} />
                       </td>
-                      <td className="py-2.5 pr-4 text-slate-300">{c.verdict ?? 'Pending'}</td>
+                      <td className="py-2.5 pr-4 text-slate-300">
+                        <div>{c.verdict ?? 'Pending'}</div>
+                        <div className="text-[10px] font-mono text-slate-500">
+                          {c.modelUsed ?? workspace.selectedModel}
+                        </div>
+                      </td>
                       <td className="py-2.5 text-right text-xs text-slate-300 capitalize">
                         {c.analystDecision}
                       </td>

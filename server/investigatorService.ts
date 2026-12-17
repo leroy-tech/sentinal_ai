@@ -1,11 +1,10 @@
 import type { Content, FunctionDeclaration, Schema } from '@google/genai';
 import {
-  DEFAULT_LITE_MODEL,
-  DEFAULT_REASONING_MODEL,
   formatCompactGeminiError,
   GeminiClientError,
   generateFunctionCallingTurn,
   generateStructuredJson,
+  getDefaultReasoningModel,
   isInvalidKeyOrMissingKeyError,
   isTemporaryServerStageError,
   type RetryTelemetryRef,
@@ -14,8 +13,8 @@ import {
   Type,
 } from './geminiClient.ts';
 import {
-  GEMINI_MODELS,
   GEMINI_RATE_LIMITS,
+  HIGH_ACCURACY_GENERATION_MODEL,
   resolveApiModelId,
 } from '../src/config/geminiModels.ts';
 import { TraceRecorder } from '../src/core/tracing.ts';
@@ -841,17 +840,11 @@ export async function runMultiAgentInvestigation(
   onEvent?: (event: InvestigatorStreamEvent) => void,
 ): Promise<InvestigatorRunResult> {
   const investigationStart = Date.now();
-  const requestedModel = request.model?.trim() || DEFAULT_REASONING_MODEL;
-  const isAllDeep =
-    requestedModel === 'gemini-4-hydrogen-deep' ||
-    requestedModel === GEMINI_MODELS.generation;
-  const isAllLite = requestedModel === DEFAULT_LITE_MODEL;
-  const primaryModel = isAllLite ? DEFAULT_LITE_MODEL : resolveApiModelId(requestedModel, DEFAULT_REASONING_MODEL);
-  const specialistModel = request.pinSingleModel
-    ? primaryModel
-    : isAllDeep
-      ? DEFAULT_REASONING_MODEL
-      : DEFAULT_LITE_MODEL;
+  const defaultModel = getDefaultReasoningModel();
+  const requestedModel = resolveApiModelId(request.model?.trim(), defaultModel);
+  const isHighAccuracy = requestedModel === HIGH_ACCURACY_GENERATION_MODEL;
+  const primaryModel = requestedModel;
+  const specialistModel = primaryModel;
 
   const securityMode: SecurityTestMode = request.securityMode ?? 'hardened';
   const promptsVersion = parsePromptVersion(request.promptsVersion);
@@ -863,7 +856,7 @@ export async function runMultiAgentInvestigation(
     );
   }
   const maxTurns = request.maxToolTurnsPerAgent ?? 4;
-  const timeoutMs = request.agentTimeoutMs ?? (isAllDeep ? 22000 : 15000);
+  const timeoutMs = request.agentTimeoutMs ?? (isHighAccuracy ? 22000 : 15000);
   const temperature = request.temperature;
   const caseDatabase = request.caseDatabase ?? [];
   const knowledgeDocs = request.knowledgeDocs ?? [];

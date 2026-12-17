@@ -371,7 +371,7 @@ export function AlertQueueView() {
             </span>
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Sparkles className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-              <span>{isDemoMode ? 'Recorded Demo Triage' : 'Gemini Lite Ambiguity Pass'}</span>
+              <span>{isDemoMode ? 'Recorded Demo Triage' : `Ambiguity Pass (${GEMINI_MODELS.lite})`}</span>
             </span>
           </div>
         </div>
@@ -728,7 +728,7 @@ export function AlertQueueView() {
                             >
                               <span>
                                 {alert.triageSource === 'gemini_lite'
-                                  ? 'Live Gemini Lite'
+                                  ? `Live (${alert.triageModelUsed ?? GEMINI_MODELS.lite})`
                                   : 'Deterministic Rules'}
                               </span>
                               {alert.usedFallbackModel && <span>· fallback model</span>}
@@ -821,7 +821,7 @@ export function AlertQueueView() {
                         >
                           {selectedAlert.triageSource === 'gemini_lite'
                             ? selectedAlert.usedFallbackModel
-                              ? `fallback model (${selectedAlert.triageModelUsed ?? GEMINI_MODELS.fallbackGeneration})`
+                              ? `fallback model (${selectedAlert.triageModelUsed ?? 'unknown'})`
                               : `Live Gemini (${selectedAlert.triageModelUsed ?? GEMINI_MODELS.lite})`
                             : 'Deterministic Rules'}
                         </span>

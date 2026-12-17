@@ -15,11 +15,23 @@ import {
   buildSecurityAssessmentMarkdown,
 } from '../modules/security/securityControls.ts';
 import { STRIDE_THREAT_MODEL } from '../modules/security/strideModel.ts';
+import { GEMINI_MODELS, getModelPricingConfig } from '../config/geminiModels.ts';
 
 export interface PortfolioResultsBundle {
   exportedAt: string;
   platform: 'SentinelAI';
   appMode: AppMode;
+  activeDefaultModel: string;
+  selectedModel: string;
+  embeddingModel: string;
+  pricingAssumption: {
+    model: string;
+    status: 'assumed' | 'unverified';
+    lastVerified: string;
+    inputCostPerMillion: number | null;
+    outputCostPerMillion: number | null;
+    disclosure: string;
+  };
   disclaimer: string;
   provenance: {
     hasRecordedDemoResults: boolean;
@@ -61,13 +73,18 @@ export function buildPortfolioResultsBundle(params: {
   } = params;
 
   const latestByArchitecture = getLatestByArchitecture(evalRuns);
-  const researchNotesMarkdown = generateResearchNotesMarkdown({ evalRuns, traces });
+  const researchNotesMarkdown = generateResearchNotesMarkdown({
+    evalRuns,
+    traces,
+    activeDefaultModel: GEMINI_MODELS.generation,
+  });
   const assessmentMarkdown = buildSecurityAssessmentMarkdown({
     runs: securityTestRuns,
     strideThreats: STRIDE_THREAT_MODEL,
     activeMode: securityMode,
     selectedModel,
   });
+  const pricingCfg = getModelPricingConfig(selectedModel);
 
   const hasRecordedDemoResults =
     evalRuns.some((r) => Boolean(r.isRecordedDemo)) ||
@@ -82,6 +99,20 @@ export function buildPortfolioResultsBundle(params: {
     exportedAt: new Date().toISOString(),
     platform: 'SentinelAI',
     appMode,
+    activeDefaultModel: GEMINI_MODELS.generation,
+    selectedModel,
+    embeddingModel: GEMINI_MODELS.embedding,
+    pricingAssumption: {
+      model: pricingCfg.model,
+      status: pricingCfg.status,
+      lastVerified: pricingCfg.lastVerified,
+      inputCostPerMillion: pricingCfg.inputCostPerMillion,
+      outputCostPerMillion: pricingCfg.outputCostPerMillion,
+      disclosure:
+        pricingCfg.status === 'assumed'
+          ? `Costs estimated at assumed ${pricingCfg.model} prices (last verified ${pricingCfg.lastVerified}).`
+          : `Pricing for ${pricingCfg.model} is unverified (last verified: ${pricingCfg.lastVerified}).`,
+    },
     disclaimer:
       'Educational prototype. Synthetic data and simulated threat intelligence. A human analyst must verify all results.',
     provenance: {
@@ -128,7 +159,7 @@ export function buildPortfolioResultsMarkdown(params: {
     ? [
         '## RAG Retrieval Quality Summary',
         '',
-        `- **Source**: ${bundle.ragBenchmark.isRecordedDemo ? 'Recorded demo data' : 'Live run'}`,
+        `- **Source**: ${bundle.ragBenchmark.isRecordedDemo ? 'Recorded demo data' : 'Live run'} · **Model**: \`${bundle.ragBenchmark.model}\` · **Embedding**: \`${GEMINI_MODELS.embedding}\``,
         '| Chunk Size | Reranking | Hit@1 | Hit@3 | MRR |',
         '| ---: | --- | ---: | ---: | ---: |',
         ...bundle.ragBenchmark.results.map(
@@ -146,6 +177,8 @@ export function buildPortfolioResultsMarkdown(params: {
     '',
     `- **Exported At:** ${bundle.exportedAt}`,
     `- **Active Mode:** ${bundle.appMode === 'demo' ? 'Demo mode (Recorded demo data)' : 'Live mode'}`,
+    `- **Active Default Generation Model:** \`${bundle.activeDefaultModel}\` (Configured session model: \`${bundle.selectedModel}\`; Embedding: \`${bundle.embeddingModel}\`)`,
+    `- **Pricing Disclosure:** ${bundle.pricingAssumption.disclosure}`,
     `- **Data Provenance:** ${provenanceLabel}`,
     '',
     '---',

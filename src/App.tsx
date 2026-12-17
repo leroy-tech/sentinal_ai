@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ShieldAlert, X } from 'lucide-react';
+import { Lock, ShieldAlert, X } from 'lucide-react';
 import { SentinelProvider, useSentinel } from './context/SentinelContext';
+import { LIVE_MODE_PRIVACY_NOTICE } from './config/geminiModels';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { SettingsModal } from './components/layout/SettingsModal';
@@ -73,6 +74,18 @@ function SentinelShell() {
             </span>
           ) : null}
         </div>
+
+        {/* Live-Mode Privacy Notice (displayed whenever Live mode is active) */}
+        {!isDemoMode && (
+          <div
+            role="note"
+            aria-label="Live mode data privacy notice"
+            className="bg-sky-950/60 border-b border-sky-500/30 px-4 sm:px-6 py-2 text-xs text-sky-100 flex items-center gap-2"
+          >
+            <Lock className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+            <span>{LIVE_MODE_PRIVACY_NOTICE}</span>
+          </div>
+        )}
 
         {notification && (
           <div

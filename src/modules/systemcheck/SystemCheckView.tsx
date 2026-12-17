@@ -404,7 +404,7 @@ export function SystemCheckView() {
   const requestRunSingle = (checkNumber: number) => {
     const meta = SYSTEM_CHECK_QUOTA_META.find((m) => m.number === checkNumber);
     const estCalls = getCheckEstimatedCalls(checkNumber);
-    const usesLiveGemini = ![1, 2, 4, 9].includes(checkNumber);
+    const usesLiveGemini = Boolean(meta?.requiresLiveKey);
 
     if (isDemoMode && usesLiveGemini) {
       const msg = `Demo mode active: Check #${checkNumber} (${meta?.title ?? 'Live probe'}) spends Gemini quota and is paused. Switch to Live mode to execute it.`;
@@ -500,8 +500,8 @@ export function SystemCheckView() {
           <div className="mt-4 px-4 py-3 rounded-lg bg-sky-500/10 border border-sky-500/35 text-xs text-sky-200 flex flex-wrap items-center justify-between gap-3">
             <div>
               <strong className="font-semibold text-sky-100">Demo mode active:</strong>{' '}
-              Deterministic checks (#1, #2, #4, #9) can run at 0 quota cost. Live Gemini probes
-              (#3, #5–#8, #10) are paused so visitors never spend API quota.
+              Deterministic checks (#1, #2, #4, #9, #10) can run at 0 quota cost. Live Gemini probes
+              (#3, #5–#8) are paused so visitors never spend API quota.
             </div>
             <button
               type="button"
@@ -721,14 +721,14 @@ export function SystemCheckView() {
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
             <strong className="text-slate-200">Estimate (this app only):</strong> Counts every
-            Gemini HTTP attempt from this server (including retries, fallback calls, health checks,
+            Gemini HTTP attempt from this server (including retries, health checks,
             judge calls, and failed requests) per model and resets at midnight Pacific time.{' '}
             <strong className="text-slate-200">
               Google&apos;s rate-limit page is the source of truth
             </strong>
             , because other apps or sessions in the same Google project share the quota. Checks #1,
-            #2, #4, #9 make 0 live calls; #3 (~14), #5 (~20), #6 (~4), #7 (~7 / 0 cached), #8
-            (~12), and #10 (~2) warn if &gt;80% of remaining budget.
+            #2, #4, #9, #10 make 0 live calls; #3 (~14), #5 (~20), #6 (~4), #7 (~7 / 0 cached),
+            and #8 (~12) warn if &gt;80% of remaining budget.
           </p>
         </div>
 
