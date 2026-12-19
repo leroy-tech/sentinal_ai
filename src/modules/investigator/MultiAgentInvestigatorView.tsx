@@ -94,6 +94,7 @@ export function MultiAgentInvestigatorView() {
     localTools,
     setActiveRoute,
     openTraceInEvaluator,
+    getLiveRequestHeaders,
   } = useSentinel();
 
   const [activeTab, setActiveTab] = useState<'workspace' | 'agents_tools'>('workspace');
@@ -240,7 +241,10 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
       }
       const res = await fetch('/api/investigator/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({
           caseId: targetCase.id,
           alertId: targetCase.alertId,
@@ -344,9 +348,9 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 shrink-0">
-            {(isDemoMode || workspace.cases.some((c) => c.isRecordedDemo)) && (
-              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300 font-medium">
-                Recorded demo data
+            {(isDemoMode || workspace.cases.some((c) => c.isIllustrativeSample || c.isRecordedDemo)) && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-200 font-medium">
+                Illustrative sample
               </span>
             )}
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
@@ -772,8 +776,12 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                         <span
                           className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
                             (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
-                            'recorded_demo' || activeCase.isRecordedDemo
-                              ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                              'illustrative_sample' ||
+                            activeCase.isIllustrativeSample ||
+                            (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
+                              'recorded_demo' ||
+                            activeCase.isRecordedDemo
+                              ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
                               : (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
                                   'mixed_fallback'
                                 ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
@@ -781,8 +789,12 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                           }`}
                         >
                           {(activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
-                          'recorded_demo' || activeCase.isRecordedDemo
-                            ? 'Recorded demo data'
+                            'illustrative_sample' ||
+                          activeCase.isIllustrativeSample ||
+                          (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
+                            'recorded_demo' ||
+                          activeCase.isRecordedDemo
+                            ? 'Illustrative sample'
                             : (activeCase.executionOrigin ?? displayedReport?.executionOrigin) ===
                                 'mixed_fallback'
                               ? `Mixed Fallback (${activeCase.fallbackCount ?? displayedReport?.fallbackCount ?? 1})`
@@ -1086,17 +1098,21 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                         {displayedReport.executionOrigin && (
                           <span
                             className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                              displayedReport.executionOrigin === 'illustrative_sample' ||
+                              displayedReport.isIllustrativeSample ||
                               displayedReport.executionOrigin === 'recorded_demo' ||
                               displayedReport.isRecordedDemo
-                                ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                                ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
                                 : displayedReport.executionOrigin === 'mixed_fallback'
                                   ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                                   : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                             }`}
                           >
-                            {displayedReport.executionOrigin === 'recorded_demo' ||
+                            {displayedReport.executionOrigin === 'illustrative_sample' ||
+                            displayedReport.isIllustrativeSample ||
+                            displayedReport.executionOrigin === 'recorded_demo' ||
                             displayedReport.isRecordedDemo
-                              ? 'Recorded demo data'
+                              ? 'Illustrative sample'
                               : displayedReport.executionOrigin === 'mixed_fallback'
                                 ? `Mixed Fallback (${displayedReport.fallbackCount ?? 1})`
                                 : 'Live Gemini'}

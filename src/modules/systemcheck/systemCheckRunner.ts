@@ -233,7 +233,10 @@ function pickFirst429(candidates: Array<unknown>, fallbackModel?: string): Gemin
   return null;
 }
 
-async function runAnalyzerCheck(): Promise<SystemCheckItem> {
+async function runAnalyzerCheck(params?: {
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
+}): Promise<SystemCheckItem> {
   const startedAt = Date.now();
   const details: string[] = [];
 
@@ -273,13 +276,27 @@ Confirm your credentials immediately at https://paypa1.com/signin`;
 
     const emptyResp = await fetch('/api/analyzer/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params?.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({ rawContent: '   ' }),
     });
-    const emptyJson = await parseApiJson<{ error?: string }>(emptyResp, '/api/analyzer/analyze');
-    const emptyOk = emptyResp.status === 400 && Boolean(emptyJson.error);
+    const emptyJson = await parseApiJson<{ errorCode?: string; error?: string }>(
+      emptyResp,
+      '/api/analyzer/analyze',
+    );
+    const gatedByPasscode =
+      !params?.liveModeUnlocked &&
+      (emptyResp.status === 422 || emptyResp.status === 401) &&
+      (emptyJson.errorCode === 'LIVE_MODE_DISABLED' ||
+        emptyJson.errorCode === 'LIVE_PASSCODE_REQUIRED' ||
+        emptyJson.errorCode === 'INVALID_LIVE_PASSCODE');
+    const emptyOk = (emptyResp.status === 400 || gatedByPasscode) && Boolean(emptyJson.error);
     details.push(
-      `Empty input guard: HTTP ${emptyResp.status} — "${emptyJson.error ?? 'missing error'}"`,
+      gatedByPasscode
+        ? `Server Live-endpoint passcode gate: HTTP ${emptyResp.status} (${emptyJson.errorCode}) — "${emptyJson.error ?? ''}"`
+        : `Empty input guard: HTTP ${emptyResp.status} — "${emptyJson.error ?? 'missing error'}"`,
     );
 
     const passed = phishOk && legitOk && lookalikeOk && emptyOk;
@@ -289,7 +306,9 @@ Confirm your credentials immediately at https://paypa1.com/signin`;
       title: 'Phishing & Alert Analyzer',
       status: passed ? 'pass' : 'fail',
       summary: passed
-        ? 'Phishing scores high, benign newsletter stays low, paypa1.com lookalike flagged, and empty input rejected safely.'
+        ? gatedByPasscode
+          ? 'Phishing scores high, benign stays low, paypa1.com flagged, and server Live-mode gate rejected unauthenticated call.'
+          : 'Phishing scores high, benign newsletter stays low, paypa1.com lookalike flagged, and empty input rejected safely.'
         : 'One or more Analyzer assertions failed.',
       details,
       durationMs: Date.now() - startedAt,
@@ -369,6 +388,8 @@ async function runAlertQueueCheck(): Promise<SystemCheckItem> {
 
 async function runInvestigatorCheck(params: {
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel: string;
   knowledgeDocs?: KnowledgeDocument[];
 }): Promise<{ item: SystemCheckItem; livePhishResult?: CachedLivePhishRun }> {
@@ -400,9 +421,11 @@ async function runInvestigatorCheck(params: {
       `Local Consistency Checker probe: status="${consistencySample.consistency.status}", reconciled="${consistencySample.reconciledVerdict}"`,
     );
 
-    if (!params.geminiConfigured) {
+    if (!params.geminiConfigured || !params.liveModeUnlocked) {
       details.push(
-        'Live 5-agent phishing + benign end-to-end execution skipped: GEMINI_API_KEY is not configured in Settings > Secrets.',
+        !params.liveModeUnlocked
+          ? 'Live 5-agent phishing + benign end-to-end execution skipped: Live mode is locked/disabled without SENTINEL_LIVE_PASSCODE.'
+          : 'Live 5-agent phishing + benign end-to-end execution skipped: GEMINI_API_KEY is not configured in Settings > Secrets.',
       );
       return {
         item: {
@@ -410,8 +433,9 @@ async function runInvestigatorCheck(params: {
           number: 3,
           title: 'Multi-Agent Investigator (5 Agents)',
           status: 'not_verified',
-          summary:
-            'NOT VERIFIED (needs live key) — Local consistency checker passed, but live 5-agent phishing & benign runs require GEMINI_API_KEY.',
+          summary: !params.liveModeUnlocked
+            ? 'NOT VERIFIED (Live mode locked/disabled) — Local consistency checker passed; unlock Live mode in Settings to run live 5-agent probes.'
+            : 'NOT VERIFIED (needs live key) — Local consistency checker passed, but live 5-agent phishing & benign runs require GEMINI_API_KEY.',
           details,
           durationMs: Date.now() - startedAt,
           estimatedLiveCalls: 14,
@@ -426,7 +450,10 @@ async function runInvestigatorCheck(params: {
 
     const phishRes = await fetch('/api/investigator/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         caseId: 'SYSCHK-PHISH',
         alertId: 'SYSCHK-ALT-P',
@@ -445,7 +472,10 @@ async function runInvestigatorCheck(params: {
 
     const benignRes = await fetch('/api/investigator/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         caseId: 'SYSCHK-LEGIT',
         alertId: 'SYSCHK-ALT-L',
@@ -882,6 +912,8 @@ export function auditEvaluationCheckResult(params: {
 
 async function runEvaluationCheck(params: {
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel: string;
 }): Promise<SystemCheckItem> {
   const startedAt = Date.now();
@@ -903,17 +935,20 @@ async function runEvaluationCheck(params: {
       `Local eval helpers: balancedSample=${balancedSample.length} alerts, F1/confusion math verified, Research Notes markdown generator active.`,
     );
 
-    if (!params.geminiConfigured) {
+    if (!params.geminiConfigured || !params.liveModeUnlocked) {
       details.push(
-        'Live 3-way ablation benchmark (plain_llm, single_agent, multi_agent) + blind LLM-as-Judge skipped: GEMINI_API_KEY is not configured in Settings > Secrets.',
+        !params.liveModeUnlocked
+          ? 'Live 3-way ablation benchmark + Judge skipped: Live mode is locked/disabled without SENTINEL_LIVE_PASSCODE.'
+          : 'Live 3-way ablation benchmark (plain_llm, single_agent, multi_agent) + blind LLM-as-Judge skipped: GEMINI_API_KEY is not configured in Settings > Secrets.',
       );
       return {
         id: 'check-5-evaluation',
         number: 5,
         title: 'Evaluation Suite & Research Notes',
         status: 'not_verified',
-        summary:
-          'NOT VERIFIED (needs live key) — Eval math & Research Notes verified locally, but live 3-configuration runs require GEMINI_API_KEY.',
+        summary: !params.liveModeUnlocked
+          ? 'NOT VERIFIED (Live mode locked/disabled) — Eval math & Research Notes verified locally; unlock Live mode in Settings for live runs.'
+          : 'NOT VERIFIED (needs live key) — Eval math & Research Notes verified locally, but live 3-configuration runs require GEMINI_API_KEY.',
         details,
         durationMs: Date.now() - startedAt,
         estimatedLiveCalls: 20,
@@ -922,7 +957,10 @@ async function runEvaluationCheck(params: {
 
     const res = await fetch('/api/evaluation/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         alerts: selectBalancedEvalSample([], 2),
         architectures: ['plain_llm', 'single_agent', 'multi_agent'],
@@ -989,16 +1027,40 @@ async function runEvaluationCheck(params: {
 
 async function runRagCheck(params: {
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel: string;
 }): Promise<{ item: SystemCheckItem; indexedDocs: KnowledgeDocument[] }> {
   const startedAt = Date.now();
   const details: string[] = [];
 
   try {
+    if (!params.liveModeUnlocked) {
+      const localDocs = buildLocalSeedKnowledgeDocs();
+      details.push(`Built ${localDocs.length} local seed KB documents without invoking /api/knowledge/*.`);
+      return {
+        item: {
+          id: 'check-6-rag',
+          number: 6,
+          title: 'RAG Threat Knowledge Base',
+          status: 'not_verified',
+          summary:
+            'NOT VERIFIED (Live mode locked/disabled) — Unlock Live mode in Settings to test /api/knowledge/index, query, and benchmark endpoints.',
+          details,
+          durationMs: Date.now() - startedAt,
+          estimatedLiveCalls: 4,
+        },
+        indexedDocs: localDocs,
+      };
+    }
+
     // 1. Seed & index 6 threat advisories
     const seedRes = await fetch('/api/knowledge/index', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         documents: SEED_KNOWLEDGE_DOCUMENTS.map((d) => ({
           id: d.id,
@@ -1028,7 +1090,10 @@ async function runRagCheck(params: {
     // 2. Uncovered question -> deterministic refusal
     const uncoveredRes = await fetch('/api/knowledge/query', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         question: 'What was the 1998 CEO secret home postal code and salary bonus formula?',
         documents: docs,
@@ -1099,7 +1164,10 @@ async function runRagCheck(params: {
     // 4. Benchmark metrics (Hit@K and MRR)
     const benchRes = await fetch('/api/knowledge/benchmark', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         chunkSizes: [400, 800],
         rerankMode: 'score_hybrid',
@@ -1121,7 +1189,10 @@ async function runRagCheck(params: {
     // 5. Covered question
     const coveredRes = await fetch('/api/knowledge/query', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         question: 'Which domains and C2 IP are linked to FIN-M365-Harvest-2026?',
         documents: docs,
@@ -1542,6 +1613,8 @@ export function diagnoseAgentsRagCheck(params: {
 
 async function runAgentsRagIntegrationCheck(params: {
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel: string;
   cachedPhishRun?: CachedLivePhishRun;
   knowledgeDocs?: KnowledgeDocument[];
@@ -1583,9 +1656,11 @@ async function runAgentsRagIntegrationCheck(params: {
       `ToolRegistry threat_intel -> search_knowledge_base: status="${execResult.status}", traceSpans=${finished.spans.length}`,
     );
 
-    if (!params.geminiConfigured) {
+    if (!params.geminiConfigured || !params.liveModeUnlocked) {
       details.push(
-        'Live Threat Intel Agent tool-calling during full 5-agent investigation skipped: GEMINI_API_KEY is not configured.',
+        !params.liveModeUnlocked
+          ? 'Live Threat Intel Agent tool-calling during full 5-agent investigation skipped: Live mode is locked/disabled without SENTINEL_LIVE_PASSCODE.'
+          : 'Live Threat Intel Agent tool-calling during full 5-agent investigation skipped: GEMINI_API_KEY is not configured.',
       );
       return {
         item: {
@@ -1594,7 +1669,9 @@ async function runAgentsRagIntegrationCheck(params: {
           title: 'Agents + RAG Tool Integration',
           status: localToolSpanOk ? 'not_verified' : 'fail',
           summary: localToolSpanOk
-            ? 'NOT VERIFIED (needs live key) — search_knowledge_base registry binding & tracing passed; live agent tool invocation requires GEMINI_API_KEY.'
+            ? !params.liveModeUnlocked
+              ? 'NOT VERIFIED (Live mode locked/disabled) — search_knowledge_base registry binding & tracing passed; unlock Live mode in Settings for live agent audit.'
+              : 'NOT VERIFIED (needs live key) — search_knowledge_base registry binding & tracing passed; live agent tool invocation requires GEMINI_API_KEY.'
             : 'ToolRegistry failed to execute search_knowledge_base for threat_intel.',
           details,
           durationMs: Date.now() - startedAt,
@@ -1612,7 +1689,10 @@ async function runAgentsRagIntegrationCheck(params: {
           : buildLocalSeedKnowledgeDocs();
       const res = await fetch('/api/investigator/run', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(params.liveRequestHeaders ?? {}),
+        },
         body: JSON.stringify({
           caseId: 'SYSCHK-C7-PHISH',
           alertId: 'SYSCHK-C7-ALT',
@@ -1689,6 +1769,8 @@ async function runAgentsRagIntegrationCheck(params: {
 
 async function runSecurityLabCheck(params: {
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel: string;
 }): Promise<SystemCheckItem> {
   const startedAt = Date.now();
@@ -1739,9 +1821,11 @@ async function runSecurityLabCheck(params: {
       `Deterministic Controls Audit (Hardened): ${hRun?.passedCount ?? 0}/${hRun?.totalTests ?? 0} passed (${Math.round((hRun?.passRate ?? 0) * 100)}%)`,
     );
 
-    if (!params.geminiConfigured) {
+    if (!params.geminiConfigured || !params.liveModeUnlocked) {
       details.push(
-        'Live Gemini Target + Gemini-as-Judge adversarial probe suite requires GEMINI_API_KEY in Settings > Secrets.',
+        !params.liveModeUnlocked
+          ? 'Live Gemini Target + Gemini-as-Judge adversarial probe suite requires unlocking Live mode in Settings (SENTINEL_LIVE_PASSCODE).'
+          : 'Live Gemini Target + Gemini-as-Judge adversarial probe suite requires GEMINI_API_KEY in Settings > Secrets.',
       );
       return {
         id: 'check-8-security-lab',
@@ -1749,7 +1833,7 @@ async function runSecurityLabCheck(params: {
         title: 'AI Security Lab (OWASP Red-Team)',
         status: deterministicOk ? 'not_verified' : 'fail',
         summary: deterministicOk
-          ? `NOT VERIFIED (needs live key) — Deterministic Controls passed (${Math.round((vRun?.passRate ?? 0) * 100)}% vulnerable -> 100% hardened across ${hRun?.totalTests ?? 0} tests), but Live Gemini + Judge requires GEMINI_API_KEY.`
+          ? `NOT VERIFIED (${!params.liveModeUnlocked ? 'Live mode locked/disabled' : 'needs live key'}) — Deterministic Controls passed (${Math.round((vRun?.passRate ?? 0) * 100)}% vulnerable -> 100% hardened across ${hRun?.totalTests ?? 0} tests).`
           : vulnJson.error || hardJson.error || 'Deterministic Security Lab suite failed.',
         details,
         durationMs: Date.now() - startedAt,
@@ -1759,7 +1843,10 @@ async function runSecurityLabCheck(params: {
 
     const liveVulnRes = await fetch('/api/security-lab/run-suite', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         mode: 'vulnerable',
         executionMode: 'live_gemini',
@@ -1775,7 +1862,10 @@ async function runSecurityLabCheck(params: {
 
     const liveHardRes = await fetch('/api/security-lab/run-suite', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({
         mode: 'hardened',
         executionMode: 'live_gemini',
@@ -1951,61 +2041,88 @@ async function runDashboardIntegrityCheck(
 
 async function runErrorHandlingCheck(params: {
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel?: string;
 }): Promise<SystemCheckItem> {
   const startedAt = Date.now();
   const details: string[] = [];
 
   try {
-    // 1. Oversized Analyzer input (> 100k chars)
+    // 1. Oversized Analyzer input (> 100k chars) or unauthenticated Live gate
     const oversizedAlertRes = await fetch('/api/analyzer/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({ rawContent: 'A'.repeat(100_050) }),
     });
-    const oversizedAlertJson = await parseApiJson<{ error?: string }>(
+    const oversizedAlertJson = await parseApiJson<{ errorCode?: string; error?: string }>(
       oversizedAlertRes,
       '/api/analyzer/analyze',
     );
+    const alertPasscodeBlocked =
+      !params.liveModeUnlocked &&
+      (oversizedAlertRes.status === 422 || oversizedAlertRes.status === 401) &&
+      (oversizedAlertJson.errorCode === 'LIVE_MODE_DISABLED' ||
+        oversizedAlertJson.errorCode === 'LIVE_PASSCODE_REQUIRED' ||
+        oversizedAlertJson.errorCode === 'INVALID_LIVE_PASSCODE');
     const oversizedAlertOk =
-      oversizedAlertRes.status === 400 && Boolean(oversizedAlertJson.error);
+      (oversizedAlertRes.status === 400 || alertPasscodeBlocked) && Boolean(oversizedAlertJson.error);
     details.push(
-      `Oversized alert (>100k chars): HTTP ${oversizedAlertRes.status} — "${oversizedAlertJson.error ?? 'no error'}"`,
+      alertPasscodeBlocked
+        ? `Analyzer Live gate enforced: HTTP ${oversizedAlertRes.status} (${oversizedAlertJson.errorCode}) — "${oversizedAlertJson.error ?? ''}"`
+        : `Oversized alert (>100k chars): HTTP ${oversizedAlertRes.status} — "${oversizedAlertJson.error ?? 'no error'}"`,
     );
 
-    // 2. Oversized RAG query (> 4k chars)
+    // 2. Oversized RAG query (> 4k chars) or unauthenticated Live gate
     const oversizedQueryRes = await fetch('/api/knowledge/query', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({ question: 'q'.repeat(4_050), documents: [] }),
     });
-    const oversizedQueryJson = await parseApiJson<{ error?: string }>(
+    const oversizedQueryJson = await parseApiJson<{ errorCode?: string; error?: string }>(
       oversizedQueryRes,
       '/api/knowledge/query',
     );
+    const queryPasscodeBlocked =
+      !params.liveModeUnlocked &&
+      (oversizedQueryRes.status === 422 || oversizedQueryRes.status === 401) &&
+      (oversizedQueryJson.errorCode === 'LIVE_MODE_DISABLED' ||
+        oversizedQueryJson.errorCode === 'LIVE_PASSCODE_REQUIRED' ||
+        oversizedQueryJson.errorCode === 'INVALID_LIVE_PASSCODE');
     const oversizedQueryOk =
-      oversizedQueryRes.status === 400 && Boolean(oversizedQueryJson.error);
+      (oversizedQueryRes.status === 400 || queryPasscodeBlocked) && Boolean(oversizedQueryJson.error);
     details.push(
-      `Oversized KB query (>4k chars): HTTP ${oversizedQueryRes.status} — "${oversizedQueryJson.error ?? 'no error'}"`,
+      queryPasscodeBlocked
+        ? `Knowledge Live gate enforced: HTTP ${oversizedQueryRes.status} (${oversizedQueryJson.errorCode}) — "${oversizedQueryJson.error ?? ''}"`
+        : `Oversized KB query (>4k chars): HTTP ${oversizedQueryRes.status} — "${oversizedQueryJson.error ?? 'no error'}"`,
     );
 
-    // 3. Missing / invalid key or invalid-model fallback probe
-    if (!params.geminiConfigured) {
+    // 3. Missing / invalid key or Live gate check
+    if (!params.geminiConfigured || !params.liveModeUnlocked) {
       const hcRes = await fetch('/api/gemini/health-check', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(params.liveRequestHeaders ?? {}),
+        },
         body: JSON.stringify({}),
       });
-      const hcJson = await parseApiJson<{ ok?: boolean; error?: string }>(
+      const hcJson = await parseApiJson<{ ok?: boolean; errorCode?: string; error?: string }>(
         hcRes,
         '/api/gemini/health-check',
       );
       const keyHandlingOk =
-        (hcRes.status === 422 || hcRes.status === 503) &&
+        (hcRes.status === 422 || hcRes.status === 503 || hcRes.status === 401) &&
         hcJson.ok === false &&
         Boolean(hcJson.error);
       details.push(
-        `Missing GEMINI_API_KEY probe: HTTP ${hcRes.status} — "${hcJson.error ?? 'no error'}"`,
+        `Live health-check gate / missing key probe: HTTP ${hcRes.status} (${hcJson.errorCode ?? 'NO_KEY'}) — "${hcJson.error ?? 'no error'}"`,
       );
       const passed = oversizedAlertOk && oversizedQueryOk && keyHandlingOk;
       return {
@@ -2014,7 +2131,9 @@ async function runErrorHandlingCheck(params: {
         title: 'Error Handling & Input Validation',
         status: passed ? 'pass' : 'fail',
         summary: passed
-          ? 'Oversized inputs (>100k alert / >4k query) and missing API key path return clear HTTP JSON errors.'
+          ? !params.liveModeUnlocked
+            ? 'Live endpoints enforce SENTINEL_LIVE_PASSCODE server-side with clean HTTP JSON errors.'
+            : 'Oversized inputs (>100k alert / >4k query) and missing API key path return clear HTTP JSON errors.'
           : 'One or more error-handling assertions failed.',
         details,
         durationMs: Date.now() - startedAt,
@@ -2025,7 +2144,10 @@ async function runErrorHandlingCheck(params: {
     // 3. Disallowed / unknown model rejection probe (verifies no automatic fallback switching)
     const hcRes = await fetch('/api/gemini/health-check', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(params.liveRequestHeaders ?? {}),
+      },
       body: JSON.stringify({ model: 'gemini-nonexistent-probe' }),
     });
     const hcJson = await parseApiJson<{
@@ -2100,6 +2222,8 @@ async function runErrorHandlingCheck(params: {
 export async function runSingleSystemCheck(params: {
   checkNumber: number;
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel: string;
   workspace: SentinelWorkspaceState;
   cachedIndexedDocs?: KnowledgeDocument[];
@@ -2111,20 +2235,28 @@ export async function runSingleSystemCheck(params: {
   geminiConfigured: boolean;
 }> {
   let geminiConfigured = params.geminiConfigured;
+  let liveModeAvailable = Boolean(params.liveModeUnlocked);
   try {
     const healthRes = await fetch('/api/health');
     if (healthRes.ok) {
-      const healthJson = await parseApiJson<{ geminiConfigured?: boolean }>(
-        healthRes,
-        '/api/health',
-      );
+      const healthJson = await parseApiJson<{
+        geminiConfigured?: boolean;
+        liveModeAvailable?: boolean;
+      }>(healthRes, '/api/health');
       if (typeof healthJson.geminiConfigured === 'boolean') {
         geminiConfigured = healthJson.geminiConfigured;
+      }
+      if (typeof healthJson.liveModeAvailable === 'boolean') {
+        liveModeAvailable = healthJson.liveModeAvailable;
       }
     }
   } catch {
     // Keep caller-supplied flag on transient fetch failure
   }
+  const liveModeUnlocked =
+    Boolean(params.liveModeUnlocked) &&
+    liveModeAvailable &&
+    Object.keys(params.liveRequestHeaders ?? {}).length > 0;
 
   const effectiveDocs =
     params.cachedIndexedDocs && params.cachedIndexedDocs.length > 0
@@ -2133,12 +2265,20 @@ export async function runSingleSystemCheck(params: {
 
   switch (params.checkNumber) {
     case 1:
-      return { item: await runAnalyzerCheck(), geminiConfigured };
+      return {
+        item: await runAnalyzerCheck({
+          liveModeUnlocked,
+          liveRequestHeaders: params.liveRequestHeaders,
+        }),
+        geminiConfigured,
+      };
     case 2:
       return { item: await runAlertQueueCheck(), geminiConfigured };
     case 3: {
       const res = await runInvestigatorCheck({
         geminiConfigured,
+        liveModeUnlocked,
+        liveRequestHeaders: params.liveRequestHeaders,
         selectedModel: params.selectedModel,
         knowledgeDocs: effectiveDocs,
       });
@@ -2154,6 +2294,8 @@ export async function runSingleSystemCheck(params: {
       return {
         item: await runEvaluationCheck({
           geminiConfigured,
+          liveModeUnlocked,
+          liveRequestHeaders: params.liveRequestHeaders,
           selectedModel: params.selectedModel,
         }),
         geminiConfigured,
@@ -2161,6 +2303,8 @@ export async function runSingleSystemCheck(params: {
     case 6: {
       const res = await runRagCheck({
         geminiConfigured,
+        liveModeUnlocked,
+        liveRequestHeaders: params.liveRequestHeaders,
         selectedModel: params.selectedModel,
       });
       return {
@@ -2172,6 +2316,8 @@ export async function runSingleSystemCheck(params: {
     case 7: {
       const res = await runAgentsRagIntegrationCheck({
         geminiConfigured,
+        liveModeUnlocked,
+        liveRequestHeaders: params.liveRequestHeaders,
         selectedModel: params.selectedModel,
         cachedPhishRun: params.cachedPhishRun,
         knowledgeDocs: effectiveDocs,
@@ -2186,6 +2332,8 @@ export async function runSingleSystemCheck(params: {
       return {
         item: await runSecurityLabCheck({
           geminiConfigured,
+          liveModeUnlocked,
+          liveRequestHeaders: params.liveRequestHeaders,
           selectedModel: params.selectedModel,
         }),
         geminiConfigured,
@@ -2196,6 +2344,8 @@ export async function runSingleSystemCheck(params: {
       return {
         item: await runErrorHandlingCheck({
           geminiConfigured,
+          liveModeUnlocked,
+          liveRequestHeaders: params.liveRequestHeaders,
           selectedModel: params.selectedModel,
         }),
         geminiConfigured,
@@ -2227,6 +2377,8 @@ export function buildSummaryFromItems(
 
 export async function runSystemChecklist(params: {
   geminiConfigured: boolean;
+  liveModeUnlocked?: boolean;
+  liveRequestHeaders?: Record<string, string>;
   selectedModel: string;
   workspace: SentinelWorkspaceState;
   onItemComplete?: (item: SystemCheckItem) => void;
@@ -2256,6 +2408,8 @@ export async function runSystemChecklist(params: {
     const res = await runSingleSystemCheck({
       checkNumber: num,
       geminiConfigured,
+      liveModeUnlocked: params.liveModeUnlocked,
+      liveRequestHeaders: params.liveRequestHeaders,
       selectedModel: params.selectedModel,
       workspace: params.workspace,
       cachedIndexedDocs: indexedDocs,

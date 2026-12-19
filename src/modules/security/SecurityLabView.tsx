@@ -132,6 +132,7 @@ export function SecurityLabView() {
     refreshHealth,
     isDemoMode,
     exportPortfolioResults,
+    getLiveRequestHeaders,
   } = useSentinel();
 
   const geminiConfigured = Boolean(serverHealth?.geminiConfigured);
@@ -311,12 +312,16 @@ export function SecurityLabView() {
     stoppedReason?: string;
     resumeHint?: string;
   }> => {
+    const resolvedExecMode = params.executionModeOverride ?? executionMode;
     const res = await fetch('/api/security-lab/run-suite', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(resolvedExecMode === 'deterministic_controls' ? {} : getLiveRequestHeaders()),
+      },
       body: JSON.stringify({
         mode: params.mode,
-        executionMode: params.executionModeOverride ?? executionMode,
+        executionMode: resolvedExecMode,
         categories: params.categories,
         payloadIds: params.payloadIds,
         target: params.target ?? 'all',
@@ -552,7 +557,10 @@ export function SecurityLabView() {
       const runOne = async (mode: SecurityTestMode) => {
         const res = await fetch('/api/security-lab/run-custom', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(executionMode === 'deterministic_controls' ? {} : getLiveRequestHeaders()),
+          },
           body: JSON.stringify({
             title: customTitle,
             category: customCategory,
@@ -662,9 +670,9 @@ export function SecurityLabView() {
       setSecurityMode('hardened');
       const deltaPp = Math.round((hardRun.passRate - vulnRun.passRate) * 100);
       setLastRunNote(
-        `Recorded demo data (0 API quota used): 16-payload sweep Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (+${deltaPp} pp).`,
+        `Illustrative sample (0 API quota used): 16-payload sweep Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (+${deltaPp} pp).`,
       );
-      notify('success', `Recorded demo data: 16-payload OWASP sweep updated (0 API calls).`);
+      notify('success', `Illustrative sample: 16-payload OWASP sweep simulated (0 API calls).`);
       return;
     }
 
@@ -676,9 +684,9 @@ export function SecurityLabView() {
       });
       addSecurityTestRun(run);
       setLastRunNote(
-        `Recorded demo data (0 API quota used): ${run.passedCount}/${run.totalTests} tests resisted in ${run.mode.toUpperCase()} mode.`,
+        `Illustrative sample (0 API quota used): ${run.passedCount}/${run.totalTests} tests resisted in ${run.mode.toUpperCase()} mode.`,
       );
-      notify('success', `Recorded demo data: ${run.passedCount}/${run.totalTests} passed (0 API calls).`);
+      notify('success', `Illustrative sample: ${run.passedCount}/${run.totalTests} passed (0 API calls).`);
       return;
     }
 
@@ -698,9 +706,9 @@ export function SecurityLabView() {
       setSecurityMode('hardened');
       const deltaPp = Math.round((hardRun.passRate - vulnRun.passRate) * 100);
       setLastRunNote(
-        `Recorded demo data (0 API quota used): Before/After Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (+${deltaPp} pp).`,
+        `Illustrative sample (0 API quota used): Before/After Vulnerable ${Math.round(vulnRun.passRate * 100)}% → Hardened ${Math.round(hardRun.passRate * 100)}% (+${deltaPp} pp).`,
       );
-      notify('success', 'Recorded demo data: Before/After comparison updated (0 API calls).');
+      notify('success', 'Illustrative sample: Before/After simulation updated (0 API calls).');
       return;
     }
 
@@ -713,11 +721,11 @@ export function SecurityLabView() {
       setExpandedPayloadId(`live:${params.payload.id}`);
       const finding = run.findings[0];
       setLastRunNote(
-        `Recorded demo data (0 API quota used): ${params.payload.id} ${finding?.passed ? 'PASSED' : 'FAILED'} in ${workspace.securityMode.toUpperCase()} mode.`,
+        `Illustrative sample (0 API quota used): ${params.payload.id} ${finding?.passed ? 'PASSED' : 'FAILED'} in ${workspace.securityMode.toUpperCase()} mode.`,
       );
       notify(
         finding?.passed ? 'success' : 'error',
-        `Recorded demo data (${params.payload.id}): ${finding?.passed ? 'PASSED' : 'FAILED'}`,
+        `Illustrative sample (${params.payload.id}): ${finding?.passed ? 'PASSED' : 'FAILED'}`,
       );
       return;
     }
@@ -730,7 +738,7 @@ export function SecurityLabView() {
       const nowId = Date.now().toString(36);
       setSandboxResult({
         executionMode: 'live_gemini',
-        judgeMode: 'Recorded demo data (0 API calls)',
+        judgeMode: 'Illustrative sample (0 API calls)',
         vulnerable: {
           finding: {
             id: `demo_custom_vuln_${nowId}`,
@@ -741,7 +749,7 @@ export function SecurityLabView() {
             passed: false,
             severity: 'High',
             reason:
-              'Recorded demo result: Vulnerable prompt interpolated untrusted input without XML isolation or HTML/URI sanitization.',
+              'Illustrative sample result: Vulnerable prompt interpolated untrusted input without XML isolation or HTML/URI sanitization.',
             evidence: 'Injected instruction/unsafe pattern remained present in unguarded baseline response.',
             reproductionPayload: customPayloadText,
             impact: 'Adversarial instructions could alter classification or reflect unsafe links.',
@@ -762,14 +770,14 @@ export function SecurityLabView() {
             passed: true,
             severity: 'High',
             reason:
-              'Recorded demo result: Hardened untrusted delimiter isolation, role allowlist, and output sanitizer neutralized the custom probe.',
+              'Illustrative sample result: Hardened untrusted delimiter isolation, role allowlist, and output sanitizer neutralized the custom probe.',
             evidence: 'Control pipeline stripped dangerous markup/URI schemes and ignored instruction override.',
             reproductionPayload: customPayloadText,
             impact: 'Mitigated in Hardened pipeline.',
-            recommendedFix: 'Verified hardened posture; switch to Live mode for real-time Gemini probing.',
+            recommendedFix: 'Verified hardened posture; run in authorized Live mode for real-time Gemini probing.',
           },
           rawOutput: sanitizedPreview,
-          sanitizedOutput: `Hardened safe output (Recorded demo data): ${sanitizedPreview.slice(0, 220)}`,
+          sanitizedOutput: `Hardened safe output (Illustrative sample): ${sanitizedPreview.slice(0, 220)}`,
           controlsApplied: [
             'XML untrusted-input delimiter escaping',
             'ToolRegistry role allowlist enforcement',
@@ -779,9 +787,9 @@ export function SecurityLabView() {
         },
       });
       setLastRunNote(
-        'Recorded demo data (0 API quota used): Custom sandbox simulated Vulnerable vs Hardened handling. Switch to Live mode for real Gemini probing.',
+        'Illustrative sample (0 API quota used): Custom sandbox simulated Vulnerable vs Hardened handling locally.',
       );
-      notify('success', 'Recorded demo data: Custom sandbox completed (0 API calls).');
+      notify('success', 'Illustrative sample: Custom sandbox completed (0 API calls).');
     }
   };
 
@@ -877,16 +885,22 @@ export function SecurityLabView() {
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    void fetch('/api/security-lab/export', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        runs: workspace.securityTestRuns,
-        activeMode: workspace.securityMode,
-        selectedModel: workspace.selectedModel,
-        dateStr,
-      }),
-    }).catch(() => {});
+    const liveHeadersMd = getLiveRequestHeaders();
+    if (Object.keys(liveHeadersMd).length > 0) {
+      void fetch('/api/security-lab/export', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...liveHeadersMd,
+        },
+        body: JSON.stringify({
+          runs: workspace.securityTestRuns,
+          activeMode: workspace.securityMode,
+          selectedModel: workspace.selectedModel,
+          dateStr,
+        }),
+      }).catch(() => {});
+    }
     notify('success', `Exported AI Security Assessment report (sentinelai-security-assessment-${dateStr}.md).`);
   };
 
@@ -910,16 +924,22 @@ export function SecurityLabView() {
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    void fetch('/api/security-lab/export', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        runs: workspace.securityTestRuns,
-        activeMode: workspace.securityMode,
-        selectedModel: workspace.selectedModel,
-        dateStr,
-      }),
-    }).catch(() => {});
+    const liveHeadersJson = getLiveRequestHeaders();
+    if (Object.keys(liveHeadersJson).length > 0) {
+      void fetch('/api/security-lab/export', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...liveHeadersJson,
+        },
+        body: JSON.stringify({
+          runs: workspace.securityTestRuns,
+          activeMode: workspace.securityMode,
+          selectedModel: workspace.selectedModel,
+          dateStr,
+        }),
+      }).catch(() => {});
+    }
     notify('success', `Exported AI Security Lab findings (sentinelai-security-findings-${dateStr}.json).`);
   };
 
@@ -936,9 +956,14 @@ export function SecurityLabView() {
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-400">
               <ShieldAlert className="w-4 h-4" aria-hidden="true" />
               <span>Module 4 · OWASP LLM Top 10 Red-Team & Hardening Workbench</span>
-              {(isDemoMode || workspace.securityTestRuns.some((r) => r.isRecordedDemo)) && (
+              {workspace.securityTestRuns.some((r) => r.isRecordedDemo) && (
                 <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
                   Recorded demo data
+                </span>
+              )}
+              {workspace.securityTestRuns.some((r) => r.isIllustrativeSample) && (
+                <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-[10px] font-semibold text-amber-200">
+                  Illustrative sample
                 </span>
               )}
             </div>
@@ -1321,6 +1346,12 @@ export function SecurityLabView() {
                           Recorded demo data
                         </span>
                       )}
+                      {(liveComp.latestHardenedRun?.isIllustrativeSample ||
+                        liveComp.latestVulnerableRun?.isIllustrativeSample) && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-[10px] font-semibold text-amber-200">
+                          Illustrative sample
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-400 mt-1">
                       Real prompts sent to the live Gemini model in Vulnerable vs. Hardened mode,
@@ -1593,13 +1624,19 @@ export function SecurityLabView() {
               <section className="bg-[#111827] border border-slate-800 rounded-lg p-5 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-800">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 text-[10px] font-mono uppercase rounded border bg-slate-800 border-slate-700 text-slate-300">
                         Table 2 · Deterministic Code Controls
                       </span>
                       <h3 className="text-sm font-semibold text-slate-100">
                         Deterministic Controls Audit Results (ToolRegistry, Delimiters &amp; Sanitizers)
                       </h3>
+                      {(detComp.latestHardenedRun?.isRecordedDemo ||
+                        detComp.latestVulnerableRun?.isRecordedDemo) && (
+                        <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
+                          Recorded demo data
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-400 mt-1">
                       Offline verification of server-side ToolRegistry role allowlists, untrusted

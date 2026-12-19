@@ -181,11 +181,15 @@ export function TraceWaterfallPanel({
               <label htmlFor="trace-select" className="block text-[11px] font-medium text-slate-400">
                 Inspect Execution Trace ({traces.length} available)
               </label>
-              {activeTrace.isRecordedDemo && (
+              {activeTrace.isRecordedDemo ? (
                 <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
                   Recorded demo data
                 </span>
-              )}
+              ) : activeTrace.isIllustrativeSample ? (
+                <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-[10px] font-semibold text-amber-200">
+                  Illustrative sample
+                </span>
+              ) : null}
             </div>
             <select
               id="trace-select"

@@ -154,7 +154,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             }
           >
             {isDemoMode
-              ? 'Demo (Recorded)'
+              ? 'Demo Mode'
               : healthError
                 ? 'Backend Offline'
                 : serverHealth

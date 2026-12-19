@@ -40,6 +40,7 @@ export function PhishingAnalyzerView() {
     pendingAnalyzerInput,
     clearPendingAnalyzerInput,
     createCaseFromAnalyzer,
+    getLiveRequestHeaders,
   } = useSentinel();
 
   const [selectedPresetId, setSelectedPresetId] = useState<string>(SAMPLE_EMAIL_PRESETS[0].id);
@@ -152,7 +153,10 @@ export function PhishingAnalyzerView() {
     try {
       const res = await fetch('/api/analyzer/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({
           rawContent,
           model: workspace.selectedModel,
@@ -224,9 +228,9 @@ export function PhishingAnalyzerView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 shrink-0">
-            {(isDemoMode || llmResult?.isRecordedDemo) && (
-              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300 font-medium">
-                Recorded demo data
+            {(isDemoMode || llmResult?.isIllustrativeSample) && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-200 font-medium">
+                Illustrative sample
               </span>
             )}
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
@@ -235,7 +239,7 @@ export function PhishingAnalyzerView() {
             </span>
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Bot className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-              <span>{isDemoMode ? 'Recorded Demo Reasoning' : 'Gemini Structured JSON'}</span>
+              <span>{isDemoMode ? 'Illustrative Sample Reasoning' : 'Gemini Structured JSON'}</span>
             </span>
           </div>
         </div>
@@ -541,31 +545,40 @@ export function PhishingAnalyzerView() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-medium text-sky-400">
-                        {llmResult?.isRecordedDemo || llmResult?.executionOrigin === 'recorded_demo'
-                          ? 'Recorded Demo Assessment'
+                        {llmResult?.isIllustrativeSample ||
+                        llmResult?.executionOrigin === 'illustrative_sample' ||
+                        llmResult?.isRecordedDemo ||
+                        llmResult?.executionOrigin === 'recorded_demo'
+                          ? 'Illustrative Sample Assessment'
                           : 'Gemini Structured Assessment'}
                       </span>
                       <span
                         className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
-                          llmResult?.isRecordedDemo || llmResult?.executionOrigin === 'recorded_demo'
-                            ? 'border-sky-500/35 bg-sky-500/15 text-sky-300'
+                          llmResult?.isIllustrativeSample ||
+                          llmResult?.executionOrigin === 'illustrative_sample' ||
+                          llmResult?.isRecordedDemo ||
+                          llmResult?.executionOrigin === 'recorded_demo'
+                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
                             : llmResult
                               ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                               : isDemoMode
-                                ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
                                 : serverHealth?.geminiConfigured
                                   ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
                                   : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
                         }`}
                       >
                         {llmResult
-                          ? llmResult.isRecordedDemo || llmResult.executionOrigin === 'recorded_demo'
-                            ? 'Recorded demo data'
+                          ? llmResult.isIllustrativeSample ||
+                            llmResult.executionOrigin === 'illustrative_sample' ||
+                            llmResult.isRecordedDemo ||
+                            llmResult.executionOrigin === 'recorded_demo'
+                            ? 'Illustrative sample'
                             : llmResult.usedFallbackModel
                               ? 'Live Gemini · fallback model'
                               : 'Live Gemini'
                           : isDemoMode
-                            ? 'Demo mode (0 quota)'
+                            ? 'Illustrative sample (0 quota)'
                             : serverHealth?.geminiConfigured
                               ? 'Live Gemini Ready'
                               : 'Requires Live Key'}

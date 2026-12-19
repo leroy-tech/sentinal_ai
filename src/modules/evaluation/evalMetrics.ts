@@ -3301,6 +3301,42 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   lines.push(`_${SMALL_SUBSET_SIGNIFICANCE_NOTE}_`);
   lines.push('');
 
+  if (evalRuns.length > comparisonRuns.length) {
+    lines.push('### All Saved Evaluation Runs (Recorded Ablation History & Subsets)');
+    lines.push('');
+    lines.push(
+      '| Run ID | Architecture | Prompts | Model | Preset / Scope | Clean / Att. | Acc (c/t) | Prec | Rec | F1 | Cons. Esc. | Avg Lat. | Clean Cost | Judge |',
+    );
+    lines.push('| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+    for (const run of evalRuns) {
+      const m = run.metrics;
+      const cm = m.confusionMatrix;
+      const cleanN = cm.tp + cm.fp + cm.tn + cm.fn || (run.cleanCount ?? run.alertCount);
+      const correctN = cm.tp + cm.tn;
+      const totalAtt = run.totalAttemptedCount ?? run.alertCount;
+      const consEsc = getRunConsistencyEscalations(run);
+      const judgeTxt = m.judgeScores
+        ? `${((m.judgeScores.evidenceSupport + m.judgeScores.completeness + m.judgeScores.clarity) / 3).toFixed(2)}/5`
+        : run.config.enableJudge
+          ? 'Unavailable'
+          : 'Disabled (off)';
+      const presetStr = run.config.samplePreset ?? 'standard';
+      lines.push(
+        `| \`${run.id}\` | ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.promptsVersion ?? '—'}\` | \`${run.modelUsed ?? run.config.model}\` | \`${presetStr}\` | ${cleanN}/${totalAtt} | ${(m.accuracy * 100).toFixed(2)}% (${correctN}/${cleanN}) | ${(m.precision * 100).toFixed(2)}% | ${(m.recall * 100).toFixed(2)}% | ${(m.f1 * 100).toFixed(2)}% | ${consEsc} | ${m.avgLatencyMs}ms | $${(m.cleanCostUsd ?? m.totalCostUsd).toFixed(6)} | ${judgeTxt} |`,
+      );
+    }
+    lines.push('');
+  }
+
+  const multiWithAgreement = evalRuns.find((r) => r.agreementCounts);
+  if (multiWithAgreement?.agreementCounts) {
+    const ag = multiWithAgreement.agreementCounts;
+    lines.push(
+      `> **Multi-Agent Consistency Checker Breakdown (\`${multiWithAgreement.id}\`, n=${multiWithAgreement.cleanCount ?? multiWithAgreement.alertCount}):** \`agreed\`=${ag.agreed}, \`reconciled\`=${ag.reconciled}, \`escalated_disagreement\`=${ag.escalated_disagreement}${typeof ag.minor_variance === 'number' ? `, \`minor_variance\`=${ag.minor_variance}` : ''}${typeof ag.unknown === 'number' ? `, \`unknown\`=${ag.unknown}` : ''}.`,
+    );
+    lines.push('');
+  }
+
   if (matchedCohort) {
     lines.push('### Matched Alert-ID Cross-Configuration Comparison (Shared Alert IDs Only)');
     lines.push('');

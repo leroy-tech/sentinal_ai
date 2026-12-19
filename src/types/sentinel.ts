@@ -7,7 +7,8 @@ export type Verdict = 'Phishing' | 'Suspicious' | 'Legit';
 export type ExecutionOrigin =
   | 'live_gemini'
   | 'mixed_fallback'
-  | 'deterministic_fallback';
+  | 'deterministic_fallback'
+  | 'illustrative_sample';
 
 export type AppMode = 'demo' | 'live';
 
@@ -103,8 +104,9 @@ export interface LLMAnalysisResult {
   requestedModel?: string;
   usedFallbackModel?: boolean;
   fallbackError?: string;
-  executionOrigin?: 'live_gemini' | 'recorded_demo';
+  executionOrigin?: 'live_gemini' | 'recorded_demo' | 'illustrative_sample';
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export type AlertDifficulty = 'easy' | 'medium' | 'hard' | 'context-dependent';
@@ -138,6 +140,7 @@ export interface SecurityAlert {
   triageFallbackError?: string;
   caseId?: string;
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export type AgentRole =
@@ -208,7 +211,7 @@ export interface InvestigationReport {
   }>;
   riskAssessment: string;
   recommendedActions: ContainmentAction[];
-  executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo';
+  executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo' | 'illustrative_sample';
   fallbackCount?: number;
   consistencyEscalations?: number;
   deterministicFallbackUsed?: boolean;
@@ -218,6 +221,7 @@ export interface InvestigationReport {
   fallbackError?: string;
   promptsVersion?: string;
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
   stageRetryCount?: number;
   stageRetryWaitMs?: number;
   extraCalls?: number;
@@ -307,7 +311,7 @@ export interface SecurityCase {
   traceId?: string;
   deterministicAnalysis?: DeterministicAnalysisResult;
   llmAnalysis?: LLMAnalysisResult;
-  executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo';
+  executionOrigin?: 'live_gemini' | 'mixed_fallback' | 'recorded_demo' | 'illustrative_sample';
   fallbackCount?: number;
   consistencyEscalations?: number;
   modelUsed?: string;
@@ -316,6 +320,7 @@ export interface SecurityCase {
   fallbackError?: string;
   promptsVersion?: string;
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export type ToolCategory = 'local' | 'simulated_api' | 'case_db' | 'agent_handoff';
@@ -415,6 +420,7 @@ export interface ExecutionTrace {
   spans: TraceSpan[];
   failureEvents?: FailureEvent[];
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export interface KnowledgeChunk {
@@ -437,6 +443,7 @@ export interface KnowledgeDocument {
   rawText?: string;
   chunks: KnowledgeChunk[];
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export interface RagEmbeddingCacheStats {
@@ -484,9 +491,15 @@ export interface RagChatMessage {
   fallbackError?: string;
   rerankMode?: RerankMode;
   traceId?: string;
-  executionOrigin?: 'live_gemini' | 'deterministic_refusal' | 'retrieval_only_degraded' | 'recorded_demo';
+  executionOrigin?:
+    | 'live_gemini'
+    | 'deterministic_refusal'
+    | 'retrieval_only_degraded'
+    | 'recorded_demo'
+    | 'illustrative_sample';
   retrievalMethod?: 'vector' | 'lexical_fallback';
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export interface RagBenchmarkQuestion {
@@ -536,6 +549,7 @@ export interface RagBenchmarkRun {
   cacheStats?: RagEmbeddingCacheStats;
   results: RagConfigBenchmarkResult[];
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export type FailureMode =
@@ -825,6 +839,14 @@ export interface EvalRunResult {
   wallTimeMs?: number;
   freeTierMode?: boolean;
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
+  agreementCounts?: {
+    agreed: number;
+    reconciled: number;
+    escalated_disagreement: number;
+    minor_variance?: number;
+    unknown?: number;
+  };
 }
 
 export type OwaspCategory =
@@ -903,6 +925,7 @@ export interface SecurityTestRun {
   completedPayloadIds?: string[];
   remainingPayloadIds?: string[];
   isRecordedDemo?: boolean;
+  isIllustrativeSample?: boolean;
 }
 
 export interface SentinelWorkspaceState {

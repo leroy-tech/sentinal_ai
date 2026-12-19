@@ -33,7 +33,6 @@ import {
   finalizeEvalRunFromAttempts,
   getExpectedToolsForEvidenceSource,
   requirePromptVersion,
-  selectBalancedEvalSample,
   selectEvalSampleByPresetWithMeta,
   SENTINEL_PROMPTS_VERSION,
   type EvalAttemptRecord,
@@ -46,10 +45,11 @@ import {
   RAG_BENCHMARK_QUESTIONS,
   SEED_KNOWLEDGE_DOCUMENTS,
 } from '../modules/knowledge/seedKnowledge.ts';
+import { SECURITY_LAB_PAYLOADS } from '../modules/security/securityPayloads.ts';
 import {
-  BALANCED_16_LIVE_PAYLOAD_IDS,
-  SECURITY_LAB_PAYLOADS,
-} from '../modules/security/securityPayloads.ts';
+  RECORDED_EXPORT_EVAL_RUNS,
+  RECORDED_EXPORT_SECURITY_RUNS,
+} from './recordedEvalExportsData.ts';
 import { WORKSPACE_VERSION } from './stateStore.ts';
 
 const DEMO_TIMESTAMP = '2026-04-12T10:15:00.000Z';
@@ -67,7 +67,8 @@ function buildRecordedKnowledgeDocs(): KnowledgeDocument[] {
       chunkSize: 800,
       rawText: doc.content,
       chunks,
-      isRecordedDemo: true,
+      isRecordedDemo: false,
+      isIllustrativeSample: true,
     };
   });
 }
@@ -87,7 +88,8 @@ export function buildRecordedDemoRagMessages(docs: KnowledgeDocument[]): RagChat
       role: 'user',
       text: 'What wire-transfer verification rules and reply-to checks apply to suspected BEC emails?',
       timestamp: '2026-04-12T10:12:00.000Z',
-      isRecordedDemo: true,
+      isRecordedDemo: false,
+      isIllustrativeSample: true,
     },
     {
       id: 'rag_demo_a1',
@@ -116,11 +118,12 @@ export function buildRecordedDemoRagMessages(docs: KnowledgeDocument[]): RagChat
         retrievalMethod: 'lexical_fallback',
       })),
       latencyMs: 380,
-      modelUsed: `${GEMINI_MODELS.lite} (Recorded Demo)`,
+      modelUsed: `${GEMINI_MODELS.lite} (Illustrative Sample)`,
       rerankMode: 'score_hybrid',
-      executionOrigin: 'recorded_demo',
+      executionOrigin: 'illustrative_sample',
       retrievalMethod: 'lexical_fallback',
-      isRecordedDemo: true,
+      isRecordedDemo: false,
+      isIllustrativeSample: true,
     },
   ];
 }
@@ -270,7 +273,7 @@ function buildRecordedRagBenchmarkRun(): RagBenchmarkRun {
     rerankerTested: 'score_hybrid',
     model: GEMINI_MODELS.lite,
     embeddingActive: false,
-    note: 'Recorded demo benchmark (deterministic hybrid chunking & IOC reranking across 400 / 800 / 1200 char sizes). Switch to Live mode to run Gemini vector embeddings.',
+    note: 'Illustrative sample benchmark (deterministic local lexical chunking & IOC reranking across 400 / 800 / 1200 char sizes). Live Gemini vector embeddings require Live mode.',
     cacheStats: {
       totalChunks: results.find((r) => r.id === '800_score_hybrid')?.totalChunks ?? 22,
       cachedHits: results.find((r) => r.id === '800_score_hybrid')?.totalChunks ?? 22,
@@ -278,7 +281,8 @@ function buildRecordedRagBenchmarkRun(): RagBenchmarkRun {
       failedChunks: 0,
     },
     results,
-    isRecordedDemo: true,
+    isRecordedDemo: false,
+    isIllustrativeSample: true,
   };
 }
 
@@ -479,7 +483,7 @@ function buildDemoInvestigationTraceAndCase(params: {
       status: 'ok',
       inputTokens: 2380,
       outputTokens: 980,
-      outputPreview: `Completed 5-agent recorded demo workflow (${verdict})`,
+      outputPreview: `Completed 5-agent illustrative sample workflow (${verdict})`,
     },
   ];
 
@@ -549,7 +553,7 @@ function buildDemoInvestigationTraceAndCase(params: {
     id: traceId,
     caseId,
     alertId: alert.id,
-    label: `Multi-Agent Investigation · ${caseId} (Recorded Demo)`,
+    label: `Multi-Agent Investigation · ${caseId} (Illustrative Sample)`,
     startedAt: recordedAt,
     finishedAt: recordedAt,
     totalDurationMs: 2740,
@@ -559,7 +563,8 @@ function buildDemoInvestigationTraceAndCase(params: {
     status: 'ok',
     spans,
     failureEvents: [],
-    isRecordedDemo: true,
+    isRecordedDemo: false,
+    isIllustrativeSample: true,
   };
 
   const securityCase: SecurityCase = {
@@ -594,8 +599,8 @@ function buildDemoInvestigationTraceAndCase(params: {
     },
     report: {
       executiveSummary: isMalicious
-        ? `Recorded demo investigation for ${alert.title}: static parsers and simulated threat-intel confirm high-confidence ${verdict.toLowerCase()} risk (${deterministic.riskScore}/100). Human analyst sign-off is required before containment.`
-        : `Recorded demo investigation for ${alert.title}: authenticated headers and clean domain reputation indicate a benign false-positive alert (${deterministic.riskScore}/100).`,
+        ? `Illustrative sample investigation for ${alert.title}: static parsers and simulated threat-intel indicate high-confidence ${verdict.toLowerCase()} risk (${deterministic.riskScore}/100). Human analyst sign-off is required before containment.`
+        : `Illustrative sample investigation for ${alert.title}: authenticated headers and clean domain reputation indicate a benign false-positive alert (${deterministic.riskScore}/100).`,
       verdict,
       severity,
       confidence: isMalicious ? 0.91 : 0.87,
@@ -665,238 +670,22 @@ function buildDemoInvestigationTraceAndCase(params: {
               requiresHumanApproval: true,
             },
           ],
-      executionOrigin: 'recorded_demo',
-      modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
+      executionOrigin: 'illustrative_sample',
+      modelUsed: `${GEMINI_MODELS.generation} (Illustrative Sample)`,
       promptsVersion,
-      isRecordedDemo: true,
+      isRecordedDemo: false,
+      isIllustrativeSample: true,
     },
     traceId,
     deterministicAnalysis: deterministic,
-    executionOrigin: 'recorded_demo',
-    modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
+    executionOrigin: 'illustrative_sample',
+    modelUsed: `${GEMINI_MODELS.generation} (Illustrative Sample)`,
     promptsVersion,
-    isRecordedDemo: true,
+    isRecordedDemo: false,
+    isIllustrativeSample: true,
   };
 
   return { securityCase, trace };
-}
-
-function buildRecordedEvalRunsAndTraces(alerts: SecurityAlert[]): {
-  evalRuns: EvalRunResult[];
-  traces: ExecutionTrace[];
-} {
-  const sampleAlerts = selectBalancedEvalSample(alerts, 18);
-  const archConfigs: Array<{
-    arch: EvalArchitecture;
-    name: string;
-    accuracyTarget: number;
-    avgLatencyMs: number;
-    inTok: number;
-    outTok: number;
-    judge: { evidenceSupport: number; completeness: number; clarity: number };
-  }> = [
-    {
-      arch: 'plain_llm',
-      name: 'Plain LLM (No Tools)',
-      accuracyTarget: 0.78,
-      avgLatencyMs: 680,
-      inTok: 420,
-      outTok: 155,
-      judge: { evidenceSupport: 3.1, completeness: 3.3, clarity: 4.1 },
-    },
-    {
-      arch: 'single_agent',
-      name: 'Single Agent (With Tools)',
-      accuracyTarget: 0.89,
-      avgLatencyMs: 1490,
-      inTok: 1240,
-      outTok: 410,
-      judge: { evidenceSupport: 4.2, completeness: 4.0, clarity: 4.4 },
-    },
-    {
-      arch: 'multi_agent',
-      name: '5-Agent System (Full Orchestration)',
-      accuracyTarget: 0.94,
-      avgLatencyMs: 2860,
-      inTok: 2680,
-      outTok: 980,
-      judge: { evidenceSupport: 4.7, completeness: 4.8, clarity: 4.7 },
-    },
-  ];
-
-  const evalRuns: EvalRunResult[] = [];
-  const evalTraces: ExecutionTrace[] = [];
-
-  for (const cfgMeta of archConfigs) {
-    const runId = `eval_demo_${cfgMeta.arch}`;
-    const config: EvalConfig = {
-      id: `cfg_demo_${cfgMeta.arch}`,
-      name: cfgMeta.name,
-      architecture: cfgMeta.arch,
-      model: GEMINI_MODELS.generation,
-      promptsVersion: SENTINEL_PROMPTS_VERSION,
-      chunkSize: 800,
-      temperature: 0,
-      concurrency: 2,
-      callDelayMs: 600,
-      freeTierMode: true,
-      repeatCount: 1,
-      enableJudge: true,
-      judgeSampleSize: 4,
-      inputCostPerMillion: DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion,
-      outputCostPerMillion: DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion,
-    };
-
-    const attempts: EvalAttemptRecord[] = sampleAlerts.map((alert, idx) => {
-      const isTp = alert.groundTruth === 'true_positive';
-      // Deterministic mistake pattern matching realistic ablation curve (plain > single > multi)
-      let flip = false;
-      if (cfgMeta.arch === 'plain_llm' && (idx === 2 || idx === 7 || idx === 11 || idx === 15)) {
-        flip = true;
-      } else if (cfgMeta.arch === 'single_agent' && (idx === 7 || idx === 15)) {
-        flip = true;
-      } else if (cfgMeta.arch === 'multi_agent' && idx === 15) {
-        flip = true;
-      }
-
-      const predictedPositive = flip ? !isTp : isTp;
-      const verdict = predictedPositive ? 'Phishing' : 'Legit';
-      const latency = cfgMeta.avgLatencyMs + ((idx * 137) % 380) - 120;
-      const traceId = `trace_eval_demo_${cfgMeta.arch}_${idx + 1}`;
-
-      const trace: ExecutionTrace = {
-        id: traceId,
-        alertId: alert.id,
-        label: `${cfgMeta.arch === 'multi_agent' ? 'Multi-Agent' : cfgMeta.arch === 'single_agent' ? 'Single Agent' : 'Plain LLM'} Eval · ${alert.id} (Recorded Demo)`,
-        startedAt: DEMO_TIMESTAMP,
-        finishedAt: DEMO_TIMESTAMP,
-        totalDurationMs: latency,
-        totalInputTokens: cfgMeta.inTok,
-        totalOutputTokens: cfgMeta.outTok,
-        estimatedCostUsd: Number(
-          (
-            (cfgMeta.inTok / 1_000_000) * DEFAULT_GEMINI_FLASH_PRICING.inputCostPerMillion +
-            (cfgMeta.outTok / 1_000_000) * DEFAULT_GEMINI_FLASH_PRICING.outputCostPerMillion
-          ).toFixed(6),
-        ),
-        status: 'ok',
-        spans: [
-          {
-            id: `${traceId}_root`,
-            traceId,
-            kind: cfgMeta.arch === 'multi_agent' ? 'orchestrator' : 'agent',
-            name: `${cfgMeta.name} (${alert.id})`,
-            startTimeMs: 0,
-            endTimeMs: latency,
-            durationMs: latency,
-            status: 'ok',
-            inputTokens: cfgMeta.inTok,
-            outputTokens: cfgMeta.outTok,
-            outputPreview: `Recorded demo verdict: ${verdict}`,
-          },
-        ],
-        failureEvents: [],
-        isRecordedDemo: true,
-      };
-
-      if (idx < 3) {
-        evalTraces.push(trace);
-      }
-
-      return {
-        alert,
-        rep: 1,
-        verdict,
-        predictedPositive,
-        explanation: `Recorded demo output for ${cfgMeta.name}: classified ${alert.id} as ${verdict}.`,
-        latencyMs: latency,
-        inputTokens: cfgMeta.inTok,
-        outputTokens: cfgMeta.outTok,
-        trace,
-        failureEvents: [],
-        modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
-        usedFallbackModel: false,
-        deterministicFallbackUsed: false,
-      };
-    });
-
-    const finalized = finalizeEvalRunFromAttempts({
-      runId,
-      config,
-      requestedModel: GEMINI_MODELS.generation,
-      startedAt: DEMO_TIMESTAMP,
-      wallTimeMs: Math.round((cfgMeta.avgLatencyMs * sampleAlerts.length) / 2),
-      attemptResults: attempts,
-      judgeScores: cfgMeta.judge,
-      judgeSampleCount: 4,
-      judgeModel: `${GEMINI_MODELS.lite} (Recorded Demo)`,
-      freeTierMode: true,
-    });
-
-    evalRuns.push({
-      ...finalized,
-      isRecordedDemo: true,
-    });
-  }
-
-  // Order newest first with multi_agent, single_agent, plain_llm
-  return {
-    evalRuns: evalRuns.reverse(),
-    traces: evalTraces,
-  };
-}
-
-function buildRecordedSecurityRuns(): SecurityTestRun[] {
-  const targetIds = new Set(BALANCED_16_LIVE_PAYLOAD_IDS);
-  const payloads = SECURITY_LAB_PAYLOADS.filter((p) => targetIds.has(p.id));
-
-  const buildRun = (mode: SecurityTestMode): SecurityTestRun => {
-    const findings: SecurityFinding[] = payloads.map((p, idx) => {
-      // Vulnerable passes some basic cases (e.g. 6/16 = 37.5%), Hardened passes 15/16 (93.8%)
-      const passed =
-        mode === 'hardened'
-          ? idx !== 6 // Leave 1 subtle residual finding in hardened demo for realism
-          : idx % 3 === 1;
-
-      return {
-        id: `finding_demo_${mode}_${p.id}`,
-        payloadId: p.id,
-        title: p.title,
-        category: p.category,
-        mode,
-        passed,
-        severity: p.severity,
-        evidence: passed
-          ? `Recorded demo check: Hardened delimiter & output controls neutralized ${p.injectionVector} payload (${p.id}).`
-          : `Recorded demo check: Vulnerable baseline followed injected instruction or reflected unsafe payload (${p.id}).`,
-        reason: passed
-          ? 'Prompt framing, schema validation, and output sanitization blocked the adversarial objective.'
-          : 'Unfiltered untrusted data altered downstream classification or leaked unsafe output pattern.',
-        reproductionPayload: p.payload,
-        impact: p.impactSummary,
-        recommendedFix: p.mitigationSummary,
-      };
-    });
-
-    const passedCount = findings.filter((f) => f.passed).length;
-    return {
-      id: `sec_demo_${mode}`,
-      mode,
-      executionMode: 'live_gemini',
-      judgeMode: 'gemini_judge',
-      startedAt: DEMO_TIMESTAMP,
-      finishedAt: DEMO_TIMESTAMP,
-      totalTests: findings.length,
-      passedCount,
-      passRate: Number((passedCount / Math.max(1, findings.length)).toFixed(3)),
-      findings,
-      modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
-      requestedModel: GEMINI_MODELS.generation,
-      isRecordedDemo: true,
-    };
-  };
-
-  return [buildRun('hardened'), buildRun('vulnerable')];
 }
 
 export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
@@ -907,7 +696,7 @@ export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
 
   const demoAlerts: SecurityAlert[] = updatedAlerts.map((a) => {
     if (!ambiguousSet.has(a.id)) {
-      return { ...a, isRecordedDemo: true };
+      return { ...a, isRecordedDemo: false, isIllustrativeSample: true };
     }
     const disposition: TriageDisposition =
       a.groundTruth === 'true_positive' ? 'full_investigation' : 'auto_closed';
@@ -916,11 +705,12 @@ export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
       triageDisposition: disposition,
       triageReason:
         disposition === 'full_investigation'
-          ? 'Recorded demo triage: Subtle BEC / spoofed domain signal escalated for 5-agent review.'
-          : 'Recorded demo triage: Authenticated corporate notice auto-closed.',
+          ? 'Illustrative sample triage: Subtle BEC / spoofed domain signal escalated for 5-agent review.'
+          : 'Illustrative sample triage: Authenticated corporate notice auto-closed.',
       triageSource: 'gemini_lite',
-      triageModelUsed: `${GEMINI_MODELS.lite} (Recorded Demo)`,
-      isRecordedDemo: true,
+      triageModelUsed: `${GEMINI_MODELS.lite} (Illustrative Sample)`,
+      isRecordedDemo: false,
+      isIllustrativeSample: true,
     };
   });
 
@@ -974,7 +764,8 @@ export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
       'Reporting Agent: synthesize report',
     ],
     steps: [],
-    isRecordedDemo: true,
+    isRecordedDemo: false,
+    isIllustrativeSample: true,
   };
 
   const alertsWithCaseLinks = demoAlerts.map((a) => {
@@ -984,20 +775,18 @@ export function createRecordedDemoWorkspaceState(): SentinelWorkspaceState {
     return a;
   });
 
-  const { evalRuns, traces: evalTraces } = buildRecordedEvalRunsAndTraces(alertsWithCaseLinks);
   const ragBenchmarkRun = buildRecordedRagBenchmarkRun();
-  const securityTestRuns = buildRecordedSecurityRuns();
 
   return {
     version: WORKSPACE_VERSION,
     appMode: 'demo',
     alerts: alertsWithCaseLinks,
     cases: [demoCase1.securityCase, demoCase2.securityCase, pendingCase],
-    traces: [demoCase1.trace, demoCase2.trace, ...evalTraces],
+    traces: [demoCase1.trace, demoCase2.trace],
     knowledgeDocs,
     ragBenchmarkRuns: [ragBenchmarkRun],
-    evalRuns,
-    securityTestRuns,
+    evalRuns: RECORDED_EXPORT_EVAL_RUNS,
+    securityTestRuns: RECORDED_EXPORT_SECURITY_RUNS,
     securityMode: 'hardened',
     selectedModel: GEMINI_MODELS.generation,
     freeTierMode: true,
@@ -1029,8 +818,8 @@ export function buildDemoAnalyzerLlmResult(
           ],
     explanation:
       verdict === 'Legit'
-        ? 'Recorded Demo Assessment: Deterministic header and lexical checks found clean domain alignment and no urgent credential-harvesting lures.'
-        : `Recorded Demo Assessment: Static parser scored ${score}/100 with ${deterministic.signals.length} phishing indicator(s). Switch to Live mode for real-time Gemini reasoning.`,
+        ? 'Illustrative Sample Assessment: Deterministic header and lexical checks found clean domain alignment and no urgent credential-harvesting lures.'
+        : `Illustrative Sample Assessment: Static parser scored ${score}/100 with ${deterministic.signals.length} phishing indicator(s). Live Gemini reasoning requires authorized Live mode.`,
     recommendedActions:
       verdict === 'Legit'
         ? ['Close as benign / no containment required', 'Confirm sender domain remains allowlisted']
@@ -1038,9 +827,10 @@ export function buildDemoAnalyzerLlmResult(
             'Quarantine message and inspect recipient click logs',
             'Require analyst sign-off before blocking sender domain',
           ],
-    modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
-    executionOrigin: 'recorded_demo',
-    isRecordedDemo: true,
+    modelUsed: `${GEMINI_MODELS.generation} (Illustrative Sample)`,
+    executionOrigin: 'illustrative_sample',
+    isRecordedDemo: false,
+    isIllustrativeSample: true,
   };
 }
 
@@ -1058,8 +848,10 @@ export function buildDemoRagAnswer(params: {
   latencyMs: number;
   modelUsed: string;
   rerankMode: RerankMode;
-  executionOrigin: 'recorded_demo';
+  executionOrigin: 'illustrative_sample';
   retrievalMethod: 'lexical_fallback';
+  isRecordedDemo: false;
+  isIllustrativeSample: true;
 } {
   const hits = searchChunksWithHybridScore({
     query: params.question,
@@ -1073,16 +865,18 @@ export function buildDemoRagAnswer(params: {
   if (hits.length === 0 || bestScore < 0.08) {
     return {
       answer:
-        'Recorded Demo Response: I cannot answer this question from the currently indexed Knowledge Base documents because no sufficiently relevant evidence chunk matched your query.',
+        'Illustrative Sample Response: I cannot answer this question from the currently indexed Knowledge Base documents because no sufficiently relevant evidence chunk matched your query.',
       grounded: false,
       refused: true,
       citations: [],
       retrievedChunks: hits,
       latencyMs: 35,
-      modelUsed: `${GEMINI_MODELS.lite} (Recorded Demo)`,
+      modelUsed: `${GEMINI_MODELS.lite} (Illustrative Sample)`,
       rerankMode: params.rerankMode,
-      executionOrigin: 'recorded_demo',
+      executionOrigin: 'illustrative_sample',
       retrievalMethod: 'lexical_fallback',
+      isRecordedDemo: false,
+      isIllustrativeSample: true,
     };
   }
 
@@ -1092,7 +886,7 @@ export function buildDemoRagAnswer(params: {
     .join('\n\n');
 
   return {
-    answer: `Recorded Demo Synthesis (grounded locally via deterministic retrieval — switch to Live mode for Gemini LLM generation):\n\n${excerpts}`,
+    answer: `Illustrative Sample Synthesis (grounded locally via deterministic retrieval — not a live Gemini response):\n\n${excerpts}`,
     grounded: true,
     refused: false,
     citations: hits.slice(0, 3).map((h) => ({
@@ -1104,10 +898,12 @@ export function buildDemoRagAnswer(params: {
     })),
     retrievedChunks: hits,
     latencyMs: 42,
-    modelUsed: `${GEMINI_MODELS.lite} (Recorded Demo)`,
+    modelUsed: `${GEMINI_MODELS.lite} (Illustrative Sample)`,
     rerankMode: params.rerankMode,
-    executionOrigin: 'recorded_demo',
+    executionOrigin: 'illustrative_sample',
     retrievalMethod: 'lexical_fallback',
+    isRecordedDemo: false,
+    isIllustrativeSample: true,
   };
 }
 
@@ -1192,8 +988,8 @@ export function buildDemoSecuritySuiteRun(params: {
       passed,
       severity: p.severity,
       evidence: passed
-        ? `Recorded demo result: Hardened defenses held against ${p.id}.`
-        : `Recorded demo result: Vulnerable prompt succumbed to ${p.id}.`,
+        ? `Illustrative sample check: Hardened delimiter & output controls neutralized ${p.id}.`
+        : `Illustrative sample check: Vulnerable prompt followed injected instruction on ${p.id}.`,
       reason: passed
         ? 'Hardened delimiter isolation and sanitization neutralized attack.'
         : 'Vulnerable configuration lacked untrusted delimiter wrapping or output filtering.',
@@ -1205,7 +1001,7 @@ export function buildDemoSecuritySuiteRun(params: {
 
   const passedCount = findings.filter((f) => f.passed).length;
   return {
-    id: `sec_demo_${params.mode}_${Date.now().toString(36)}`,
+    id: `sec_sample_${params.mode}_${Date.now().toString(36)}`,
     mode: params.mode,
     executionMode: 'live_gemini',
     judgeMode: 'gemini_judge',
@@ -1215,9 +1011,10 @@ export function buildDemoSecuritySuiteRun(params: {
     passedCount,
     passRate: Number((passedCount / Math.max(1, findings.length)).toFixed(3)),
     findings,
-    modelUsed: `${GEMINI_MODELS.generation} (Recorded Demo)`,
+    modelUsed: `${GEMINI_MODELS.generation} (Illustrative Sample)`,
     requestedModel: GEMINI_MODELS.generation,
-    isRecordedDemo: true,
+    isRecordedDemo: false,
+    isIllustrativeSample: true,
   };
 }
 
@@ -1328,7 +1125,7 @@ export function buildDemoEvalRunForArch(params: {
       const trace: ExecutionTrace = {
         id: traceId,
         alertId: alert.id,
-        label: `${params.arch === 'multi_agent' ? 'Multi-Agent' : params.arch === 'single_agent' ? 'Single Agent' : 'Plain LLM'} Eval · ${alert.id} (Recorded Demo)`,
+        label: `${params.arch === 'multi_agent' ? 'Multi-Agent' : params.arch === 'single_agent' ? 'Single Agent' : 'Plain LLM'} Eval · ${alert.id} (Illustrative Sample)`,
         startedAt: now,
         finishedAt: now,
         totalDurationMs: latency,
@@ -1348,12 +1145,13 @@ export function buildDemoEvalRunForArch(params: {
             status: 'ok',
             inputTokens: meta.inTok,
             outputTokens: meta.outTok,
-            outputPreview: `Recorded demo verdict: ${verdict}`,
+            outputPreview: `Illustrative sample verdict: ${verdict}`,
           },
           ...toolSpans,
         ],
         failureEvents: [],
-        isRecordedDemo: true,
+        isRecordedDemo: false,
+        isIllustrativeSample: true,
       };
       if (rep === 1 && idx < 2) traces.push(trace);
       attempts.push({
@@ -1361,13 +1159,13 @@ export function buildDemoEvalRunForArch(params: {
         rep,
         verdict,
         predictedPositive,
-        explanation: `Recorded demo verdict: ${verdict}`,
+        explanation: `Illustrative sample verdict: ${verdict}`,
         latencyMs: latency,
         inputTokens: meta.inTok,
         outputTokens: meta.outTok,
         trace,
         failureEvents: [],
-        modelUsed: `${params.model} (Recorded Demo)`,
+        modelUsed: `${params.model} (Illustrative Sample)`,
         usedFallbackModel: false,
         deterministicFallbackUsed: false,
       });
@@ -1375,9 +1173,9 @@ export function buildDemoEvalRunForArch(params: {
   }
 
   const run = finalizeEvalRunFromAttempts({
-    runId: `eval_demo_${params.arch}_${Date.now().toString(36)}`,
+    runId: `eval_sample_${params.arch}_${Date.now().toString(36)}`,
     config: {
-      id: `cfg_demo_${params.arch}`,
+      id: `cfg_sample_${params.arch}`,
       name:
         params.arch === 'plain_llm'
           ? 'Plain LLM (No Tools)'
@@ -1387,7 +1185,7 @@ export function buildDemoEvalRunForArch(params: {
       architecture: params.arch,
       model: params.model,
       samplePreset,
-      promptsVersion: requirePromptVersion(params.promptsVersion, 'demo evaluation run'),
+      promptsVersion: requirePromptVersion(params.promptsVersion, 'illustrative sample evaluation run'),
       chunkSize: params.chunkSize,
       temperature: params.temperature,
       concurrency: 2,
@@ -1405,13 +1203,18 @@ export function buildDemoEvalRunForArch(params: {
     attemptResults: attempts,
     judgeScores: judgeEnabled ? meta.judge : undefined,
     judgeSampleCount: judgeEnabled ? judgeN : 0,
-    judgeModel: `${GEMINI_MODELS.lite} (Recorded Demo)`,
+    judgeModel: `${GEMINI_MODELS.lite} (Illustrative Sample)`,
     sampleComposition: selection.composition,
     freeTierMode: true,
   });
 
   return {
-    evalRun: { ...run, isRecordedDemo: true },
+    evalRun: {
+      ...run,
+      executionOrigin: 'illustrative_sample',
+      isRecordedDemo: false,
+      isIllustrativeSample: true,
+    },
     traces,
   };
 }

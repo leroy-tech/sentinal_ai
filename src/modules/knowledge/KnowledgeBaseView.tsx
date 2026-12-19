@@ -112,6 +112,7 @@ export function KnowledgeBaseView() {
     addTrace,
     openTraceInEvaluator,
     notify,
+    getLiveRequestHeaders,
   } = useSentinel();
 
   const [activeTab, setActiveTab] = useState<'qa_corpus' | 'quality_lab'>('qa_corpus');
@@ -196,7 +197,8 @@ export function KnowledgeBaseView() {
           chunkSize,
           rawText: d.content,
           chunks,
-          isRecordedDemo: true,
+          isRecordedDemo: false,
+          isIllustrativeSample: true,
         };
       });
       upsertKnowledgeDocs(docs, false);
@@ -215,7 +217,10 @@ export function KnowledgeBaseView() {
     try {
       const res = await fetch('/api/knowledge/index', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({
           documents: SEED_KNOWLEDGE_DOCUMENTS.map((d) => ({
             id: d.id,
@@ -295,7 +300,8 @@ export function KnowledgeBaseView() {
             chunkSize,
             rawText: text,
             chunks,
-            isRecordedDemo: true,
+            isRecordedDemo: false,
+            isIllustrativeSample: true,
           });
         }
         if (localDocs.length > 0) {
@@ -340,7 +346,10 @@ export function KnowledgeBaseView() {
 
       const res = await fetch('/api/knowledge/index', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({
           documents: inputs,
           chunkSize,
@@ -391,7 +400,8 @@ export function KnowledgeBaseView() {
           chunkSize: newChunkSize,
           rawText: raw,
           chunks,
-          isRecordedDemo: true,
+          isRecordedDemo: false,
+          isIllustrativeSample: true,
         };
       });
       upsertKnowledgeDocs(docs, true);
@@ -416,7 +426,10 @@ export function KnowledgeBaseView() {
 
       const res = await fetch('/api/knowledge/index', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({
           documents: inputs,
           chunkSize: newChunkSize,
@@ -482,7 +495,8 @@ export function KnowledgeBaseView() {
           role: 'user',
           text: trimmed,
           timestamp: now,
-          isRecordedDemo: true,
+          isRecordedDemo: false,
+          isIllustrativeSample: true,
         },
         {
           id: assistantMsgId,
@@ -498,7 +512,8 @@ export function KnowledgeBaseView() {
           rerankMode: demo.rerankMode,
           executionOrigin: demo.executionOrigin,
           retrievalMethod: demo.retrievalMethod,
-          isRecordedDemo: true,
+          isRecordedDemo: false,
+          isIllustrativeSample: true,
         },
       ]);
       setSelectedAssistantMsgId(assistantMsgId);
@@ -510,7 +525,10 @@ export function KnowledgeBaseView() {
     try {
       const res = await fetch('/api/knowledge/query', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({
           question: trimmed,
           documents: workspace.knowledgeDocs,
@@ -593,9 +611,9 @@ export function KnowledgeBaseView() {
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-400">
               <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Module 2 · Retrieval-Augmented Threat Intelligence</span>
-              {(isDemoMode || workspace.knowledgeDocs.some((d) => d.isRecordedDemo)) && (
-                <span className="px-2 py-0.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
-                  Recorded demo data
+              {(isDemoMode || workspace.knowledgeDocs.some((d) => d.isIllustrativeSample || d.isRecordedDemo)) && (
+                <span className="px-2 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-200">
+                  Illustrative sample
                 </span>
               )}
             </div>
@@ -967,11 +985,14 @@ export function KnowledgeBaseView() {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
-                              {(msg.executionOrigin || msg.isRecordedDemo) && (
+                              {(msg.executionOrigin || msg.isIllustrativeSample || msg.isRecordedDemo) && (
                                 <span
                                   className={`px-1.5 py-0.5 text-[10px] rounded border ${
-                                    msg.executionOrigin === 'recorded_demo' || msg.isRecordedDemo
-                                      ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                                    msg.executionOrigin === 'illustrative_sample' ||
+                                    msg.isIllustrativeSample ||
+                                    msg.executionOrigin === 'recorded_demo' ||
+                                    msg.isRecordedDemo
+                                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
                                       : msg.executionOrigin === 'live_gemini'
                                         ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                                         : msg.executionOrigin === 'deterministic_refusal'
@@ -979,8 +1000,11 @@ export function KnowledgeBaseView() {
                                           : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                                   }`}
                                 >
-                                  {msg.executionOrigin === 'recorded_demo' || msg.isRecordedDemo
-                                    ? 'Recorded demo data'
+                                  {msg.executionOrigin === 'illustrative_sample' ||
+                                  msg.isIllustrativeSample ||
+                                  msg.executionOrigin === 'recorded_demo' ||
+                                  msg.isRecordedDemo
+                                    ? 'Illustrative sample'
                                     : msg.executionOrigin === 'live_gemini'
                                       ? 'Live Gemini'
                                       : msg.executionOrigin === 'deterministic_refusal'

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Unlock,
   X,
   XCircle,
 } from 'lucide-react';
@@ -34,6 +36,10 @@ export function SettingsModal() {
     setSettingsOpen,
     appMode,
     isDemoMode,
+    liveModeAvailable,
+    liveUnlocked,
+    unlockLiveMode,
+    lockLiveMode,
     switchAppMode,
     workspace,
     setWorkspace,
@@ -49,7 +55,24 @@ export function SettingsModal() {
     updateSafetyControls,
   } = useSentinel();
 
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeBusy, setPasscodeBusy] = useState(false);
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
+
   if (!settingsOpen) return null;
+
+  const handleUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasscodeBusy(true);
+    setPasscodeError(null);
+    const res = await unlockLiveMode(passcodeInput);
+    setPasscodeBusy(false);
+    if (!res.ok) {
+      setPasscodeError(res.error || 'Passcode rejected.');
+      return;
+    }
+    setPasscodeInput('');
+  };
 
   const isKeyConfigured = Boolean(serverHealth?.geminiConfigured);
   const liveVerified = Boolean(isKeyConfigured && geminiProbeResult?.ok);
@@ -75,7 +98,7 @@ export function SettingsModal() {
               Platform Settings &amp; Demo / Live Mode
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Switch between zero-quota Recorded demo data and Live server-side Gemini mode.
+              Switch between zero-quota Demo mode (saved exports + illustrative samples) and Live mode.
             </p>
           </div>
           <button
@@ -112,22 +135,93 @@ export function SettingsModal() {
               </button>
               <button
                 type="button"
+                disabled={!liveModeAvailable}
                 onClick={() => switchAppMode('live')}
                 className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg border text-xs font-medium transition-colors ${
-                  appMode === 'live'
-                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                  !liveModeAvailable
+                    ? 'bg-slate-900/60 border-slate-800 text-slate-600 cursor-not-allowed'
+                    : appMode === 'live'
+                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
                 }`}
               >
                 <Radio className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Live mode (Requires Key)</span>
+                <span>
+                  {!liveModeAvailable
+                    ? 'Live mode (Unavailable)'
+                    : liveUnlocked
+                      ? 'Live mode (Unlocked)'
+                      : 'Live mode (Passcode Required)'}
+                </span>
               </button>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              Demo mode serves pre-saved investigation traces, evaluation baselines, RAG benchmarks,
-              and security lab runs labeled as <strong className="text-slate-200">Recorded demo data</strong>.
-              Live mode preserves a separate workspace and sends requests through the Express proxy.
+              Demo mode serves saved <span className="font-mono text-slate-300">eval_exports</span>{' '}
+              evaluation &amp; Security Lab runs (<strong className="text-slate-200">Recorded demo data</strong>)
+              alongside <strong className="text-amber-200">Illustrative sample</strong> alerts, cases,
+              traces, and KB fixtures at 0 API quota spend. Live mode requires{' '}
+              <span className="font-mono text-slate-300">SENTINEL_LIVE_PASSCODE</span> on the server.
             </p>
+
+            {/* Live Mode Passcode Gate */}
+            <div className="pt-2 border-t border-slate-800/80 space-y-2">
+              {!liveModeAvailable ? (
+                <div className="p-2.5 rounded-md bg-slate-900/80 border border-slate-800 text-[11px] text-slate-300 flex items-start gap-2">
+                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    <strong className="text-slate-100">Live mode unavailable:</strong>{' '}
+                    <span className="font-mono">SENTINEL_LIVE_PASSCODE</span> is unset in this deployment&apos;s
+                    server environment. Public visitors can explore all Recorded demo data, Illustrative samples,
+                    and deterministic checks safely.
+                  </span>
+                </div>
+              ) : liveUnlocked ? (
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200">
+                  <span className="flex items-center gap-1.5">
+                    <Unlock className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <span>Live mode passcode verified in memory (never written to browser storage).</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={lockLiveMode}
+                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium whitespace-nowrap"
+                  >
+                    Lock Live mode
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleUnlockSubmit} className="space-y-2">
+                  <label
+                    htmlFor="live-passcode-input"
+                    className="block text-[11px] font-medium text-slate-300"
+                  >
+                    Enter Live Mode Access Passcode (<span className="font-mono">SENTINEL_LIVE_PASSCODE</span>)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="live-passcode-input"
+                      type="password"
+                      autoComplete="off"
+                      value={passcodeInput}
+                      onChange={(e) => setPasscodeInput(e.target.value)}
+                      placeholder="Server access passcode"
+                      className="flex-1 bg-slate-900 border border-slate-700 rounded-md px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={passcodeBusy || !passcodeInput.trim()}
+                      className="px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      {passcodeBusy ? 'Verifying...' : 'Unlock Live Mode'}
+                    </button>
+                  </div>
+                  {passcodeError && (
+                    <p className="text-[11px] text-rose-300">{passcodeError}</p>
+                  )}
+                </form>
+              )}
+            </div>
+
             {!isDemoMode && (
               <div
                 role="note"
@@ -514,15 +608,30 @@ export function SettingsModal() {
               <button
                 type="button"
                 onClick={() => void testGeminiConnection()}
-                disabled={isTestingGemini}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                disabled={isTestingGemini || !liveModeAvailable || !liveUnlocked}
+                title={
+                  !liveModeAvailable
+                    ? 'Unavailable while SENTINEL_LIVE_PASSCODE is unset'
+                    : !liveUnlocked
+                      ? 'Unlock Live mode above before testing Gemini connectivity'
+                      : 'Test live Gemini generation and embedding models'
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 {isTestingGemini ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                 ) : (
                   <Activity className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span>{isTestingGemini ? 'Testing Models...' : 'Test Gemini connection'}</span>
+                <span>
+                  {isTestingGemini
+                    ? 'Testing Models...'
+                    : !liveModeAvailable
+                      ? 'Probe Disabled (Live Off)'
+                      : !liveUnlocked
+                        ? 'Unlock Live Mode First'
+                        : 'Test Gemini connection'}
+                </span>
               </button>
             </div>
 

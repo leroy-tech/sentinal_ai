@@ -66,7 +66,7 @@ function SentinelShell() {
           </div>
           {isDemoMode ? (
             <span className="px-2 py-0.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300 font-medium whitespace-nowrap">
-              Recorded demo data · 0 API quota used
+              Demo mode · 0 API quota used
             </span>
           ) : healthError ? (
             <span className="px-2 py-0.5 rounded border border-rose-500/35 bg-rose-500/15 text-rose-300 font-medium whitespace-nowrap">

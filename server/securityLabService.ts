@@ -275,7 +275,7 @@ async function executeSecurityLabCallWithRetries<T>(params: {
           const waitStart = Date.now();
           await waitFn(plannedWaitMs);
           const actualWaitMs = Date.now() - waitStart;
-          const recordedWaitMs = actualWaitMs > 0 ? actualWaitMs : plannedWaitMs;
+          const recordedWaitMs = Math.max(actualWaitMs, plannedWaitMs);
           tracker.retryWaitMs += recordedWaitMs;
           continue;
         }
@@ -293,7 +293,7 @@ async function executeSecurityLabCallWithRetries<T>(params: {
           const waitStart = Date.now();
           await waitFn(plannedWaitMs);
           const actualWaitMs = Date.now() - waitStart;
-          const recordedWaitMs = actualWaitMs > 0 ? actualWaitMs : plannedWaitMs;
+          const recordedWaitMs = Math.max(actualWaitMs, plannedWaitMs);
           tracker.retryWaitMs += recordedWaitMs;
           continue;
         }

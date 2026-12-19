@@ -36,7 +36,13 @@ export function RagQualityBenchmarkPanel({
   onBenchmarkComplete,
   embeddedInEvaluation = false,
 }: RagQualityBenchmarkPanelProps) {
-  const { isDemoMode, workspace, saveRagBenchmarkRun, openRagQualityInEvaluator } = useSentinel();
+  const {
+    isDemoMode,
+    workspace,
+    saveRagBenchmarkRun,
+    openRagQualityInEvaluator,
+    getLiveRequestHeaders,
+  } = useSentinel();
 
   const latestRun: RagBenchmarkRun | null = workspace.ragBenchmarkRuns[0] ?? null;
 
@@ -170,16 +176,17 @@ export function RagQualityBenchmarkPanel({
       }
 
       const demoNote =
-        'Demo mode: computed deterministic 400/800/1200 chunk & hybrid rerank metrics locally (0 Gemini calls).';
+        'Illustrative sample: computed deterministic 400/800/1200 chunk & hybrid rerank metrics locally (0 Gemini calls).';
       saveRagBenchmarkRun({
         id: `rag_demo_${Date.now().toString(36)}`,
         createdAt: now,
         rerankerTested: 'score_hybrid',
-        model: `${model} (Recorded Demo)`,
+        model: `${model} (Illustrative Sample)`,
         embeddingActive: false,
         note: demoNote,
         results: matrixResults,
-        isRecordedDemo: true,
+        isRecordedDemo: false,
+        isIllustrativeSample: true,
       });
       const top = [...matrixResults].sort((a, b) => b.mrr - a.mrr)[0];
       if (top) setSelectedConfigId(top.id);
@@ -191,7 +198,10 @@ export function RagQualityBenchmarkPanel({
     try {
       const res = await fetch('/api/knowledge/benchmark', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({
           documents: SEED_KNOWLEDGE_DOCUMENTS,
           chunkSizes: [400, 800, 1200],
@@ -265,9 +275,9 @@ export function RagQualityBenchmarkPanel({
               <h3 className="text-base font-semibold text-slate-100">
                 Retrieval Quality Ablation Matrix (Chunk Size × Reranking)
               </h3>
-              {(isDemoMode || latestRun?.isRecordedDemo) && (
-                <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
-                  Recorded demo data
+              {(isDemoMode || latestRun?.isIllustrativeSample || latestRun?.isRecordedDemo) && (
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-amber-500/35 bg-amber-500/10 text-amber-200">
+                  Illustrative sample
                 </span>
               )}
             </div>

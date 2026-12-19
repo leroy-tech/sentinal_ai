@@ -98,6 +98,9 @@ export function SystemCheckView() {
     syncUsedCalls,
     reportQuotaError,
     isDemoMode,
+    liveModeAvailable,
+    liveUnlocked,
+    getLiveRequestHeaders,
     switchAppMode,
   } = useSentinel();
   const [runningAll, setRunningAll] = useState(false);
@@ -271,6 +274,8 @@ export function SystemCheckView() {
 
       const result = await runSystemChecklist({
         geminiConfigured: liveKeyActive,
+        liveModeUnlocked: liveUnlocked,
+        liveRequestHeaders: getLiveRequestHeaders(),
         selectedModel: workspace.selectedModel,
         workspace,
         onItemComplete: (item) => {
@@ -332,6 +337,8 @@ export function SystemCheckView() {
       const res = await runSingleSystemCheck({
         checkNumber,
         geminiConfigured: liveKeyActive,
+        liveModeUnlocked: liveUnlocked,
+        liveRequestHeaders: getLiveRequestHeaders(),
         selectedModel: workspace.selectedModel,
         workspace,
         cachedIndexedDocs,
@@ -503,13 +510,19 @@ export function SystemCheckView() {
               Deterministic checks (#1, #2, #4, #9, #10) can run at 0 quota cost. Live Gemini probes
               (#3, #5–#8) are paused so visitors never spend API quota.
             </div>
-            <button
-              type="button"
-              onClick={() => switchAppMode('live')}
-              className="px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium whitespace-nowrap transition-colors"
-            >
-              Switch to Live mode
-            </button>
+            {liveModeAvailable ? (
+              <button
+                type="button"
+                onClick={() => switchAppMode('live')}
+                className="px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium whitespace-nowrap transition-colors"
+              >
+                {liveUnlocked ? 'Switch to Live mode' : 'Unlock Live mode in Settings'}
+              </button>
+            ) : (
+              <span className="px-3 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400 text-xs font-medium whitespace-nowrap">
+                Live mode unavailable (SENTINEL_LIVE_PASSCODE unset)
+              </span>
+            )}
           </div>
         )}
 

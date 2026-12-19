@@ -31,6 +31,8 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
     activeRoute,
     appMode,
     isDemoMode,
+    liveModeAvailable,
+    liveUnlocked,
     switchAppMode,
     exportPortfolioResults,
     workspace,
@@ -137,7 +139,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
             type="button"
             aria-pressed={appMode === 'demo'}
             onClick={() => switchAppMode('demo')}
-            title="Demo mode (default): pre-saved Recorded demo data with zero API quota spend"
+            title="Demo mode (default): recorded eval_exports runs + illustrative workspace samples with zero API quota spend"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
               isDemoMode
                 ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
@@ -150,16 +152,32 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           <button
             type="button"
             aria-pressed={appMode === 'live'}
+            aria-disabled={!liveModeAvailable}
+            disabled={!liveModeAvailable}
             onClick={() => switchAppMode('live')}
-            title="Live mode: runs requests against the server-side Gemini API (requires GEMINI_API_KEY)"
+            title={
+              !liveModeAvailable
+                ? 'Live mode disabled: SENTINEL_LIVE_PASSCODE is not configured on the server'
+                : !liveUnlocked
+                  ? 'Live mode locked — enter passcode in Settings to unlock'
+                  : 'Live mode: runs requests against the server-side Gemini API (requires GEMINI_API_KEY)'
+            }
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-              !isDemoMode
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              !liveModeAvailable
+                ? 'text-slate-600 border border-transparent cursor-not-allowed'
+                : !isDemoMode
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
             }`}
           >
             <Radio className="w-3 h-3 shrink-0" aria-hidden="true" />
-            <span>Live mode</span>
+            <span>
+              {!liveModeAvailable
+                ? 'Live (Disabled)'
+                : liveUnlocked
+                  ? 'Live mode'
+                  : 'Live (Locked)'}
+            </span>
           </button>
         </div>
 
@@ -204,7 +222,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
             }`}
             aria-hidden="true"
           />
-          <span>{isDemoMode ? 'Recorded demo data' : liveStatusBadge.fullLabel}</span>
+          <span>{isDemoMode ? 'Demo mode (0 quota)' : liveStatusBadge.fullLabel}</span>
         </button>
 
         {/* Export Results Dropdown (Markdown / JSON for README & portfolio) */}
@@ -305,7 +323,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           type="button"
           onClick={resetWorkspace}
           aria-label="Reset workspace"
-          title={isDemoMode ? 'Restore default Recorded demo data' : 'Reset in-memory live workspace'}
+          title={isDemoMode ? 'Restore default Demo workspace' : 'Reset in-memory live workspace'}
           className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-lg border border-transparent hover:border-slate-700 transition-colors shrink-0"
         >
           <RotateCcw className="w-4 h-4" aria-hidden="true" />

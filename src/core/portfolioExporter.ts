@@ -51,6 +51,7 @@ export interface PortfolioResultsBundle {
   disclaimer: string;
   provenance: {
     hasRecordedDemoResults: boolean;
+    hasIllustrativeSampleResults: boolean;
     hasLiveResults: boolean;
     evalRunsIncluded: number;
     securityRunsIncluded: number;
@@ -107,12 +108,16 @@ export function buildPortfolioResultsBundle(params: {
 
   const hasRecordedDemoResults =
     evalRuns.some((r) => Boolean(r.isRecordedDemo)) ||
-    securityTestRuns.some((r) => Boolean(r.isRecordedDemo)) ||
-    Boolean(ragBenchmarkRuns[0]?.isRecordedDemo);
+    securityTestRuns.some((r) => Boolean(r.isRecordedDemo));
+
+  const hasIllustrativeSampleResults =
+    evalRuns.some((r) => Boolean(r.isIllustrativeSample)) ||
+    securityTestRuns.some((r) => Boolean(r.isIllustrativeSample)) ||
+    Boolean(ragBenchmarkRuns[0]?.isIllustrativeSample);
 
   const hasLiveResults =
-    evalRuns.some((r) => !r.isRecordedDemo) ||
-    securityTestRuns.some((r) => !r.isRecordedDemo);
+    evalRuns.some((r) => !r.isRecordedDemo && !r.isIllustrativeSample) ||
+    securityTestRuns.some((r) => !r.isRecordedDemo && !r.isIllustrativeSample);
 
   return {
     exportedAt: new Date().toISOString(),
@@ -142,6 +147,7 @@ export function buildPortfolioResultsBundle(params: {
       'Educational prototype. Synthetic data and simulated threat intelligence. A human analyst must verify all results.',
     provenance: {
       hasRecordedDemoResults,
+      hasIllustrativeSampleResults,
       hasLiveResults,
       evalRunsIncluded: evalRuns.length,
       securityRunsIncluded: securityTestRuns.length,
@@ -173,19 +179,35 @@ export function buildPortfolioResultsMarkdown(params: {
 }): string {
   const bundle = buildPortfolioResultsBundle(params);
   const provenanceLabel =
-    bundle.provenance.hasLiveResults && !bundle.provenance.hasRecordedDemoResults
+    bundle.provenance.hasLiveResults &&
+    !bundle.provenance.hasRecordedDemoResults &&
+    !bundle.provenance.hasIllustrativeSampleResults
       ? 'Live Gemini execution'
-      : bundle.provenance.hasRecordedDemoResults && !bundle.provenance.hasLiveResults
+      : bundle.provenance.hasRecordedDemoResults &&
+          !bundle.provenance.hasLiveResults &&
+          !bundle.provenance.hasIllustrativeSampleResults
         ? 'Recorded demo data (zero live API calls)'
-        : bundle.provenance.hasLiveResults && bundle.provenance.hasRecordedDemoResults
-          ? 'Mixed (Live Gemini + Recorded demo data)'
-          : 'No evaluation or security runs recorded yet';
+        : bundle.provenance.hasRecordedDemoResults && bundle.provenance.hasIllustrativeSampleResults
+          ? 'Recorded demo data (saved eval & security exports) + Illustrative sample (local RAG benchmark / interactive demo)'
+          : bundle.provenance.hasIllustrativeSampleResults
+            ? 'Illustrative sample (zero live API calls)'
+            : bundle.provenance.hasLiveResults && bundle.provenance.hasRecordedDemoResults
+              ? 'Mixed (Live Gemini + Recorded demo data)'
+              : 'No evaluation or security runs recorded yet';
+
+  const ragSourceLabel = bundle.ragBenchmark
+    ? bundle.ragBenchmark.isRecordedDemo
+      ? 'Recorded demo data'
+      : bundle.ragBenchmark.isIllustrativeSample
+        ? 'Illustrative sample'
+        : 'Live run'
+    : 'Live run';
 
   const ragSummary = bundle.ragBenchmark
     ? [
         '## RAG Retrieval Quality Summary',
         '',
-        `- **Source**: ${bundle.ragBenchmark.isRecordedDemo ? 'Recorded demo data' : 'Live run'} · **Model**: \`${bundle.ragBenchmark.model}\` · **Embedding**: \`${GEMINI_MODELS.embedding}\``,
+        `- **Source**: ${ragSourceLabel} · **Model**: \`${bundle.ragBenchmark.model}\` · **Embedding**: \`${GEMINI_MODELS.embedding}\``,
         '| Chunk Size | Reranking | Hit@1 | Hit@3 | MRR |',
         '| ---: | --- | ---: | ---: | ---: |',
         ...bundle.ragBenchmark.results.map(
@@ -202,7 +224,7 @@ export function buildPortfolioResultsMarkdown(params: {
     `> **Notice:** ${bundle.disclaimer}`,
     '',
     `- **Exported At:** ${bundle.exportedAt}`,
-    `- **Active Mode:** ${bundle.appMode === 'demo' ? 'Demo mode (Recorded demo data)' : 'Live mode'}`,
+    `- **Active Mode:** ${bundle.appMode === 'demo' ? 'Demo mode (Recorded demo exports + Illustrative workspace samples)' : 'Live mode'}`,
     `- **Active Default Generation Model:** \`${bundle.activeDefaultModel}\` (Configured session model: \`${bundle.selectedModel}\`; Embedding: \`${bundle.embeddingModel}\`)`,
     `- **Pricing Scenario & Audit:** ${bundle.pricingAssumption.disclosure}`,
     `- **Data Provenance:** ${provenanceLabel}`,

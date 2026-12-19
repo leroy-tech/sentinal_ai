@@ -46,8 +46,8 @@ Whenever Live mode is active, SentinelAI displays this privacy notice in both th
 
 ## Demo Mode vs. Live Mode
 
-- **Demo mode (default ON for public visitors)**: Serves pre-saved `Recorded demo data` (alerts, multi-agent traces, evaluation runs, RAG benchmarks, and security lab findings) so every view can be explored at **0 Gemini API quota cost**.
-- **Live mode**: Routes inference and embedding calls strictly through server-side Express `/api/*` endpoints using `GEMINI_API_KEY` from the server environment (never exposed to browser code).
+- **Demo mode (default ON for public visitors)**: Serves saved real run exports from [`eval_exports/`](./eval_exports) labeled **Recorded demo data** (7 evaluation ablation/subset runs and 4 OWASP Security Lab runs) alongside non-export **Illustrative sample** alerts, investigation cases, execution traces, KB documents, and local RAG benchmark rows at **0 Gemini API quota cost**.
+- **Live mode (passcode-gated)**: Unavailable unless `SENTINEL_LIVE_PASSCODE` is set in the server environment. When set, unlocking Live mode in Settings sends requests through the Express `/api/*` proxy using `GEMINI_API_KEY` from the server environment (verified server-side via `X-Sentinel-Live-Passcode`, never stored in browser storage or exposed to client code).
 
 ---
 
@@ -73,6 +73,7 @@ Per-1M-token pricing is configured centrally per model in `GEMINI_MODEL_PRICING`
 Defined in [`.env.example`](./.env.example):
 
 - `GEMINI_API_KEY` — Server-side Gemini API key (configured via runtime Secrets / environment; never sent to browser).
+- `SENTINEL_LIVE_PASSCODE` — Optional server-side access passcode required to unlock Live mode (`X-Sentinel-Live-Passcode`). When unset, Live mode is disabled in the UI and rejected on Live `/api/*` routes (Demo mode and deterministic Security Lab checks remain operational).
 - `GEMINI_MODEL` — Optional default generation model (`gemini-3.5-flash-lite` default; strictly validated against `["gemini-3.5-flash-lite", "gemini-4-hydrogen"]`).
 - `SENTINEL_GLOBAL_DAILY_BUDGET` — Optional global daily live Gemini HTTP attempt budget across visitors.
 - `SENTINEL_QUOTA_STATE_FILE` — Optional path to persisted daily quota telemetry state file.

@@ -51,6 +51,7 @@ export function AlertQueueView() {
     createCasesFromAlerts,
     setSelectedCaseId,
     setActiveRoute,
+    getLiveRequestHeaders,
   } = useSentinel();
 
   const [sampleCount, setSampleCount] = useState<number>(ALERT_TEMPLATE_COUNT);
@@ -157,8 +158,8 @@ export function AlertQueueView() {
           disposition: isRisky ? 'full_investigation' : 'auto_closed',
           severity: isRisky ? 'High' : 'Low',
           reason: isRisky
-            ? 'Recorded demo triage: Subtle BEC / spoofed domain indicators flagged for 5-agent investigation.'
-            : 'Recorded demo triage: Benign notification pattern auto-closed without API spend.',
+            ? 'Illustrative sample triage: Subtle BEC / spoofed domain indicators flagged for 5-agent investigation.'
+            : 'Illustrative sample triage: Benign notification pattern auto-closed without API spend.',
         });
       }
       setWorkspace((prev) => ({
@@ -172,13 +173,14 @@ export function AlertQueueView() {
             severity: d.severity,
             triageReason: d.reason,
             triageSource: 'gemini_lite',
-            triageModelUsed: `${GEMINI_MODELS.lite} (Recorded Demo)`,
-            isRecordedDemo: true,
+            triageModelUsed: `${GEMINI_MODELS.lite} (Illustrative Sample)`,
+            isRecordedDemo: false,
+            isIllustrativeSample: true,
           };
         }),
       }));
       setTriageProgress(
-        `Demo mode: classified ${ambiguousAlerts.length} ambiguous alerts using recorded demo triage (0 API calls). Switch to Live mode for live Gemini Lite inference.`,
+        `Demo mode: classified ${ambiguousAlerts.length} ambiguous alerts using illustrative sample triage (0 API calls).`,
       );
       setTriageLoading(false);
       return;
@@ -209,7 +211,10 @@ export function AlertQueueView() {
         const slice = ambiguousAlerts.slice(b * batchSize, (b + 1) * batchSize);
         const res = await fetch('/api/alerts/triage', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...getLiveRequestHeaders(),
+          },
           body: JSON.stringify({
             model: GEMINI_MODELS.lite,
             alerts: slice.map((a) => ({
@@ -360,9 +365,9 @@ export function AlertQueueView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 shrink-0">
-            {(isDemoMode || workspace.alerts.some((a) => a.isRecordedDemo)) && (
-              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-sky-500/35 bg-sky-500/15 text-sky-300 font-medium">
-                Recorded demo data
+            {(isDemoMode || workspace.alerts.some((a) => a.isIllustrativeSample || a.isRecordedDemo)) && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-200 font-medium">
+                Illustrative sample
               </span>
             )}
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
@@ -371,7 +376,7 @@ export function AlertQueueView() {
             </span>
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 bg-slate-800/70">
               <Sparkles className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-              <span>{isDemoMode ? 'Recorded Demo Triage' : `Ambiguity Pass (${GEMINI_MODELS.lite})`}</span>
+              <span>{isDemoMode ? 'Illustrative Sample Triage' : `Ambiguity Pass (${GEMINI_MODELS.lite})`}</span>
             </span>
           </div>
         </div>

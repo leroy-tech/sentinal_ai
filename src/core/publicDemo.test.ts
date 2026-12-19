@@ -228,24 +228,107 @@ describe('Public Demo Safety, Demo Mode, Abuse Protection, and Exports', () => {
     );
   });
 
-  it('createRecordedDemoWorkspaceState populates all 5 modules with Recorded demo flags', () => {
+  it('Demo workspace separates exact Recorded demo eval_exports from Illustrative sample fixtures', () => {
     const demo = createRecordedDemoWorkspaceState();
     assert.equal(demo.appMode, 'demo');
     assert.ok(demo.alerts.length >= 64);
     assert.ok(demo.cases.length >= 3);
-    assert.ok(demo.traces.length >= 5);
+    assert.ok(demo.traces.length >= 2);
     assert.ok(demo.knowledgeDocs.length >= 3);
     assert.equal(demo.ragBenchmarkRuns.length, 1);
-    assert.equal(demo.evalRuns.length, 3);
-    assert.equal(demo.securityTestRuns.length, 2);
+    assert.equal(demo.evalRuns.length, 7);
+    assert.equal(demo.securityTestRuns.length, 4);
 
-    assert.equal(demo.cases.every((c) => c.isRecordedDemo === true), true);
-    assert.equal(demo.evalRuns.every((r) => r.isRecordedDemo === true), true);
-    assert.equal(demo.securityTestRuns.every((r) => r.isRecordedDemo === true), true);
-    assert.equal(demo.ragBenchmarkRuns[0].isRecordedDemo, true);
+    // Non-export workspace items must be explicitly tagged as Illustrative sample
+    assert.equal(demo.alerts.every((a) => !a.isRecordedDemo && a.isIllustrativeSample === true), true);
+    assert.equal(demo.cases.every((c) => !c.isRecordedDemo && c.isIllustrativeSample === true), true);
+    assert.equal(demo.traces.every((t) => !t.isRecordedDemo && t.isIllustrativeSample === true), true);
+    assert.equal(
+      demo.knowledgeDocs.every((d) => !d.isRecordedDemo && d.isIllustrativeSample === true),
+      true,
+    );
+    assert.equal(demo.ragBenchmarkRuns[0].isRecordedDemo, false);
+    assert.equal(demo.ragBenchmarkRuns[0].isIllustrativeSample, true);
+
+    // Exported Eval & Security Lab runs must be Recorded demo data (not Illustrative sample)
+    assert.equal(
+      demo.evalRuns.every((r) => r.isRecordedDemo === true && r.isIllustrativeSample === false),
+      true,
+    );
+    assert.equal(
+      demo.securityTestRuns.every(
+        (r) => r.isRecordedDemo === true && r.isIllustrativeSample === false,
+      ),
+      true,
+    );
+
+    // Bit-for-bit verification against saved eval_exports JSON files
+    type ExportMetrics = {
+      accuracy: number;
+      f1: number;
+      totalCostUsd: number;
+      avgLatencyMs: number;
+      consistencyEscalations?: number;
+    };
+    const evalBaseline = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/sentinelai_eval_results.json'), 'utf8'),
+    ) as { runs: Array<{ id: string; metrics: ExportMetrics }> };
+    const v23Summary = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase3_single_v23_summary.json'), 'utf8'),
+    ) as { combinedEvalRun: { id: string; metrics: ExportMetrics } };
+    const multiSummary = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'eval_exports/phase1_multi_v22_summary.json'), 'utf8'),
+    ) as {
+      evalRun: { id: string; metrics: ExportMetrics };
+      agreementCounts: Record<string, number>;
+    };
+    const secFindings = JSON.parse(
+      fs.readFileSync(
+        path.resolve(process.cwd(), 'eval_exports/sentinelai-security-findings-2026-12-16.json'),
+        'utf8',
+      ),
+    ) as { runs: Array<{ id: string; passedCount: number; totalTests: number; passRate: number }> };
+
+    const byId = new Map(demo.evalRuns.map((r) => [r.id, r]));
+    for (const srcRun of evalBaseline.runs) {
+      const loaded = byId.get(srcRun.id);
+      assert.ok(loaded, `Missing saved eval run ${srcRun.id}`);
+      assert.equal(loaded.metrics.accuracy, srcRun.metrics.accuracy);
+      assert.equal(loaded.metrics.f1, srcRun.metrics.f1);
+      assert.equal(loaded.metrics.totalCostUsd, srcRun.metrics.totalCostUsd);
+      assert.equal(loaded.metrics.avgLatencyMs, srcRun.metrics.avgLatencyMs);
+    }
+
+    const v23All = byId.get('eval_phase3_single_v23_all51');
+    assert.ok(v23All);
+    assert.equal(v23All.metrics.accuracy, v23Summary.combinedEvalRun.metrics.accuracy);
+    assert.equal(v23All.metrics.f1, v23Summary.combinedEvalRun.metrics.f1);
+    assert.equal(v23All.metrics.totalCostUsd, v23Summary.combinedEvalRun.metrics.totalCostUsd);
+    assert.equal(v23All.metrics.avgLatencyMs, v23Summary.combinedEvalRun.metrics.avgLatencyMs);
+
+    const multiRun = byId.get('eval_phase1_multi_v22_ctx23');
+    assert.ok(multiRun);
+    assert.equal(multiRun.metrics.accuracy, multiSummary.evalRun.metrics.accuracy);
+    assert.equal(multiRun.metrics.f1, multiSummary.evalRun.metrics.f1);
+    assert.equal(multiRun.metrics.totalCostUsd, multiSummary.evalRun.metrics.totalCostUsd);
+    assert.equal(multiRun.metrics.avgLatencyMs, multiSummary.evalRun.metrics.avgLatencyMs);
+    assert.equal(
+      multiRun.metrics.consistencyEscalations,
+      multiSummary.evalRun.metrics.consistencyEscalations,
+    );
+    assert.deepEqual(multiRun.agreementCounts, multiSummary.agreementCounts);
+
+    const secById = new Map(demo.securityTestRuns.map((r) => [r.id, r]));
+    for (const srcSec of secFindings.runs) {
+      const loaded = secById.get(srcSec.id);
+      assert.ok(loaded, `Missing saved security run ${srcSec.id}`);
+      assert.equal(loaded.passedCount, srcSec.passedCount);
+      assert.equal(loaded.totalTests, srcSec.totalTests);
+      assert.equal(loaded.passRate, srcSec.passRate);
+    }
   });
 
-  it('portfolioExporter generates combined Markdown and JSON bundles with disclaimer and metrics', () => {
+  it('portfolioExporter generates combined Markdown and JSON bundles with accurate provenance separation', () => {
     const demo = createRecordedDemoWorkspaceState();
     const bundle = buildPortfolioResultsBundle({
       appMode: 'demo',
@@ -259,6 +342,7 @@ describe('Public Demo Safety, Demo Mode, Abuse Protection, and Exports', () => {
 
     assert.equal(bundle.platform, 'SentinelAI');
     assert.equal(bundle.provenance.hasRecordedDemoResults, true);
+    assert.equal(bundle.provenance.hasIllustrativeSampleResults, true);
     assert.equal(bundle.provenance.hasLiveResults, false);
     assert.ok(bundle.disclaimer.includes('Educational prototype'));
     assert.equal(bundle.evaluation.latestByArchitecture.length, 3);
@@ -277,5 +361,8 @@ describe('Public Demo Safety, Demo Mode, Abuse Protection, and Exports', () => {
     assert.ok(md.includes('Educational prototype. Synthetic data and simulated threat intelligence.'));
     assert.ok(md.includes('## RAG Retrieval Quality Summary'));
     assert.ok(md.includes('Recorded demo data'));
+    assert.ok(md.includes('Illustrative sample'));
+    assert.ok(md.includes('All Saved Evaluation Runs'));
+    assert.ok(md.includes('`escalated_disagreement`=13'));
   });
 });
