@@ -42,6 +42,10 @@ import {
   getUniqueBuiltInAlerts,
 } from '../alerts/sampleAlertGenerator.ts';
 import {
+  HELD_OUT_TEMPLATE_COUNT,
+  getHeldOutAlerts,
+} from '../alerts/heldOutAlerts.ts';
+import {
   SAVED_CONTEXT_DEPENDENT_23_OUTCOMES,
   SAVED_HARD_28_OUTCOMES,
   unpackSavedOutcomeTuples,
@@ -1035,6 +1039,21 @@ export function selectEvalSampleByPresetWithMeta(
     };
   }
 
+  if (preset === 'held_out') {
+    const pool = deduplicateAlertsByTemplate(getHeldOutAlerts());
+    return {
+      alerts: pool,
+      requestedCount: pool.length,
+      uniqueCorpusCount: HELD_OUT_TEMPLATE_COUNT,
+      wasCapped: false,
+      composition: computeDatasetComposition(pool, {
+        requestedCount: pool.length,
+        uniqueCorpusCount: HELD_OUT_TEMPLATE_COUNT,
+        wasCapped: false,
+      }),
+    };
+  }
+
   return selectBalancedEvalSampleWithMeta(workspaceAlerts ?? [], desiredCount);
 }
 
@@ -1453,6 +1472,10 @@ export function finalizeEvalRunFromAttempts(params: {
   return {
     id: runId ?? `eval_${config.architecture}_${Date.now()}`,
     config,
+    ...(config.samplePreset === 'held_out' ||
+    (primaryAttempts.length > 0 && primaryAttempts.every((p) => p.alert.datasetSplit === 'held-out'))
+      ? { datasetSplit: 'held-out' as const }
+      : {}),
     startedAt,
     finishedAt,
     alertCount: primaryAttempts.length,
@@ -2720,6 +2743,7 @@ export function buildEvalRunsCsv(
     'actual_free_tier_spend_usd',
     'prompts_version',
     'sample_preset',
+    'dataset_split',
     'chunk_size',
     'temperature',
     'concurrency',
@@ -2854,6 +2878,7 @@ export function buildEvalRunsCsv(
       0,
       run.config.promptsVersion ?? 'unspecified',
       run.config.samplePreset ?? 'standard',
+      run.datasetSplit ?? (run.config.samplePreset === 'held_out' ? 'held-out' : ''),
       run.config.chunkSize ?? 800,
       run.config.temperature ?? 0,
       run.config.concurrency,
@@ -3137,8 +3162,11 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
         run.metrics.costAssumptions?.pricingScenarioLabel ??
         run.metrics.costAssumptions?.pricingStatus ??
         'previous assumption';
+      const isHeldOut =
+        run.datasetSplit === 'held-out' || c.samplePreset === 'held_out';
+      const splitTag = isHeldOut ? ', split=`held-out`' : '';
       lines.push(
-        `  - **${ARCHITECTURE_LABELS[c.architecture]}**: pinnedModel=\`${c.model}\`, modelUsed=\`${run.modelUsed ?? c.model}\`, origin=\`${run.executionOrigin ?? 'live_gemini'}\`, prompts=\`${c.promptsVersion ?? 'unspecified'}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`, fallbacks=\`${realFb}\`, consistencyEscalations=\`${consEsc}\`), preset=\`${c.samplePreset ?? 'standard'}\`, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, recordedPricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok (\`${recScenarioLabel}\`; ${THINKING_TOKENS_LOWER_BOUND_LABEL})${compStr}`,
+        `  - **${ARCHITECTURE_LABELS[c.architecture]}${isHeldOut ? ' [held-out]' : ''}**: pinnedModel=\`${c.model}\`, modelUsed=\`${run.modelUsed ?? c.model}\`, origin=\`${run.executionOrigin ?? 'live_gemini'}\`, prompts=\`${c.promptsVersion ?? 'unspecified'}\`, alerts=\`${run.totalAttemptedCount ?? run.alertCount}\` (clean=\`${run.cleanCount ?? run.alertCount}\`, contaminated=\`${run.contaminatedCount ?? 0}\`, fallbacks=\`${realFb}\`, consistencyEscalations=\`${consEsc}\`), preset=\`${c.samplePreset ?? 'standard'}\`${splitTag}, T=\`${c.temperature ?? 0}\`, repeat=\`${c.repeatCount}x\`, recordedPricing=\`$${c.inputCostPerMillion}/$${c.outputCostPerMillion}\` per 1M tok (\`${recScenarioLabel}\`; ${THINKING_TOKENS_LOWER_BOUND_LABEL})${compStr}`,
       );
     }
   }
@@ -3162,6 +3190,15 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
   if (anyContextDependent) {
     lines.push(
       `> **Scope & Leakage Exclusion Disclaimer (Context-Dependent Set):** The 24-alert Context-Dependent Set (\`ctx_01\`–\`ctx_24\`) was designed to test tool use (Knowledge Base advisories, simulated threat-intel/case history, and allowlist context) and is **not a general detection benchmark**. Its metrics are reported in a separate row group and are never mixed into Standard Corpus totals. Furthermore, **\`CTX-2021\` (\`ctx_21\`) is flagged as \`"text leaks the answer (contains 'Simulation')"\` and is excluded from headline Context-Dependent metrics and per-evidence-source breakdowns** (shown in a separate flagged row below).`,
+    );
+    lines.push('');
+  }
+  const anyHeldOut = comparisonRuns.some(
+    (r) => r.datasetSplit === 'held-out' || r.config.samplePreset === 'held_out',
+  );
+  if (anyHeldOut) {
+    lines.push(
+      `> **Held-Out Evaluation Notice (\`held-out\`):** Results tagged **\`held-out\`** were run on the separate 36-alert held-out test set (\`HLD-3001\`–\`HLD-3036\`: 28 benign, 8 malicious across email, identity, and endpoint, including Indian/regional and tool-dependent cases). Prompts v2.2 and v2.3 are frozen; do not tune prompts against this set.`,
     );
     lines.push('');
   }
@@ -3253,8 +3290,11 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     const dispPerAlertCost = recalcRun.recalculatedCleanPerAlertUsd ?? perAlert.costPerAlertUsd;
     const dispCleanCost = recalcRun.recalculatedCleanCostUsd ?? cleanCost;
     const dispContamCost = recalcRun.recalculatedContaminatedCostUsd ?? contamCost;
+    const isHeldOutRow =
+      run.datasetSplit === 'held-out' || run.config.samplePreset === 'held_out';
+    const rowLabel = `${ARCHITECTURE_LABELS[run.config.architecture]}${isHeldOutRow ? ' **[held-out]**' : ''}`;
     lines.push(
-      `| ${ARCHITECTURE_LABELS[run.config.architecture]} | \`${run.config.model}\` | \`${originVal}\` | ${stdCount}/${totalAttempted} | ${contaminatedCount} | ${consEsc} | ${accStr} | ${precStr} | ${recStr} | ${f1Str} | ${consStr} | ${latText} | ${perAlert.avgLatencyMs} / ${perAlert.avgLatencyExclMs}ms (n=${perAlert.n}) | ${perAlert.inTokensPerAlert} / ${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${dispPerAlertCost.toFixed(5)} (${activeScenarioLabel}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}; n=${perAlert.n}) | $${dispCleanCost.toFixed(4)} / $${dispContamCost.toFixed(4)} (${activeScenarioLabel}) | ${judgeAvgText} |`,
+      `| ${rowLabel} | \`${run.config.model}\` | \`${originVal}\` | ${stdCount}/${totalAttempted} | ${contaminatedCount} | ${consEsc} | ${accStr} | ${precStr} | ${recStr} | ${f1Str} | ${consStr} | ${latText} | ${perAlert.avgLatencyMs} / ${perAlert.avgLatencyExclMs}ms (n=${perAlert.n}) | ${perAlert.inTokensPerAlert} / ${perAlert.outTokensPerAlert} (n=${perAlert.n}) | $${dispPerAlertCost.toFixed(5)} (${activeScenarioLabel}; ${THINKING_TOKENS_LOWER_BOUND_LABEL}; n=${perAlert.n}) | $${dispCleanCost.toFixed(4)} / $${dispContamCost.toFixed(4)} (${activeScenarioLabel}) | ${judgeAvgText} |`,
     );
   }
   lines.push('');

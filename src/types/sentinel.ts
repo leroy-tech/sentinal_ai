@@ -122,6 +122,7 @@ export interface SecurityAlert {
   category: string;
   difficulty: AlertDifficulty;
   decidingEvidenceSource?: DecidingEvidenceSource;
+  datasetSplit?: 'held-out';
   source: string;
   timestamp: string;
   severity: Severity;
@@ -225,6 +226,68 @@ export interface InvestigationReport {
 
 export type AnalystDecision = 'pending' | 'approved' | 'rejected' | 'escalated';
 
+export type AnalystFeedbackVerdict = 'correct' | 'incorrect' | 'unsure';
+
+export interface AnalystFeedbackEntry {
+  caseId: string;
+  alertId: string;
+  aiVerdict: Verdict | 'Unknown';
+  feedback: AnalystFeedbackVerdict;
+  reason: string;
+  modelUsed: string;
+  promptsVersion: string;
+  recordedAt: string;
+}
+
+export type AuditEventType =
+  | 'analysis'
+  | 'triage'
+  | 'investigation'
+  | 'evaluation'
+  | 'knowledge_query'
+  | 'security_lab'
+  | 'analyst_decision'
+  | 'analyst_feedback'
+  | 'health_check';
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  eventType: AuditEventType;
+  alertId: string;
+  caseId?: string;
+  model: string;
+  promptVersion: string;
+  toolsCalled: string[];
+  verdict: string;
+  routingDecision: string;
+  analystDecision: string;
+  reason?: string;
+  piiRedacted: boolean;
+  executionOrigin?: string;
+}
+
+export interface RuntimeSafetyStatus {
+  liveModeEnabled: boolean;
+  killSwitchTripped: boolean;
+  envKillSwitchLocked: boolean;
+  piiRedactionEnabled: boolean;
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  requestTimeoutMs: number;
+  piiStats?: {
+    enabled: boolean;
+    totalRedactions: number;
+    countsByCategory: {
+      person: number;
+      emailLocal: number;
+      phone: number;
+      username: number;
+    };
+    activeTokenCount: number;
+  };
+}
+
 export interface SecurityCase {
   id: string;
   alertId: string;
@@ -234,6 +297,7 @@ export interface SecurityCase {
   status: 'open' | 'investigating' | 'awaiting_decision' | 'closed';
   analystDecision: AnalystDecision;
   analystNotes?: string;
+  analystFeedback?: AnalystFeedbackEntry;
   severity: Severity;
   verdict?: Verdict;
   plan: string[];
@@ -488,7 +552,11 @@ export type FailureMode =
 
 export type EvalArchitecture = 'plain_llm' | 'single_agent' | 'multi_agent';
 
-export type EvalSamplePreset = 'standard' | 'context_dependent' | 'hard_plus_context';
+export type EvalSamplePreset =
+  | 'standard'
+  | 'context_dependent'
+  | 'hard_plus_context'
+  | 'held_out';
 
 export interface EvalConfig {
   id: string;
@@ -725,6 +793,7 @@ export interface EvalAlertOutcome {
 export interface EvalRunResult {
   id: string;
   config: EvalConfig;
+  datasetSplit?: 'held-out';
   startedAt: string;
   finishedAt: string;
   alertCount: number;

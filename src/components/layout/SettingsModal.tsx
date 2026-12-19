@@ -46,6 +46,7 @@ export function SettingsModal() {
     geminiProbeResult,
     isTestingGemini,
     testGeminiConnection,
+    updateSafetyControls,
   } = useSentinel();
 
   if (!settingsOpen) return null;
@@ -57,6 +58,7 @@ export function SettingsModal() {
   const serverDefaultModel = serverHealth?.models?.defaultGeneration ?? DEFAULT_GENERATION_MODEL;
   const highAccuracyEnabled = isHighAccuracyModel(workspace.selectedModel);
   const activePricing = getModelPricingConfig(workspace.selectedModel, pricingScenario);
+  const runtimeSafety = serverHealth?.runtimeSafety;
 
   return (
     <div
@@ -379,6 +381,120 @@ export function SettingsModal() {
             >
               {workspace.freeTierMode ? 'ON' : 'OFF'}
             </button>
+          </div>
+
+          {/* Server-Side Safety: Kill Switch, PII Redaction & Per-Request Limits */}
+          <div
+            data-testid="settings-runtime-safety"
+            className="p-3.5 rounded-lg bg-[#0B1120] border border-slate-800 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-semibold text-slate-200 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <span>Safety Controls, PII Redaction &amp; Limits</span>
+              </div>
+              <span className="font-mono text-[10px] text-slate-400">Server-enforced</span>
+            </div>
+
+            {/* Live-mode Kill Switch */}
+            <div className="flex items-start justify-between gap-4 pt-1 border-t border-slate-800/70">
+              <div className="space-y-0.5">
+                <div className="font-medium text-slate-200">Live-Mode Kill Switch</div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  {runtimeSafety?.envKillSwitchLocked
+                    ? 'Locked OFF by LIVE_MODE_ENABLED=false on the server. Demo mode and deterministic checks stay active.'
+                    : 'Immediately blocks all server-side Gemini API calls when tripped. Demo mode keeps working.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                data-testid="toggle-kill-switch-btn"
+                aria-checked={Boolean(runtimeSafety?.killSwitchTripped)}
+                aria-label="Toggle Live-mode kill switch"
+                disabled={Boolean(runtimeSafety?.envKillSwitchLocked)}
+                onClick={() =>
+                  void updateSafetyControls({
+                    killSwitchTripped: !runtimeSafety?.killSwitchTripped,
+                  })
+                }
+                className={`shrink-0 px-3 py-1.5 rounded-lg border text-xs font-mono font-medium transition-colors disabled:opacity-60 ${
+                  runtimeSafety?.killSwitchTripped
+                    ? 'bg-rose-500/20 border-rose-500/45 text-rose-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                {runtimeSafety?.envKillSwitchLocked
+                  ? 'ENV LOCKED'
+                  : runtimeSafety?.killSwitchTripped
+                    ? 'TRIPPED'
+                    : 'ARMED'}
+              </button>
+            </div>
+
+            {/* PII Redaction Toggle */}
+            <div className="flex items-start justify-between gap-4 pt-2 border-t border-slate-800/70">
+              <div className="space-y-0.5">
+                <div className="font-medium text-slate-200">
+                  PII Redaction Before LLM Calls
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Replaces personal names, email local-parts, phone numbers, and internal usernames
+                  with stable tokens while keeping domains, URLs, IPs, and hashes intact. Token
+                  mappings stay server-side only.
+                </p>
+                {runtimeSafety?.piiStats && (
+                  <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                    Redactions this session: {runtimeSafety.piiStats.totalRedactions} (names:{' '}
+                    {runtimeSafety.piiStats.countsByCategory.person}, email local-parts:{' '}
+                    {runtimeSafety.piiStats.countsByCategory.emailLocal}, phones:{' '}
+                    {runtimeSafety.piiStats.countsByCategory.phone}, usernames:{' '}
+                    {runtimeSafety.piiStats.countsByCategory.username})
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                role="switch"
+                data-testid="toggle-pii-redaction-btn"
+                aria-checked={runtimeSafety?.piiRedactionEnabled ?? true}
+                aria-label="Toggle PII redaction before LLM calls"
+                onClick={() =>
+                  void updateSafetyControls({
+                    piiRedactionEnabled: !(runtimeSafety?.piiRedactionEnabled ?? true),
+                  })
+                }
+                className={`shrink-0 px-3 py-1.5 rounded-lg border text-xs font-mono font-medium transition-colors ${
+                  (runtimeSafety?.piiRedactionEnabled ?? true)
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                }`}
+              >
+                {(runtimeSafety?.piiRedactionEnabled ?? true) ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* Per-request token & timeout limits */}
+            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/70 font-mono text-[11px] tabular-nums">
+              <div className="p-2 rounded bg-slate-900/70 border border-slate-800">
+                <div className="text-[10px] text-slate-500 font-sans">Max Input Tokens</div>
+                <div className="text-slate-200 mt-0.5">
+                  {(runtimeSafety?.maxInputTokens ?? 12000).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-900/70 border border-slate-800">
+                <div className="text-[10px] text-slate-500 font-sans">Max Output Tokens</div>
+                <div className="text-slate-200 mt-0.5">
+                  {(runtimeSafety?.maxOutputTokens ?? 4096).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-900/70 border border-slate-800">
+                <div className="text-[10px] text-slate-500 font-sans">Request Timeout</div>
+                <div className="text-slate-200 mt-0.5">
+                  {((runtimeSafety?.requestTimeoutMs ?? 25000) / 1000).toFixed(0)}s
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* Dual Live Gemini Connection Test */}

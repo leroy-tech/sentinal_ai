@@ -47,6 +47,7 @@ import type {
   SecurityAlert,
 } from '../../types/sentinel';
 import type { EvaluationStreamEvent } from '../../../server/evaluationService';
+import { AuditAndFeedbackPanel } from '../governance/AuditAndFeedbackPanel';
 import {
   aggregateFailureModes,
   ALL_FAILURE_MODES,
@@ -262,7 +263,7 @@ export function EvaluationObservabilityView() {
   } = useSentinel();
 
   const [activeTab, setActiveTab] = useState<
-    'benchmarks' | 'rag_quality' | 'traces' | 'research_notes'
+    'benchmarks' | 'rag_quality' | 'traces' | 'research_notes' | 'audit_feedback'
   >(evaluationInitialTab);
 
   // Reproducible experiment settings
@@ -444,7 +445,9 @@ export function EvaluationObservabilityView() {
     }
   }, [workspace.evalRuns, selectedRunId]);
 
-  const switchTab = (tab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes') => {
+  const switchTab = (
+    tab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes' | 'audit_feedback',
+  ) => {
     setActiveTab(tab);
     setEvaluationInitialTab(tab);
   };
@@ -1316,6 +1319,9 @@ export function EvaluationObservabilityView() {
               <option value="hard_plus_context:52">
                 Hard + Context-Dependent (28 + 24 = 52 alerts)
               </option>
+              <option value="held_out:36">
+                Held-Out Test Set (36: 28 benign / 8 malicious · held-out)
+              </option>
             </select>
           </div>
 
@@ -1563,7 +1569,23 @@ export function EvaluationObservabilityView() {
           </div>
         </div>
 
-        {(samplePreset !== 'standard' ||
+        {samplePreset === 'held_out' && (
+          <div
+            role="note"
+            data-testid="held-out-scope-banner"
+            className="p-2.5 rounded-lg bg-violet-500/10 border border-violet-500/35 text-xs text-violet-200 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-violet-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              <strong className="font-semibold text-violet-100">held-out Test Set (36 alerts):</strong>{' '}
+              Separate evaluation split (<span className="font-mono">HLD-3001–HLD-3036</span>: 28 benign, 8 malicious across email, identity, and endpoint, including Indian/regional and 12 tool-dependent cases). Prompts v2.2 and v2.3 are frozen — never tune prompts against this set. All results are marked{' '}
+              <strong className="font-mono text-violet-100">held-out</strong>.
+            </span>
+          </div>
+        )}
+
+        {(samplePreset === 'context_dependent' ||
+          samplePreset === 'hard_plus_context' ||
           latestByArch.some((r) => (r.metrics.contextDependentMetrics?.count ?? 0) > 0)) && (
           <div
             role="note"
@@ -1690,6 +1712,19 @@ export function EvaluationObservabilityView() {
             >
               <FileText className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Research Notes</span>
+            </button>
+            <button
+              type="button"
+              data-testid="tab-audit-feedback"
+              onClick={() => switchTab('audit_feedback')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                activeTab === 'audit_feedback'
+                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                  : 'bg-[#0B1120] border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Audit &amp; Feedback</span>
             </button>
           </div>
 
@@ -1913,6 +1948,8 @@ export function EvaluationObservabilityView() {
       {activeTab === 'research_notes' && (
         <ResearchNotesPanel evalRuns={workspace.evalRuns} traces={workspace.traces} />
       )}
+
+      {activeTab === 'audit_feedback' && <AuditAndFeedbackPanel />}
 
       {activeTab === 'benchmarks' && (
         <>
@@ -2146,6 +2183,15 @@ export function EvaluationObservabilityView() {
                                 <span className="font-medium text-slate-100">
                                   {ARCHITECTURE_LABELS[run.config.architecture]}
                                 </span>
+                                {(run.datasetSplit === 'held-out' ||
+                                  run.config.samplePreset === 'held_out') && (
+                                  <span
+                                    data-testid={`held-out-badge-${run.id}`}
+                                    className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-violet-500/15 border-violet-500/40 text-violet-300"
+                                  >
+                                    held-out
+                                  </span>
+                                )}
                                 {run.isRecordedDemo ? (
                                   <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-sky-500/15 border-sky-500/35 text-sky-300">
                                     Recorded demo data

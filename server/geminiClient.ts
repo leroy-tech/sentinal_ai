@@ -34,6 +34,19 @@ import {
   getGlobalDailyCallBudget,
   redactSensitiveSecrets,
 } from './abuseProtection.ts';
+import {
+  redactContentsForLlm,
+  redactTextForLlm,
+} from './piiRedactor.ts';
+import {
+  clampMaxOutputTokens,
+  clampRequestTimeoutMs,
+  estimateTokenCount,
+  estimateUnknownContentChars,
+  getMaxInputTokensLimit,
+  isEnvLiveModeLockedOff,
+  isLiveModeAllowed,
+} from './runtimeControls.ts';
 
 export { ThinkingLevel, Type };
 export type { Gemini429Details, GeminiQuotaTelemetry, ModelQuotaExhaustionRecord };
@@ -81,6 +94,7 @@ export interface StructuredGeminiOptions<T> {
   responseSchema: Schema;
   thinkingLevel?: ThinkingLevel;
   temperature?: number;
+  maxOutputTokens?: number;
   timeoutMs?: number;
   maxRetries?: number;
   waitFn?: (ms: number) => Promise<void>;
@@ -112,6 +126,7 @@ export interface FunctionCallingTurnOptions {
   functionDeclarations: FunctionDeclaration[];
   thinkingLevel?: ThinkingLevel;
   temperature?: number;
+  maxOutputTokens?: number;
   timeoutMs?: number;
   maxRetries?: number;
   waitFn?: (ms: number) => Promise<void>;
@@ -123,18 +138,42 @@ export class GeminiClientError extends Error {
   statusCode: number;
   retryable: boolean;
   quotaExhaustedBlock: boolean;
+  errorCode?: string;
 
   constructor(
     message: string,
     statusCode = 500,
     retryable = false,
-    options?: { quotaExhaustedBlock?: boolean },
+    options?: { quotaExhaustedBlock?: boolean; errorCode?: string },
   ) {
     super(message);
     this.name = 'GeminiClientError';
     this.statusCode = statusCode;
     this.retryable = retryable;
     this.quotaExhaustedBlock = Boolean(options?.quotaExhaustedBlock);
+    this.errorCode = options?.errorCode;
+  }
+}
+
+export function assertLiveModeAllowed(): void {
+  if (!isLiveModeAllowed()) {
+    const reason = isEnvLiveModeLockedOff()
+      ? 'Live mode is disabled by the server-side kill switch (LIVE_MODE_ENABLED=false). Deterministic checks and Demo mode remain available.'
+      : 'Live mode is paused by the server-side kill switch. Re-enable it in Settings or switch to Demo mode.';
+    throw new GeminiClientError(reason, 503, false, { errorCode: 'LIVE_MODE_DISABLED' });
+  }
+}
+
+export function assertInputTokenLimit(estimatedChars: number, label: string): void {
+  const maxTokens = getMaxInputTokensLimit();
+  const estimatedTokens = estimateTokenCount('x'.repeat(Math.max(0, estimatedChars)));
+  if (estimatedTokens > maxTokens) {
+    throw new GeminiClientError(
+      `${label} exceeds the per-request input token limit (~${estimatedTokens.toLocaleString()} estimated tokens > ${maxTokens.toLocaleString()} max). Shorten the input or raise GEMINI_MAX_INPUT_TOKENS.`,
+      400,
+      false,
+      { errorCode: 'INPUT_TOKEN_LIMIT_EXCEEDED' },
+    );
   }
 }
 
@@ -482,7 +521,13 @@ export function isQuotaExhaustedBlockError(err: unknown): boolean {
 export function isFallbackEligibleModelError(err: unknown): boolean {
   if (isQuotaExhaustedBlockError(err)) return false;
   if (isInvalidKeyOrMissingKeyError(err)) return false;
-  if (err instanceof GeminiClientError && err.statusCode === 503 && !err.retryable) {
+  if (
+    err instanceof GeminiClientError &&
+    (err.errorCode === 'LIVE_MODE_DISABLED' ||
+      err.errorCode === 'INPUT_TOKEN_LIMIT_EXCEEDED' ||
+      (err.statusCode === 503 && !err.retryable) ||
+      (err.statusCode === 400 && !err.retryable))
+  ) {
     return false;
   }
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
@@ -614,6 +659,13 @@ export function classifyGeminiErrorMessage(err: unknown): {
 
 export function isRetryableError(err: unknown): boolean {
   if (isQuotaExhaustedBlockError(err) || isDailyQuotaError(err) || isInvalidKeyOrMissingKeyError(err)) {
+    return false;
+  }
+  if (
+    err instanceof GeminiClientError &&
+    !err.retryable &&
+    (err.errorCode === 'LIVE_MODE_DISABLED' || err.errorCode === 'INPUT_TOKEN_LIMIT_EXCEEDED')
+  ) {
     return false;
   }
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
@@ -868,8 +920,18 @@ export async function executeWithModelFallback<T>(params: {
 export async function generateStructuredJson<T>(
   options: StructuredGeminiOptions<T>,
 ): Promise<StructuredGeminiResult<T>> {
+  assertLiveModeAllowed();
+  const redactedPrompt = redactTextForLlm(options.prompt).text;
+  const redactedSystem = options.systemInstruction
+    ? redactTextForLlm(options.systemInstruction).text
+    : undefined;
+  assertInputTokenLimit(
+    redactedPrompt.length + (redactedSystem?.length ?? 0),
+    'Structured generation prompt',
+  );
+  const maxOutputTokens = clampMaxOutputTokens(options.maxOutputTokens);
   const ai = getGeminiClient();
-  const timeoutMs = options.timeoutMs ?? 25000;
+  const timeoutMs = clampRequestTimeoutMs(options.timeoutMs);
   const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
   const waitFn = options.waitFn ?? sleep;
   const shouldRetryFn = options.skipInnerTemporaryServerRetry
@@ -893,9 +955,10 @@ export async function generateStructuredJson<T>(
         withRetryTelemetry(
           async () => {
             const config: Record<string, unknown> = {
-              systemInstruction: options.systemInstruction,
+              systemInstruction: redactedSystem,
               responseMimeType: 'application/json',
               responseSchema: options.responseSchema,
+              maxOutputTokens,
             };
             if (typeof options.temperature === 'number') {
               config.temperature = options.temperature;
@@ -904,6 +967,7 @@ export async function generateStructuredJson<T>(
               config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
             }
 
+            assertLiveModeAllowed();
             assertGlobalDailyBudgetNotExceeded();
             assertServerModelNotExhausted(activeModel);
             recordGeminiSdkAttempt(activeModel);
@@ -912,7 +976,7 @@ export async function generateStructuredJson<T>(
               response = await withTimeout(
                 ai.models.generateContent({
                   model: activeModel,
-                  contents: options.prompt,
+                  contents: redactedPrompt,
                   config,
                 }),
                 timeoutMs,
@@ -1004,8 +1068,18 @@ export async function generateFunctionCallingTurn(
   retryWaitMs: number;
   failedAttemptDurationMs: number;
 }> {
+  assertLiveModeAllowed();
+  const redactedSystem = options.systemInstruction
+    ? redactTextForLlm(options.systemInstruction).text
+    : undefined;
+  const redactedContents = redactContentsForLlm(options.contents).contents;
+  assertInputTokenLimit(
+    estimateUnknownContentChars(redactedContents) + (redactedSystem?.length ?? 0),
+    'Function-calling prompt',
+  );
+  const maxOutputTokens = clampMaxOutputTokens(options.maxOutputTokens);
   const ai = getGeminiClient();
-  const timeoutMs = options.timeoutMs ?? 25000;
+  const timeoutMs = clampRequestTimeoutMs(options.timeoutMs);
   const maxRetries = options.maxRetries ?? GEMINI_RATE_LIMITS.defaultRetries;
   const waitFn = options.waitFn ?? sleep;
   const shouldRetryFn = options.skipInnerTemporaryServerRetry
@@ -1029,7 +1103,8 @@ export async function generateFunctionCallingTurn(
         withRetryTelemetry(
           async () => {
             const config: Record<string, unknown> = {
-              systemInstruction: options.systemInstruction,
+              systemInstruction: redactedSystem,
+              maxOutputTokens,
               tools:
                 options.functionDeclarations.length > 0
                   ? [{ functionDeclarations: options.functionDeclarations }]
@@ -1042,6 +1117,7 @@ export async function generateFunctionCallingTurn(
               config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
             }
 
+            assertLiveModeAllowed();
             assertGlobalDailyBudgetNotExceeded();
             assertServerModelNotExhausted(activeModel);
             recordGeminiSdkAttempt(activeModel);
@@ -1050,7 +1126,7 @@ export async function generateFunctionCallingTurn(
               response = await withTimeout(
                 ai.models.generateContent({
                   model: activeModel,
-                  contents: options.contents,
+                  contents: redactedContents,
                   config,
                 }),
                 timeoutMs,
@@ -1119,14 +1195,21 @@ export async function embedTexts(
     return { embeddings: [], model, durationMs: 0 };
   }
 
+  assertLiveModeAllowed();
+  const redactedTexts = texts.map((text) => redactTextForLlm(text).text);
+  const totalChars = redactedTexts.reduce((acc, t) => acc + t.length, 0);
+  assertInputTokenLimit(totalChars, 'Embedding batch input');
+  const clampedTimeoutMs = clampRequestTimeoutMs(timeoutMs);
+
   const ai = getGeminiClient();
   const startedAt = Date.now();
 
   return withRetry(
     async () => {
-      const formattedContents = texts.map((text) => ({
+      const formattedContents = redactedTexts.map((text) => ({
         parts: [{ text }],
       }));
+      assertLiveModeAllowed();
       assertGlobalDailyBudgetNotExceeded();
       assertServerModelNotExhausted(model);
       recordGeminiSdkAttempt(model);
@@ -1137,7 +1220,7 @@ export async function embedTexts(
             model,
             contents: formattedContents,
           }),
-          timeoutMs,
+          clampedTimeoutMs,
           `Gemini embedContent (${model})`,
         );
         recordGeminiSdkSuccess();

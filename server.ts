@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   assertGlobalDailyBudgetNotExceeded,
+  assertLiveModeAllowed,
   classifyGeminiErrorMessage,
   DEFAULT_EMBEDDING_MODEL,
   embedTexts,
@@ -25,6 +26,19 @@ import {
   redactSensitiveSecrets,
   SlidingWindowRateLimiter,
 } from './server/abuseProtection.ts';
+import {
+  getRuntimeSafetyConfig,
+  updateRuntimeSafetyConfig,
+} from './server/runtimeControls.ts';
+import {
+  createPiiVault,
+  getPiiRedactionStats,
+} from './server/piiRedactor.ts';
+import {
+  appendAuditEntry,
+  exportAuditLogJson,
+  readAuditEntries,
+} from './server/auditLog.ts';
 import { extractGemini429Details, getPacificDateKey } from './src/utils/geminiQuota.ts';
 import {
   GEMINI_MODEL_PRICING,
@@ -180,6 +194,11 @@ async function startServer() {
     next();
   });
 
+  const buildRuntimeSafetyPayload = () => ({
+    ...getRuntimeSafetyConfig(),
+    piiStats: getPiiRedactionStats(),
+  });
+
   const guardLiveGeminiRoute: express.RequestHandler = (req, res, next) => {
     // Allow deterministic offline code-control checks in Security Lab without consuming rate budget
     if (
@@ -187,6 +206,21 @@ async function startServer() {
       req.body?.executionMode === 'deterministic_controls'
     ) {
       next();
+      return;
+    }
+
+    try {
+      assertLiveModeAllowed();
+    } catch (killErr) {
+      res.status(503).json({
+        ok: false,
+        errorCode: 'LIVE_MODE_DISABLED',
+        error: formatSafeErrorMessage(
+          killErr,
+          'Live mode is disabled by the server-side kill switch.',
+        ),
+        runtimeSafety: buildRuntimeSafetyPayload(),
+      });
       return;
     }
 
@@ -240,6 +274,7 @@ async function startServer() {
       },
       modelPricing: GEMINI_MODEL_PRICING,
       rateLimits: GEMINI_RATE_LIMITS,
+      runtimeSafety: buildRuntimeSafetyPayload(),
       quotaTelemetry: getGeminiQuotaTelemetry(),
       registeredTools: baselineRegistry.listMetadata().map((t) => ({
         name: t.name,
@@ -249,6 +284,145 @@ async function startServer() {
       })),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Server-side safety controls (kill switch, PII redaction toggle, per-request limits)
+  app.get('/api/safety/controls', (_req, res) => {
+    res.json({
+      ok: true,
+      runtimeSafety: buildRuntimeSafetyPayload(),
+    });
+  });
+
+  app.post('/api/safety/controls', (req, res) => {
+    const rate = quotaSyncRateLimiter.checkAndConsume(extractClientIp(req));
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        errorCode: 'RATE_LIMITED',
+        error: rate.reason ?? 'Too many safety control updates.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const update: { killSwitchTripped?: boolean; piiRedactionEnabled?: boolean } = {};
+
+    if (body.killSwitchTripped !== undefined) {
+      if (typeof body.killSwitchTripped !== 'boolean') {
+        res.status(400).json({ ok: false, error: 'killSwitchTripped must be a boolean.' });
+        return;
+      }
+      update.killSwitchTripped = body.killSwitchTripped;
+    }
+    if (body.piiRedactionEnabled !== undefined) {
+      if (typeof body.piiRedactionEnabled !== 'boolean') {
+        res.status(400).json({ ok: false, error: 'piiRedactionEnabled must be a boolean.' });
+        return;
+      }
+      update.piiRedactionEnabled = body.piiRedactionEnabled;
+    }
+
+    updateRuntimeSafetyConfig(update);
+    const runtimeSafety = buildRuntimeSafetyPayload();
+    res.json({
+      ok: true,
+      runtimeSafety,
+      envLockedNotice:
+        update.killSwitchTripped === false && runtimeSafety.envKillSwitchLocked
+          ? 'Live mode remains locked OFF by the LIVE_MODE_ENABLED=false environment variable.'
+          : undefined,
+    });
+  });
+
+  // Preview PII redaction without storing or returning any reverse token mapping
+  app.post('/api/pii/preview', (req, res) => {
+    const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+    if (!rawText) {
+      res.status(400).json({ ok: false, error: 'text field is required.' });
+      return;
+    }
+    if (rawText.length > 10_000) {
+      res.status(400).json({ ok: false, error: 'Preview text exceeds 10,000 character limit.' });
+      return;
+    }
+    const ephemeral = createPiiVault();
+    const result = ephemeral.redactText(redactSensitiveSecrets(rawText), { enabled: true });
+    res.json({
+      ok: true,
+      redactedText: result.text,
+      redactionCount: result.redactionCount,
+      countsByCategory: result.countsByCategory,
+    });
+  });
+
+  // Append-only audit log endpoints (strictly no update or delete routes)
+  app.get('/api/audit-log', (req, res) => {
+    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 200;
+    const alertId = typeof req.query.alertId === 'string' ? req.query.alertId : undefined;
+    const eventType = typeof req.query.eventType === 'string' ? req.query.eventType : undefined;
+    const entries = readAuditEntries({
+      limit: Number.isFinite(limitRaw) ? limitRaw : 200,
+      alertId,
+      eventType,
+    });
+    res.json({
+      ok: true,
+      appendOnly: true,
+      totalReturned: entries.length,
+      entries,
+    });
+  });
+
+  app.get('/api/audit-log/export', (_req, res) => {
+    const bundle = exportAuditLogJson();
+    res.setHeader('Content-Disposition', 'attachment; filename="sentinelai-audit-log.json"');
+    res.json(bundle);
+  });
+
+  app.post('/api/audit-log', (req, res) => {
+    const rate = quotaSyncRateLimiter.checkAndConsume(extractClientIp(req));
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        errorCode: 'RATE_LIMITED',
+        error: rate.reason ?? 'Too many audit log writes.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const requestedEvent =
+      body.eventType === 'analyst_feedback' ? 'analyst_feedback' : 'analyst_decision';
+    try {
+      const entry = appendAuditEntry({
+        eventType: requestedEvent,
+        alertId: typeof body.alertId === 'string' ? body.alertId : 'N/A',
+        caseId: typeof body.caseId === 'string' ? body.caseId : undefined,
+        model: typeof body.model === 'string' ? body.model : 'N/A',
+        promptVersion: typeof body.promptVersion === 'string' ? body.promptVersion : 'N/A',
+        toolsCalled: Array.isArray(body.toolsCalled)
+          ? body.toolsCalled.filter((x): x is string => typeof x === 'string')
+          : [],
+        verdict: typeof body.verdict === 'string' ? body.verdict : 'Unknown',
+        routingDecision:
+          typeof body.routingDecision === 'string' ? body.routingDecision : 'human_review',
+        analystDecision:
+          typeof body.analystDecision === 'string' ? body.analystDecision : 'pending',
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+        piiRedacted: true,
+        executionOrigin:
+          typeof body.executionOrigin === 'string' ? body.executionOrigin : undefined,
+      });
+      res.status(201).json({ ok: true, entry });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Failed to append audit log entry.'),
+      });
+    }
   });
 
   app.post('/api/quota/sync', (req, res) => {
@@ -307,6 +481,22 @@ async function startServer() {
       const model = resolveValidatedRouteModel(req.body?.model, getDefaultReasoningModel());
 
       const result = await analyzeRawAlertWithGemini({ rawContent, model });
+      try {
+        appendAuditEntry({
+          eventType: 'analysis',
+          alertId: typeof req.body?.alertId === 'string' ? req.body.alertId : 'MANUAL',
+          model: result.llm?.modelUsed ?? model,
+          promptVersion: 'analyzer-v1',
+          toolsCalled: ['deterministic_scoreRisk'],
+          verdict: result.llm?.verdict ?? 'Unknown',
+          routingDecision: result.deterministic.riskScore >= 60 ? 'escalate_review' : 'standard_review',
+          analystDecision: 'pending',
+          piiRedacted: getRuntimeSafetyConfig().piiRedactionEnabled,
+          executionOrigin: result.llm?.usedFallbackModel ? 'mixed_fallback' : 'live_gemini',
+        });
+      } catch {
+        // Non-fatal audit write failure
+      }
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(resolveApiErrorStatus(err)).json({
@@ -413,6 +603,29 @@ async function startServer() {
           : [],
       });
 
+      const toolsCalled = result.steps.flatMap((s) => s.toolCalls.map((tc) => tc.toolName));
+      try {
+        appendAuditEntry({
+          eventType: 'investigation',
+          alertId: result.report.entities ? (body.alertId?.trim().slice(0, 64) || 'ALT-INV') : 'ALT-INV',
+          caseId: body.caseId?.trim().slice(0, 64),
+          model: result.report.modelUsed ?? body.model ?? getDefaultReasoningModel(),
+          promptVersion: result.report.promptsVersion ?? promptsVersion,
+          toolsCalled,
+          verdict: result.report.verdict,
+          routingDecision:
+            result.consistencyCheck?.status === 'escalated_disagreement'
+              ? 'consistency_escalation'
+              : result.report.verdict === 'Phishing'
+                ? 'containment_approval'
+                : 'analyst_review',
+          analystDecision: 'pending',
+          piiRedacted: getRuntimeSafetyConfig().piiRedactionEnabled,
+          executionOrigin: result.report.executionOrigin,
+        });
+      } catch {
+        // Non-fatal audit write failure
+      }
       res.json({ ok: true, result });
     } catch (err) {
       res.status(resolveApiErrorStatus(err)).json({
@@ -906,6 +1119,7 @@ async function startServer() {
       const samplePreset =
         body.samplePreset === 'context_dependent' ||
         body.samplePreset === 'hard_plus_context' ||
+        body.samplePreset === 'held_out' ||
         body.samplePreset === 'standard'
           ? body.samplePreset
           : undefined;
@@ -1081,6 +1295,7 @@ async function startServer() {
     const samplePreset =
       body.samplePreset === 'context_dependent' ||
       body.samplePreset === 'hard_plus_context' ||
+      body.samplePreset === 'held_out' ||
       body.samplePreset === 'standard'
         ? body.samplePreset
         : undefined;

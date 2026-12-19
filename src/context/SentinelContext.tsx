@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AnalystDecision,
+  AnalystFeedbackEntry,
+  AnalystFeedbackVerdict,
   AppMode,
   DeterministicAnalysisResult,
   EvalRunResult,
@@ -10,6 +12,7 @@ import type {
   ModuleRoute,
   RagBenchmarkRun,
   RagChatMessage,
+  RuntimeSafetyStatus,
   SecurityCase,
   SecurityTestMode,
   SecurityTestRun,
@@ -84,6 +87,7 @@ export interface ServerHealthStatus {
     }
   >;
   rateLimits?: typeof GEMINI_RATE_LIMITS;
+  runtimeSafety?: RuntimeSafetyStatus;
   quotaTelemetry?: GeminiQuotaTelemetry;
   registeredTools: Array<{
     name: string;
@@ -183,10 +187,26 @@ interface SentinelContextValue {
     decision: Exclude<AnalystDecision, 'pending'>,
     notes?: string,
   ) => void;
+  submitAnalystFeedback: (
+    caseId: string,
+    feedback: AnalystFeedbackVerdict,
+    reason: string,
+  ) => void;
+  updateSafetyControls: (update: {
+    killSwitchTripped?: boolean;
+    piiRedactionEnabled?: boolean;
+  }) => Promise<RuntimeSafetyStatus | null>;
   selectedTraceId: string | null;
   setSelectedTraceId: (traceId: string | null) => void;
-  evaluationInitialTab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes';
-  setEvaluationInitialTab: (tab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes') => void;
+  evaluationInitialTab:
+    | 'benchmarks'
+    | 'rag_quality'
+    | 'traces'
+    | 'research_notes'
+    | 'audit_feedback';
+  setEvaluationInitialTab: (
+    tab: 'benchmarks' | 'rag_quality' | 'traces' | 'research_notes' | 'audit_feedback',
+  ) => void;
   openTraceInEvaluator: (traceId: string) => void;
   openRagQualityInEvaluator: () => void;
   addTrace: (trace: ExecutionTrace) => void;
@@ -245,7 +265,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     initialDemoWorkspace.traces[0]?.id ?? null,
   );
   const [evaluationInitialTab, setEvaluationInitialTab] = useState<
-    'benchmarks' | 'rag_quality' | 'traces' | 'research_notes'
+    'benchmarks' | 'rag_quality' | 'traces' | 'research_notes' | 'audit_feedback'
   >('benchmarks');
   const [ragChatMessages, setRagChatMessages] = useState<RagChatMessage[]>(initialDemoRagMessages);
   const [notification, setNotification] = useState<{
@@ -737,9 +757,35 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
+  const appendClientAuditEvent = useCallback(
+    (payload: {
+      eventType: 'analyst_decision' | 'analyst_feedback';
+      alertId: string;
+      caseId: string;
+      model: string;
+      promptVersion: string;
+      toolsCalled: string[];
+      verdict: string;
+      routingDecision: string;
+      analystDecision: string;
+      reason?: string;
+      executionOrigin?: string;
+    }) => {
+      void fetch('/api/audit-log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {
+        // Non-fatal: UI state remains updated even if backend is offline
+      });
+    },
+    [],
+  );
+
   const submitAnalystDecision = useCallback(
     (caseId: string, decision: Exclude<AnalystDecision, 'pending'>, notes?: string) => {
       const now = new Date().toISOString();
+      const target = workspace.cases.find((c) => c.id === caseId);
       setWorkspace((prev) => ({
         ...prev,
         cases: prev.cases.map((c) =>
@@ -754,10 +800,131 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
             : c,
         ),
       }));
+      if (target) {
+        appendClientAuditEvent({
+          eventType: 'analyst_decision',
+          alertId: target.alertId,
+          caseId: target.id,
+          model: target.modelUsed ?? workspace.selectedModel,
+          promptVersion: target.promptsVersion ?? 'N/A',
+          toolsCalled: target.steps.flatMap((s) => s.toolCalls.map((tc) => tc.toolName)),
+          verdict: target.verdict ?? target.report?.verdict ?? 'Unknown',
+          routingDecision:
+            decision === 'escalated'
+              ? 'tier2_escalation'
+              : decision === 'approved'
+                ? 'containment_approved'
+                : 'false_positive_closed',
+          analystDecision: decision,
+          reason: notes?.trim() || undefined,
+          executionOrigin: target.executionOrigin,
+        });
+      }
       setNotification({
         type: 'success',
         message: `Case ${caseId} updated: Analyst decision recorded as "${decision}".`,
       });
+    },
+    [workspace.cases, workspace.selectedModel, appendClientAuditEvent],
+  );
+
+  const submitAnalystFeedback = useCallback(
+    (caseId: string, feedback: AnalystFeedbackVerdict, reason: string) => {
+      const now = new Date().toISOString();
+      const trimmedReason = reason.trim() || `Marked AI verdict as ${feedback}`;
+      const target = workspace.cases.find((c) => c.id === caseId);
+      if (!target) return;
+
+      const entry: AnalystFeedbackEntry = {
+        caseId: target.id,
+        alertId: target.alertId,
+        aiVerdict: target.verdict ?? target.report?.verdict ?? 'Unknown',
+        feedback,
+        reason: trimmedReason,
+        modelUsed: target.modelUsed ?? workspace.selectedModel,
+        promptsVersion: target.promptsVersion ?? 'N/A',
+        recordedAt: now,
+      };
+
+      setWorkspace((prev) => ({
+        ...prev,
+        cases: prev.cases.map((c) =>
+          c.id === caseId
+            ? {
+                ...c,
+                analystFeedback: entry,
+                updatedAt: now,
+              }
+            : c,
+        ),
+      }));
+
+      appendClientAuditEvent({
+        eventType: 'analyst_feedback',
+        alertId: target.alertId,
+        caseId: target.id,
+        model: entry.modelUsed,
+        promptVersion: entry.promptsVersion,
+        toolsCalled: target.steps.flatMap((s) => s.toolCalls.map((tc) => tc.toolName)),
+        verdict: entry.aiVerdict,
+        routingDecision:
+          feedback === 'incorrect'
+            ? 'feedback_disagreement'
+            : feedback === 'unsure'
+              ? 'feedback_unsure'
+              : 'feedback_agreement',
+        analystDecision: `verdict_${feedback}`,
+        reason: trimmedReason,
+        executionOrigin: target.executionOrigin,
+      });
+
+      setNotification({
+        type: 'success',
+        message: `Feedback saved for ${caseId}: AI verdict marked "${feedback}".`,
+      });
+    },
+    [workspace.cases, workspace.selectedModel, appendClientAuditEvent],
+  );
+
+  const updateSafetyControls = useCallback(
+    async (update: {
+      killSwitchTripped?: boolean;
+      piiRedactionEnabled?: boolean;
+    }): Promise<RuntimeSafetyStatus | null> => {
+      try {
+        const res = await fetch('/api/safety/controls', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(update),
+        });
+        const data = await parseApiJson<{
+          ok?: boolean;
+          runtimeSafety?: RuntimeSafetyStatus;
+          envLockedNotice?: string;
+          error?: string;
+        }>(res, '/api/safety/controls');
+        if (!res.ok || !data.ok || !data.runtimeSafety) {
+          throw new Error(data.error || `Safety update failed (${res.status})`);
+        }
+        setServerHealth((prev) =>
+          prev ? { ...prev, runtimeSafety: data.runtimeSafety } : prev,
+        );
+        if (data.envLockedNotice) {
+          setNotification({ type: 'error', message: data.envLockedNotice });
+        } else {
+          setNotification({
+            type: 'success',
+            message: 'Updated server-side safety controls.',
+          });
+        }
+        return data.runtimeSafety;
+      } catch (err) {
+        setNotification({
+          type: 'error',
+          message: formatFriendlyApiError(err, 'Safety controls update'),
+        });
+        return null;
+      }
     },
     [],
   );
@@ -1096,6 +1263,8 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     createQuickSampleCase,
     applyInvestigationResult,
     submitAnalystDecision,
+    submitAnalystFeedback,
+    updateSafetyControls,
     selectedTraceId,
     setSelectedTraceId,
     evaluationInitialTab,

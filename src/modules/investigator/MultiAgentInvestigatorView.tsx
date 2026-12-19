@@ -31,6 +31,7 @@ import { calculateCostForPricingScenario } from '../../core/tracing';
 import type {
   AgentRole,
   AgentStep,
+  AnalystFeedbackVerdict,
   ConsistencyCheckResult,
   ExecutionTrace,
   InvestigationReport,
@@ -38,6 +39,7 @@ import type {
   ToolCategory,
   ToolExecutionRecord,
 } from '../../types/sentinel';
+import { ANALYST_FEEDBACK_REASON_PRESETS } from '../governance/analystFeedback';
 import type { InvestigatorStreamEvent } from '../../../server/investigatorService';
 import { AGENT_PROFILES, getAgentSystemPrompt } from './agentDefinitions';
 import {
@@ -88,6 +90,7 @@ export function MultiAgentInvestigatorView() {
     createQuickSampleCase,
     applyInvestigationResult,
     submitAnalystDecision,
+    submitAnalystFeedback,
     localTools,
     setActiveRoute,
     openTraceInEvaluator,
@@ -112,6 +115,8 @@ export function MultiAgentInvestigatorView() {
   const [showRawAlert, setShowRawAlert] = useState(false);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [analystNotes, setAnalystNotes] = useState('');
+  const [feedbackChoice, setFeedbackChoice] = useState<AnalystFeedbackVerdict>('correct');
+  const [feedbackReason, setFeedbackReason] = useState('');
 
   const [runningCaseId, setRunningCaseId] = useState<string | null>(null);
   const [liveStageLabel, setLiveStageLabel] = useState<string | null>(null);
@@ -149,9 +154,11 @@ export function MultiAgentInvestigatorView() {
 
   useEffect(() => {
     setAnalystNotes(activeCase?.analystNotes ?? '');
+    setFeedbackChoice(activeCase?.analystFeedback?.feedback ?? 'correct');
+    setFeedbackReason(activeCase?.analystFeedback?.reason ?? '');
     setRunError(null);
     setPendingLiveConfirmCase(null);
-  }, [activeCase?.id]);
+  }, [activeCase?.id, activeCase?.analystFeedback?.feedback, activeCase?.analystFeedback?.reason]);
 
   const toggleToolDetail = (toolRecordId: string) => {
     setExpandedToolIds((prev) => ({
@@ -1312,6 +1319,106 @@ Static Signals: ${targetCase.deterministicAnalysis.signals.map((s) => `${s.label
                             <span>View Trace ({linkedTrace.spans.length} spans)</span>
                           </button>
                         )}
+                      </div>
+
+                      {/* Analyst Verdict Feedback Loop */}
+                      <div
+                        data-testid="analyst-feedback-section"
+                        className="mt-4 pt-4 border-t border-slate-800/80 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h5 className="text-xs font-semibold text-slate-200">
+                              Analyst Verdict Feedback (AI Quality Loop)
+                            </h5>
+                            <p className="text-[11px] text-slate-400">
+                              Mark whether the AI verdict ({displayedReport.verdict}) is correct,
+                              incorrect, or unsure. Logged to the append-only audit log and
+                              exportable as labelled data.
+                            </p>
+                          </div>
+                          {activeCase.analystFeedback && (
+                            <span
+                              data-testid="saved-feedback-badge"
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium capitalize ${
+                                activeCase.analystFeedback.feedback === 'correct'
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                  : activeCase.analystFeedback.feedback === 'incorrect'
+                                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                    : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                              }`}
+                            >
+                              Saved: {activeCase.analystFeedback.feedback}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {(['correct', 'incorrect', 'unsure'] as AnalystFeedbackVerdict[]).map(
+                            (opt) => {
+                              const selected = feedbackChoice === opt;
+                              const activeClass =
+                                opt === 'correct'
+                                  ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-200'
+                                  : opt === 'incorrect'
+                                    ? 'bg-rose-500/20 border-rose-500/45 text-rose-200'
+                                    : 'bg-amber-500/20 border-amber-500/45 text-amber-200';
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  data-testid={`feedback-choice-${opt}`}
+                                  aria-pressed={selected}
+                                  onClick={() => setFeedbackChoice(opt)}
+                                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium capitalize transition-colors ${
+                                    selected
+                                      ? activeClass
+                                      : 'bg-[#0B1120] border-slate-700 text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            },
+                          )}
+                          <select
+                            aria-label="Feedback reason preset"
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) setFeedbackReason(e.target.value);
+                            }}
+                            className="bg-[#0B1120] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                          >
+                            <option value="">Choose common reason...</option>
+                            {ANALYST_FEEDBACK_REASON_PRESETS.map((preset) => (
+                              <option key={preset} value={preset}>
+                                {preset}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            data-testid="feedback-reason-input"
+                            aria-label="Reason for verdict feedback"
+                            value={feedbackReason}
+                            onChange={(e) => setFeedbackReason(e.target.value)}
+                            placeholder="Explain why the AI verdict is correct, incorrect, or unsure..."
+                            className="flex-1 bg-[#0B1120] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                          />
+                          <button
+                            type="button"
+                            data-testid="save-feedback-btn"
+                            onClick={() =>
+                              submitAnalystFeedback(activeCase.id, feedbackChoice, feedbackReason)
+                            }
+                            className="px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            Save Verdict Feedback
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </section>

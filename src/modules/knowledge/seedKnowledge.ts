@@ -181,6 +181,48 @@ Routine or urgent-sounding alerts involving the following pre-approved partner d
 - IP 208.84.112.19 — Provisioned SentinelCorp Zscaler Chicago corporate VPN egress PoP.
 - ironclad-esign.org — Approved corporate legal contract & tax e-signature vendor.`,
   },
+  {
+    id: 'kb_seed_regional_ops_registry',
+    name: 'Regional-Operations-And-Partner-Registry.md',
+    mimeType: 'text/markdown',
+    content: `# Regional Operations & Authorized Partner Registry (APAC / India)
+Document Owner: Corporate IT & Finance Operations
+Effective Date: 2026-10-01 | Classification: Internal Reference
+
+## Sanctioned Tax & E-Invoice Connectors
+Finance teams operating regional subsidiaries reconcile monthly GST and e-invoice ledgers through the following contracted connector:
+- Domain: einvoice.dakshin-gst-bridge.in (parent domain dakshin-gst-bridge.in)
+- Authorized Sender: einvoice-ops@dakshin-gst-bridge.in
+- Purpose: Approved GST Suvidha Provider bridge for monthly GSTR-1 and e-invoice reconciliation notices. Routine portal confirmation emails referencing this sender and domain are authorized finance operations when SPF, DKIM, and DMARC pass.
+
+## Approved Endpoint Backup Utilities
+Regional office workstations and file servers run scheduled off-peak snapshot jobs between 01:00 and 03:30 IST:
+- Binary: kaveri_backup_agent.exe
+- Approved SHA-256 Prefix: b7c4e91f2a08
+- Behavior Note: Runs locally without commercial EV code-signing certificate during Volume Shadow Copy (VSS) compression sweeps. Telemetry events matching both this binary name and SHA-256 prefix b7c4e91f2a08 reflect sanctioned nightly backups.
+
+## Escalation Guidance
+If an event matches a partner domain above with authentication failures or unexpected destination URLs outside the listed hostname, treat it as unverified and escalate to the on-call analyst.`,
+  },
+  {
+    id: 'kb_seed_regional_fraud_advisory',
+    name: 'Q4-2026-Regional-Fraud-Advisory.md',
+    mimeType: 'text/markdown',
+    content: `# Threat Advisory: Q4-2026 Regional Parcel & Tax-File Fraud Campaigns
+Advisory Reference: SOC-ADV-2026-Q4-IND
+Severity: High | MITRE ATT&CK: T1566.002 (Spearphishing Link), T1204.002 (Malicious File)
+
+## Parcel Customs-Fee Credential & Payment Lure
+Threat actors distribute low-urgency SMS-to-email and courier notices quoting small INR customs shortfalls (typically ₹150–₹250) to harvest card and banking credentials. Messages often omit aggressive urgency phrasing and appear polite.
+- Confirmed Phishing Domain: speedpost-customs-clearance.in
+- Action: Block domain at mail/web gateways and revoke any session tokens entered via this portal.
+
+## Trojanized GST Reconciliation Workbook Dropper
+Accounts and tax assistants have received macro-enabled Excel workbooks masquerading as monthly reconciliation sheets that spawn wscript.exe to fetch a secondary payload.
+- Confirmed Malicious SHA-256 Prefix: e2f91b44c610
+- Observed File Pattern: GSTR2B_*_Reconcile.xlsm
+- Action: Isolate affected endpoint immediately, preserve volatile artifacts prior to reboot, and search proxy logs for outbound follow-on beacons.`,
+  },
 ];
 
 export const RAG_BENCHMARK_QUESTIONS: RagBenchmarkQuestion[] = [

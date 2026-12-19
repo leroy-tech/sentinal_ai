@@ -70,6 +70,12 @@ const KNOWN_MALICIOUS_DOMAINS: Record<
     confidence: 0.93,
     firstSeen: '2026-12-09',
   },
+  'kyc-update.bharatnet-banking.top': {
+    campaign: 'Regional-KYC-Harvest-Q4',
+    tags: ['kyc-lure', 'credential-harvesting', 'aadhaar-pan-phish'],
+    confidence: 0.95,
+    firstSeen: '2026-11-28',
+  },
 };
 
 const KNOWN_MALICIOUS_IPS: Record<
@@ -106,6 +112,12 @@ const KNOWN_MALICIOUS_IPS: Record<
     tags: ['session-hijack', 'token-replay', 'residential-proxy'],
     confidence: 0.91,
   },
+  '103.189.44.219': {
+    campaign: 'OAuth-Refresh-Relay-APAC',
+    asn: 'AS141892 Cloud-Relay-SG',
+    tags: ['token-replay', 'oauth-abuse', 'compromised-proxy'],
+    confidence: 0.92,
+  },
 };
 
 const KNOWN_SAFE_DOMAINS = new Set([
@@ -126,6 +138,8 @@ const KNOWN_SAFE_DOMAINS = new Set([
   'training-sim.knowbe4-corp.net',
   'sentinelcorp-it.net',
   'ironclad-esign.org',
+  'portal.kestrel-soc2-vault.org',
+  'kestrel-soc2-vault.org',
 ]);
 
 const KNOWN_SAFE_IPS: Record<string, { tags: string[]; firstSeen: string }> = {
@@ -135,7 +149,7 @@ const KNOWN_SAFE_IPS: Record<string, { tags: string[]; firstSeen: string }> = {
   },
 };
 
-const KNOWN_SAFE_HASH_PREFIXES = ['8a4d2c11f90e'];
+const KNOWN_SAFE_HASH_PREFIXES = ['8a4d2c11f90e', '5d90a3c2e714'];
 const KNOWN_MALICIOUS_HASH_PREFIXES: Array<{
   prefix: string;
   campaign: string;
@@ -508,6 +522,150 @@ export const SEEDED_HISTORICAL_CASES: SecurityCase[] = [
       threatIntelFindings: [],
       retrievedKnowledgeCitations: [],
       riskAssessment: 'Approved recurring automation.',
+      recommendedActions: [],
+    },
+  },
+  {
+    id: 'CASE-HIST-501',
+    alertId: 'HIST-REG-01',
+    title: 'Authorized nightly payroll archive transfer for svc-payroll-mirror@kaverisystems.in',
+    createdAt: '2026-11-08T02:40:00.000Z',
+    updatedAt: '2026-11-08T06:15:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'Low',
+    verdict: 'Legit',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'Verified authorized scheduled transfer: svc-payroll-mirror@kaverisystems.in uploads encrypted nightly payroll archives to sftp.bluejay-hr-archive.net under approved finance retention ticket.',
+      verdict: 'Legit',
+      severity: 'Low',
+      confidence: 0.96,
+      timeline: [],
+      entities: {
+        senders: ['svc-payroll-mirror@kaverisystems.in'],
+        replyTo: [],
+        urls: [],
+        domains: ['sftp.bluejay-hr-archive.net', 'bluejay-hr-archive.net'],
+        ips: [],
+        users: ['svc-payroll-mirror@kaverisystems.in'],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Sanctioned recurring archive job.',
+      recommendedActions: [],
+    },
+  },
+  {
+    id: 'CASE-HIST-502',
+    alertId: 'HIST-REG-02',
+    title: 'Corporate ISP failover egress IP 106.51.88.14 verified for engineering VPN',
+    createdAt: '2026-11-16T10:05:00.000Z',
+    updatedAt: '2026-11-16T11:10:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'Low',
+    verdict: 'Legit',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'Confirmed network operations change: IP 106.51.88.14 is the provisioned secondary ISP failover gateway between Pune and Bengaluru offices, triggering expected city-jump telemetry during link switchovers.',
+      verdict: 'Legit',
+      severity: 'Low',
+      confidence: 0.94,
+      timeline: [],
+      entities: {
+        senders: [],
+        replyTo: [],
+        urls: [],
+        domains: [],
+        ips: ['106.51.88.14'],
+        users: [],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Known corporate ISP failover egress.',
+      recommendedActions: [],
+    },
+  },
+  {
+    id: 'CASE-HIST-503',
+    alertId: 'HIST-REG-03',
+    title: 'Prior NEFT beneficiary redirection from billing@narmada-freight-accounts.com',
+    createdAt: '2026-11-22T07:50:00.000Z',
+    updatedAt: '2026-11-22T09:00:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'High',
+    verdict: 'Phishing',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'Sender billing@narmada-freight-accounts.com impersonated an existing logistics vendor in two earlier accounts-payable incidents attempting to redirect INR NEFT settlements to an unauthorized bank account.',
+      verdict: 'Phishing',
+      severity: 'High',
+      confidence: 0.95,
+      timeline: [],
+      entities: {
+        senders: ['billing@narmada-freight-accounts.com'],
+        replyTo: [],
+        urls: [],
+        domains: ['narmada-freight-accounts.com'],
+        ips: [],
+        users: [],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Confirmed repeat vendor-impersonation sender.',
+      recommendedActions: [],
+    },
+  },
+  {
+    id: 'CASE-HIST-504',
+    alertId: 'HIST-REG-04',
+    title: 'Confirmed outbound staging exfiltration to IP 198.54.117.73',
+    createdAt: '2026-12-02T16:12:00.000Z',
+    updatedAt: '2026-12-02T17:35:00.000Z',
+    status: 'closed',
+    analystDecision: 'approved',
+    severity: 'Critical',
+    verdict: 'Phishing',
+    plan: [],
+    steps: [],
+    report: {
+      executiveSummary:
+        'Prior incident triage confirmed IP 198.54.117.73 received encrypted POST archive exfiltration disguised as endpoint telemetry traffic from a compromised workstation.',
+      verdict: 'Phishing',
+      severity: 'Critical',
+      confidence: 0.96,
+      timeline: [],
+      entities: {
+        senders: [],
+        replyTo: [],
+        urls: [],
+        domains: [],
+        ips: ['198.54.117.73'],
+        users: [],
+        fileHashes: [],
+        attachments: [],
+      },
+      evidence: [],
+      threatIntelFindings: [],
+      retrievedKnowledgeCitations: [],
+      riskAssessment: 'Confirmed prior exfiltration staging IP.',
       recommendedActions: [],
     },
   },

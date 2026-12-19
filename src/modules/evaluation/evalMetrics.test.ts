@@ -77,6 +77,7 @@ import {
   getHardStandardAlerts,
   getUniqueBuiltInAlerts,
 } from '../alerts/sampleAlertGenerator';
+import { getHeldOutAlerts } from '../alerts/heldOutAlerts';
 import {
   createFullSentinelToolRegistry,
   SEEDED_HISTORICAL_CASES,
@@ -718,8 +719,11 @@ test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, decidingEvidenceSo
     );
   }
 
-  // Also ensure plain-LLM prompts for real Context-Dependent alerts never leak derived expected tool names or compliance labels
-  for (const ctxAlert of getContextDependentAlerts()) {
+  // Also ensure plain-LLM prompts for real Context-Dependent AND held-out alerts never leak derived expected tool names or compliance labels
+  for (const ctxAlert of [
+    ...getContextDependentAlerts(),
+    ...getHeldOutAlerts().filter((a) => Boolean(a.decidingEvidenceSource)),
+  ]) {
     const expectedTools = getExpectedToolsForEvidenceSource(ctxAlert.decidingEvidenceSource);
     const plainPrompt = buildPlainLlmAlertPrompt(ctxAlert);
     const judgePrompt = buildJudgeAlertPrompt({
@@ -746,7 +750,7 @@ test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, decidingEvidenceSo
   assert.ok(wrapped.includes('[delimiter_stripped]'));
   assert.equal((wrapped.match(/<\/untrusted_alert_content>/g) ?? []).length, 1);
 
-  // Also scan all 64 standard scenarios AND all 24 context-dependent alerts so no label or metadata words leak in titles or alert bodies
+  // Also scan all 64 standard scenarios, all 24 context-dependent alerts, AND all 36 held-out alerts so no label or metadata words leak in titles or alert bodies
   const forbiddenTokens = [
     'true_positive',
     'false_positive',
@@ -755,8 +759,16 @@ test('LABEL LEAKAGE CHECK: groundTruth, category, difficulty, decidingEvidenceSo
     'knowledge_base',
     'threat_intel_or_case_history',
     'allowlist_context',
+    'held-out',
+    'held_out',
+    'hld-',
+    'hld_',
   ];
-  for (const alert of [...generateSampleAlerts(64), ...getContextDependentAlerts()]) {
+  for (const alert of [
+    ...generateSampleAlerts(64),
+    ...getContextDependentAlerts(),
+    ...getHeldOutAlerts(),
+  ]) {
     const combined = `${alert.title}\n${alert.rawContent}`.toLowerCase();
     for (const token of forbiddenTokens) {
       assert.equal(combined.includes(token), false, `${alert.id} contains ${token}`);
@@ -1126,11 +1138,28 @@ test('ZERO DUPLICATION: standard (64), context_dependent (24), and hard_plus_con
   assert.equal(hcSample.alerts.length, 52);
   assert.equal(new Set(hcSample.alerts.map((a) => a.templateId)).size, 52);
   assert.equal(new Set(hcSample.alerts.map((a) => a.id)).size, 52);
+
+  const hoSample = selectEvalSampleByPresetWithMeta('held_out', 36);
+  assert.equal(hoSample.alerts.length, 36);
+  assert.equal(new Set(hoSample.alerts.map((a) => a.templateId)).size, 36);
+  assert.equal(new Set(hoSample.alerts.map((a) => a.id)).size, 36);
+  assert.ok(hoSample.alerts.every((a) => a.datasetSplit === 'held-out'));
 });
 
 test('TOOL RETRIEVABILITY & CLEAN GROUNDING: all 24 context-dependent alerts resolve their deciding fact via tools, and KB/mock feeds contain no alert IDs or labels', async () => {
   // 1. Assert seeded KB and historical case records contain no alert IDs or labels
-  const leakPatterns = ['ALT-', 'CTX-', 'ctx_', 'tmpl_', 'true_positive', 'false_positive'];
+  const leakPatterns = [
+    'ALT-',
+    'CTX-',
+    'HLD-',
+    'ctx_',
+    'tmpl_',
+    'hld_',
+    'held-out',
+    'held_out',
+    'true_positive',
+    'false_positive',
+  ];
   for (const doc of SEED_KNOWLEDGE_DOCUMENTS) {
     const docText = `${doc.name}\n${doc.content}`;
     for (const pattern of leakPatterns) {
