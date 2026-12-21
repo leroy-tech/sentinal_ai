@@ -8,6 +8,8 @@ import type {
 } from '../types/sentinel.ts';
 import type { TraceRecorder } from './tracing.ts';
 
+export const TOOLS_VERSION = 'tools-v1.1-email-domain-fix';
+
 export interface ToolMetadataSummary {
   name: string;
   description: string;
@@ -151,6 +153,7 @@ export class ToolRegistry {
         status: 'error',
         durationMs: Math.max(0, Date.now() - startMs),
         timestamp,
+        toolsVersion: TOOLS_VERSION,
       };
       this.executionLog.push(record);
       return record;
@@ -166,6 +169,7 @@ export class ToolRegistry {
             agent: context.callerRole,
             toolName: tool.name,
             toolArgs: args,
+            toolsVersion: TOOLS_VERSION,
           })
         : undefined;
 
@@ -185,6 +189,7 @@ export class ToolRegistry {
         status: 'denied',
         durationMs: Math.max(0, Date.now() - startMs),
         timestamp,
+        toolsVersion: TOOLS_VERSION,
       };
       this.executionLog.push(record);
       return record;
@@ -205,6 +210,7 @@ export class ToolRegistry {
         status: 'error',
         durationMs: Math.max(0, Date.now() - startMs),
         timestamp,
+        toolsVersion: TOOLS_VERSION,
       };
       this.executionLog.push(record);
       return record;
@@ -246,6 +252,7 @@ export class ToolRegistry {
         status: 'success',
         durationMs: Math.max(0, Date.now() - startMs),
         timestamp,
+        toolsVersion: TOOLS_VERSION,
       };
       this.executionLog.push(record);
       return record;
@@ -268,6 +275,7 @@ export class ToolRegistry {
         status: isTimeout ? 'timeout' : 'error',
         durationMs: Math.max(0, Date.now() - startMs),
         timestamp,
+        toolsVersion: TOOLS_VERSION,
       };
       this.executionLog.push(record);
       return record;

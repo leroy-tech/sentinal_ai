@@ -264,3 +264,96 @@ test('apiResponse helpers reject HTML fallback responses with Backend not reacha
     /Backend not reachable.*received HTML instead of stream/i,
   );
 });
+
+test('computeDashboardMetrics classifies synthetic demo data as illustrative_sample and splits mixed provenances', () => {
+  const demo = createRecordedDemoWorkspaceState();
+  const demoMetrics = computeDashboardMetrics(demo);
+
+  assert.equal(demoMetrics.provenance.alerts.illustrativeSample, demo.alerts.length);
+  assert.equal(demoMetrics.provenance.alerts.recordedDemo, 0);
+  assert.equal(demoMetrics.provenance.cases.illustrativeSample, demo.cases.length);
+  assert.equal(demoMetrics.provenance.cases.recordedDemo, 0);
+  assert.equal(demoMetrics.provenance.evalAccuracy, 'illustrative_sample');
+  assert.equal(demoMetrics.provenance.securityLab, 'illustrative_sample');
+  assert.equal(demoMetrics.provenance.knowledgeDocs.illustrativeSample, demo.knowledgeDocs.length);
+  assert.equal(demoMetrics.provenance.traces.illustrativeSample, demo.traces.length);
+
+  // Mix recorded_demo items alongside illustrative_sample items and verify split counts
+  const mixed = {
+    ...demo,
+    alerts: [
+      ...demo.alerts.slice(0, 2),
+      {
+        ...demo.alerts[2],
+        id: 'REC-1',
+        dataProvenance: 'recorded_demo' as const,
+      },
+    ],
+    cases: [
+      ...demo.cases.slice(0, 1),
+      {
+        ...demo.cases[1],
+        id: 'CASE-REC-1',
+        analystDecision: 'pending' as const,
+        status: 'awaiting_decision' as const,
+        dataProvenance: 'recorded_demo' as const,
+      },
+    ],
+    traces: [
+      ...demo.traces.slice(0, 2),
+      {
+        ...demo.traces[2],
+        id: 'trace_rec_1',
+        label: 'Multi-Agent Investigation · REC-1',
+        totalDurationMs: 5000,
+        dataProvenance: 'recorded_demo' as const,
+      },
+    ],
+    knowledgeDocs: [
+      ...demo.knowledgeDocs.slice(0, 2),
+      {
+        ...demo.knowledgeDocs[2],
+        id: 'kb_rec_1',
+        dataProvenance: 'recorded_demo' as const,
+      },
+    ],
+    evalRuns: [
+      {
+        ...demo.evalRuns[0],
+        id: 'eval_phase1_recorded',
+        isRecordedDemo: false,
+        dataProvenance: 'recorded_demo' as const,
+      },
+      ...demo.evalRuns,
+    ],
+    securityTestRuns: [
+      {
+        ...demo.securityTestRuns[0],
+        id: 'SECRUN-HARDENED-z35y9',
+        isRecordedDemo: false,
+        dataProvenance: 'recorded_demo' as const,
+      },
+      ...demo.securityTestRuns,
+    ],
+  };
+
+  const mixedMetrics = computeDashboardMetrics(mixed);
+  assert.equal(mixedMetrics.totalAlerts, 3);
+  assert.equal(mixedMetrics.provenance.alerts.illustrativeSample, 2);
+  assert.equal(mixedMetrics.provenance.alerts.recordedDemo, 1);
+
+  assert.equal(mixedMetrics.totalCases, 2);
+  assert.equal(mixedMetrics.provenance.cases.illustrativeSample, 1);
+  assert.equal(mixedMetrics.provenance.cases.recordedDemo, 1);
+  assert.equal(mixedMetrics.provenance.awaitingAnalystDecision.recordedDemo, 1);
+
+  assert.equal(mixedMetrics.provenance.evalAccuracy, 'recorded_demo');
+  assert.equal(mixedMetrics.provenance.securityLab, 'recorded_demo');
+  assert.equal(mixedMetrics.provenance.agentTraces.illustrativeSample, 2);
+  assert.equal(mixedMetrics.provenance.agentTraces.recordedDemo, 1);
+  assert.equal(mixedMetrics.provenance.agentTraceMetrics.recorded_demo.avgLatencyMs, 5000);
+  assert.equal(mixedMetrics.provenance.knowledgeDocs.illustrativeSample, 2);
+  assert.equal(mixedMetrics.provenance.knowledgeDocs.recordedDemo, 1);
+  assert.equal(mixedMetrics.provenance.traces.illustrativeSample, 2);
+  assert.equal(mixedMetrics.provenance.traces.recordedDemo, 1);
+});

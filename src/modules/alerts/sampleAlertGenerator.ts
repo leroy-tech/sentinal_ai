@@ -1349,13 +1349,48 @@ No action is needed for direct deposit accounts already on file.`,
 
 export const ALERT_TEMPLATE_COUNT = ALERT_TEMPLATES.length;
 
-export function generateSampleAlerts(count = 120): SecurityAlert[] {
-  const safeCount = Math.max(50, Math.min(200, Math.round(count)));
+export interface GenerateSampleAlertsOptions {
+  allowTemplateReuse?: boolean;
+  onNotice?: (notice: string) => void;
+}
+
+export interface GenerateSampleAlertsResult {
+  alerts: SecurityAlert[];
+  requestedCount: number;
+  uniqueAvailableCount: number;
+  reusedCount: number;
+  wasCapped: boolean;
+  notice?: string;
+}
+
+export function generateSampleAlertsWithMeta(
+  count = ALERT_TEMPLATE_COUNT,
+  options: GenerateSampleAlertsOptions = {},
+): GenerateSampleAlertsResult {
+  const allowTemplateReuse = options.allowTemplateReuse === true;
+  const requestedCount = Math.max(1, Math.round(Number.isFinite(count) ? count : ALERT_TEMPLATE_COUNT));
+  const uniqueAvailableCount = ALERT_TEMPLATES.length;
+  const wasCapped = !allowTemplateReuse && requestedCount > uniqueAvailableCount;
+  const emitCount = allowTemplateReuse
+    ? Math.min(200, requestedCount)
+    : Math.min(uniqueAvailableCount, requestedCount);
+
+  const notice = wasCapped
+    ? `Only ${uniqueAvailableCount} unique templates available; requested ${requestedCount}.`
+    : undefined;
+
+  if (notice) {
+    options.onNotice?.(notice);
+  }
+
   const nowMs = Date.now();
   const alerts: SecurityAlert[] = [];
+  let reusedCount = 0;
 
-  for (let i = 0; i < safeCount; i += 1) {
-    const templateIdx = i % ALERT_TEMPLATES.length;
+  for (let i = 0; i < emitCount; i += 1) {
+    const templateIdx = i % uniqueAvailableCount;
+    const isTemplateReuse = i >= uniqueAvailableCount;
+    const templateId = `tmpl_${String(templateIdx + 1).padStart(2, '0')}`;
     const template = ALERT_TEMPLATES[templateIdx];
     const user = USERS[i % USERS.length];
     const dept = DEPTS[i % DEPTS.length];
@@ -1363,9 +1398,13 @@ export function generateSampleAlerts(count = 120): SecurityAlert[] {
     const timestamp = new Date(nowMs - i * 7 * 60 * 1000).toISOString();
     const { title, rawContent } = template.build(i + 1, user, dept, ip, timestamp);
 
+    if (isTemplateReuse) {
+      reusedCount += 1;
+    }
+
     alerts.push({
       id: `ALT-${String(1001 + i)}`,
-      templateId: `tmpl_${String(templateIdx + 1).padStart(2, '0')}`,
+      templateId,
       title,
       type: template.type,
       category: template.category,
@@ -1377,10 +1416,30 @@ export function generateSampleAlerts(count = 120): SecurityAlert[] {
       entities: extractEntities(rawContent),
       groundTruth: template.groundTruth,
       triageDisposition: 'pending',
+      ...(isTemplateReuse
+        ? {
+            isTemplateReuse: true,
+            sourceTemplateId: templateId,
+          }
+        : {}),
     });
   }
 
-  return alerts;
+  return {
+    alerts,
+    requestedCount,
+    uniqueAvailableCount,
+    reusedCount,
+    wasCapped,
+    ...(notice ? { notice } : {}),
+  };
+}
+
+export function generateSampleAlerts(
+  count = ALERT_TEMPLATE_COUNT,
+  options: GenerateSampleAlertsOptions = {},
+): SecurityAlert[] {
+  return generateSampleAlertsWithMeta(count, options).alerts;
 }
 
 export function getUniqueBuiltInAlerts(): SecurityAlert[] {

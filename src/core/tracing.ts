@@ -14,6 +14,7 @@ import {
   type PricingScenarioId,
   type PricingStatus,
 } from '../config/geminiModels.ts';
+import { TOOLS_VERSION } from './toolRegistry.ts';
 
 export interface TokenPricing {
   model?: string;
@@ -105,6 +106,7 @@ export class TraceRecorder {
     label: string;
     caseId?: string;
     alertId?: string;
+    toolsVersion?: string;
   }): ExecutionTrace {
     const trace: ExecutionTrace = {
       id: generateId('trace'),
@@ -118,6 +120,7 @@ export class TraceRecorder {
       estimatedCostUsd: 0,
       status: 'running',
       spans: [],
+      toolsVersion: params.toolsVersion ?? TOOLS_VERSION,
     };
     this.traces.set(trace.id, trace);
     return trace;
@@ -132,12 +135,15 @@ export class TraceRecorder {
     toolName?: string;
     promptPreview?: string;
     toolArgs?: Record<string, unknown>;
+    toolsVersion?: string;
   }): TraceSpan {
     const trace = this.traces.get(params.traceId);
     if (!trace) {
       throw new Error(`Trace not found: ${params.traceId}`);
     }
 
+    const spanToolsVersion =
+      params.toolsVersion ?? (params.kind === 'tool' ? TOOLS_VERSION : undefined);
     const span: TraceSpan = {
       id: generateId('span'),
       traceId: params.traceId,
@@ -152,6 +158,7 @@ export class TraceRecorder {
       outputTokens: 0,
       promptPreview: params.promptPreview?.slice(0, 500),
       toolArgs: params.toolArgs,
+      ...(spanToolsVersion ? { toolsVersion: spanToolsVersion } : {}),
     };
 
     this.spans.set(span.id, span);

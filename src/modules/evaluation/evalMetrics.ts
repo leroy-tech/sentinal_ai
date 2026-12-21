@@ -219,6 +219,7 @@ export const ARCHITECTURE_LABELS: Record<EvalArchitecture, string> = {
   plain_llm: 'Plain LLM (No Tools)',
   single_agent: 'Single Agent (With Tools)',
   multi_agent: '5-Agent System + Consistency',
+  cascade: 'Cascade (S1→S2→S3)',
 };
 
 export function createEmptyFailureRecord(): Record<FailureMode, number> {
@@ -929,7 +930,9 @@ export function selectBalancedEvalSampleWithMeta(
   sourceAlerts: SecurityAlert[],
   desiredCount: number,
 ): BalancedSampleSelectionResult {
-  const standardOnlySource = sourceAlerts.filter((a) => a.difficulty !== 'context-dependent');
+  const standardOnlySource = sourceAlerts.filter(
+    (a) => a.difficulty !== 'context-dependent' && !a.isTemplateReuse,
+  );
   const rawPool = standardOnlySource.length > 0 ? standardOnlySource : getUniqueBuiltInAlerts();
   const pool = deduplicateAlertsByTemplate(rawPool);
   const requestedCount = Math.max(1, Math.round(desiredCount || 1));
@@ -1624,6 +1627,7 @@ export function finalizeEvalRunFromAttempts(params: {
     judgeCostUsd,
     wallTimeMs,
     freeTierMode,
+    ...(config.toolsVersion ? { toolsVersion: config.toolsVersion } : {}),
   };
 }
 
@@ -2813,6 +2817,10 @@ export function buildEvalRunsCsv(
     'judge_evidence',
     'judge_completeness',
     'judge_clarity',
+    'cascade_s1_pct',
+    'cascade_s2_pct',
+    'cascade_s3_pct',
+    'cascade_not_available_ids',
     'finished_at',
   ].join(',');
 
@@ -2948,6 +2956,10 @@ export function buildEvalRunsCsv(
       run.metrics.judgeScores?.evidenceSupport ?? '',
       run.metrics.judgeScores?.completeness ?? '',
       run.metrics.judgeScores?.clarity ?? '',
+      run.cascadeSummary ? run.cascadeSummary.stage1SharePct : '',
+      run.cascadeSummary ? run.cascadeSummary.stage2SharePct : '',
+      run.cascadeSummary ? run.cascadeSummary.stage3SharePct : '',
+      run.cascadeSummary ? run.cascadeSummary.excludedNotAvailableAlertIds.join('; ') : '',
       run.finishedAt,
     ]
       .map(escapeCsv)
@@ -2958,7 +2970,7 @@ export function buildEvalRunsCsv(
 }
 
 export function getLatestByArchitecture(runs: EvalRunResult[]): EvalRunResult[] {
-  const order: EvalArchitecture[] = ['plain_llm', 'single_agent', 'multi_agent'];
+  const order: EvalArchitecture[] = ['plain_llm', 'single_agent', 'multi_agent', 'cascade'];
   const latestMap = new Map<EvalArchitecture, EvalRunResult>();
 
   for (const run of runs) {
@@ -3709,6 +3721,33 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     }
   }
 
+  const cascadeRuns = comparisonRuns.filter(
+    (r) => r.config.architecture === 'cascade' && Boolean(r.cascadeSummary),
+  );
+  if (cascadeRuns.length > 0) {
+    lines.push('### Cascade Stage Escalation & Offline Replay Breakdown');
+    lines.push('');
+    for (const cr of cascadeRuns) {
+      const cs = cr.cascadeSummary!;
+      const disclosure =
+        cr.cascadeOptimisticDisclosure ??
+        'In-Sample / Optimistic Thresholds Disclosure: Cascade routing rules and thresholds were chosen after inspecting these evaluation results and are therefore in-sample and optimistic. Reported offline-replay metrics do not constitute out-of-sample validation.';
+      lines.push(`> **${disclosure}**`);
+      lines.push('');
+      lines.push(
+        `- **Stage Share (${cs.evaluatedCount}/${cs.totalCohortCount} evaluated · offline_replay · 0 live calls)**: Stage 1 (Det. + Plain LLM)=${cs.stage1Count}/${cs.evaluatedCount} (${cs.stage1SharePct}%) · Stage 2 (+ Single Agent)=${cs.stage2Count}/${cs.evaluatedCount} (${cs.stage2SharePct}%) · Stage 3 (+ Multi-Agent)=${cs.stage3Count}/${cs.evaluatedCount} (${cs.stage3SharePct}%)`,
+      );
+      if (cs.notAvailableCount > 0) {
+        lines.push(
+          `- **NOT AVAILABLE Excluded (${cs.notAvailableCount})**: ${cs.excludedNotAvailableAlertIds.join(', ')}`,
+        );
+      } else {
+        lines.push('- **NOT AVAILABLE Excluded (0)**: All escalated stages had saved outputs.');
+      }
+      lines.push('');
+    }
+  }
+
   lines.push('## 4. Repeat Reliability, Latency/Cost Variance & Confusion Matrices');
   lines.push('');
   for (const run of comparisonRuns) {
@@ -3723,11 +3762,15 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     const realFallbacks =
       run.fallbackCount ?? (run.fallbackModelCount ?? 0) + (run.deterministicFallbackCount ?? 0);
     lines.push(`### ${ARCHITECTURE_LABELS[run.config.architecture]}`);
+    const originDisplay = run.cascadeSummary
+      ? 'offline_replay (0 live calls)'
+      : (run.executionOrigin ?? 'live_gemini');
+    const exclLabel = run.cascadeSummary ? 'NOT AVAILABLE Excluded' : 'Contaminated Excluded';
     lines.push(
-      `- **Clean Non-Leaked Matrix (Suspicious = Positive)**: TP=${cm.tp}, FP=${cm.fp}, TN=${cm.tn}, FN=${cm.fn} (Clean=${run.cleanCount ?? run.alertCount}, Contaminated Excluded=${contaminatedCount}, Flagged Leaky Excluded=${leakedRun.length}, Suspicious=${m.suspiciousCount ?? 0})`,
+      `- **Clean Non-Leaked Matrix (Suspicious = Positive)**: TP=${cm.tp}, FP=${cm.fp}, TN=${cm.tn}, FN=${cm.fn} (Clean=${run.cleanCount ?? run.alertCount}, ${exclLabel}=${contaminatedCount}, Flagged Leaky Excluded=${leakedRun.length}, Suspicious=${m.suspiciousCount ?? 0})`,
     );
     lines.push(
-      `- **Execution Origin & Escalations**: Origin=\`${run.executionOrigin ?? 'live_gemini'}\` · Real Fallbacks=${realFallbacks} (model=${run.fallbackModelCount ?? 0}, deterministic=${run.deterministicFallbackCount ?? 0}) · Consistency-Checker Escalations (\`consistencyEscalations\`)=${consEsc}`,
+      `- **Execution Origin & Escalations**: Origin=\`${originDisplay}\` · Real Fallbacks=${realFallbacks} (model=${run.fallbackModelCount ?? 0}, deterministic=${run.deterministicFallbackCount ?? 0}) · Consistency-Checker Escalations (\`consistencyEscalations\`)=${consEsc}`,
     );
     if (m.metricsSuspiciousAsNegative) {
       const negCm = m.metricsSuspiciousAsNegative.confusionMatrix;
@@ -3755,7 +3798,7 @@ _No evaluation runs recorded yet. Run the 3-way ablation benchmark in Evaluation
     }
     if ((run.excludedAlertIds?.length ?? 0) > 0) {
       lines.push(
-        `- **Excluded Contaminated Alerts (${run.excludedAlertIds!.length})**: ${run.excludedAlertIds!.join(', ')}`,
+        `- **${run.cascadeSummary ? 'Excluded NOT AVAILABLE Alerts' : 'Excluded Contaminated Alerts'} (${run.excludedAlertIds!.length})**: ${run.excludedAlertIds!.join(', ')}`,
       );
     }
     lines.push(

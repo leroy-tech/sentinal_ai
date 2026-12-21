@@ -18,10 +18,82 @@ import {
   getModelPricingConfig,
   isHighAccuracyModel,
 } from '../../config/geminiModels';
-import type { Severity } from '../../types/sentinel';
+import { classifyCaseProvenance, type ProvenanceCountSummary } from '../../core/stateStore';
+import type { DataProvenanceKind, Severity } from '../../types/sentinel';
 import { SeverityBadge, getSeverityBarClass } from '../common/SeverityBadge';
 
 const SEVERITIES: Severity[] = ['Critical', 'High', 'Medium', 'Low'];
+
+const PROVENANCE_META: Record<
+  DataProvenanceKind,
+  { label: string; badgeClass: string; textClass: string }
+> = {
+  recorded_demo: {
+    label: 'Recorded demo data',
+    badgeClass: 'border-sky-500/35 bg-sky-500/15 text-sky-300',
+    textClass: 'text-sky-300',
+  },
+  illustrative_sample: {
+    label: 'Illustrative sample',
+    badgeClass: 'border-amber-500/35 bg-amber-500/15 text-amber-200',
+    textClass: 'text-amber-300',
+  },
+  live: {
+    label: 'Live session data',
+    badgeClass: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300',
+    textClass: 'text-emerald-300',
+  },
+};
+
+function ProvenanceBadge({ kind }: { kind: DataProvenanceKind }) {
+  const meta = PROVENANCE_META[kind];
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded border whitespace-nowrap ${meta.badgeClass}`}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
+function activeProvenances(summary: ProvenanceCountSummary): DataProvenanceKind[] {
+  const kinds: DataProvenanceKind[] = [];
+  if (summary.recordedDemo > 0) kinds.push('recorded_demo');
+  if (summary.illustrativeSample > 0) kinds.push('illustrative_sample');
+  if (summary.live > 0) kinds.push('live');
+  return kinds;
+}
+
+function countForKind(summary: ProvenanceCountSummary, kind: DataProvenanceKind): number {
+  if (kind === 'recorded_demo') return summary.recordedDemo;
+  if (kind === 'illustrative_sample') return summary.illustrativeSample;
+  return summary.live;
+}
+
+function ProvenanceBadgesForSummary({
+  summary,
+  fallbackKind,
+}: {
+  summary: ProvenanceCountSummary;
+  fallbackKind?: DataProvenanceKind;
+}) {
+  const kinds = activeProvenances(summary);
+  const effective = kinds.length > 0 ? kinds : fallbackKind ? [fallbackKind] : [];
+  if (effective.length === 0) {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/70 text-slate-400 whitespace-nowrap">
+        No data yet
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {effective.map((kind) => (
+        <ProvenanceBadge key={kind} kind={kind} />
+      ))}
+    </span>
+  );
+}
 
 export function DashboardOverview() {
   const {
@@ -48,20 +120,81 @@ export function DashboardOverview() {
     ...SEVERITIES.map((s) => metrics.severityDistribution[s]),
   );
 
-  const hasRecordedDemoData =
-    isDemoMode ||
-    workspace.alerts.some((a) => a.isRecordedDemo) ||
-    workspace.cases.some((c) => c.isRecordedDemo) ||
-    workspace.evalRuns.some((r) => r.isRecordedDemo);
+  const { provenance } = metrics;
 
-  const latestEvalModel =
+  const hasAnyRecordedDemo =
+    provenance.alerts.recordedDemo > 0 ||
+    provenance.cases.recordedDemo > 0 ||
+    provenance.traces.recordedDemo > 0 ||
+    provenance.knowledgeDocs.recordedDemo > 0 ||
+    provenance.evalAccuracy === 'recorded_demo' ||
+    provenance.securityLab === 'recorded_demo';
+
+  const hasAnyIllustrativeSample =
+    provenance.alerts.illustrativeSample > 0 ||
+    provenance.cases.illustrativeSample > 0 ||
+    provenance.traces.illustrativeSample > 0 ||
+    provenance.knowledgeDocs.illustrativeSample > 0 ||
+    provenance.evalAccuracy === 'illustrative_sample' ||
+    provenance.securityLab === 'illustrative_sample';
+
+  const hasAnyLiveData =
+    provenance.alerts.live > 0 ||
+    provenance.cases.live > 0 ||
+    provenance.traces.live > 0 ||
+    provenance.knowledgeDocs.live > 0 ||
+    provenance.evalAccuracy === 'live' ||
+    provenance.securityLab === 'live';
+
+  const alertKinds = activeProvenances(provenance.alerts);
+  const alertsAreMixed = alertKinds.length > 1;
+
+  const caseKinds = activeProvenances(provenance.cases);
+  const casesAreMixed = caseKinds.length > 1;
+
+  const agentTraceKinds = activeProvenances(provenance.agentTraces);
+  const agentTracesAreMixed = agentTraceKinds.length > 1;
+
+  const knowledgeKinds = activeProvenances(provenance.knowledgeDocs);
+  const knowledgeAreMixed = knowledgeKinds.length > 1;
+
+  const traceKinds = activeProvenances(provenance.traces);
+  const tracesAreMixed = traceKinds.length > 1;
+
+  const severityKinds: DataProvenanceKind[] =
+    provenance.severitySource === 'alerts'
+      ? alertKinds
+      : provenance.severitySource === 'cases'
+        ? caseKinds
+        : [];
+  const severityIsMixed = severityKinds.length > 1;
+
+  const rawLatestEvalModel =
     workspace.evalRuns[0]?.modelUsed ??
     workspace.evalRuns[0]?.config.model ??
     workspace.selectedModel;
   const latestEvalModelForPricing =
     workspace.evalRuns[0]?.config.model ??
-    latestEvalModel.replace(/\s*\(Recorded Demo\)\s*$/i, '');
+    rawLatestEvalModel.replace(/\s*\(Recorded Demo\)\s*$/i, '');
+  const latestEvalModel =
+    provenance.evalAccuracy === 'illustrative_sample'
+      ? rawLatestEvalModel.replace(/\s*\(Recorded Demo\)\s*$/i, '')
+      : rawLatestEvalModel;
   const latestEvalPricing = getModelPricingConfig(latestEvalModelForPricing, pricingScenario);
+
+  const agentPerfTileKinds: DataProvenanceKind[] = Array.from(
+    new Set([
+      ...(provenance.evalAccuracy ? [provenance.evalAccuracy] : []),
+      ...agentTraceKinds,
+    ]),
+  );
+
+  const kbSecTileKinds: DataProvenanceKind[] = Array.from(
+    new Set([
+      ...(provenance.securityLab ? [provenance.securityLab] : []),
+      ...knowledgeKinds,
+    ]),
+  );
 
   return (
     <div className="space-y-6">
@@ -73,11 +206,9 @@ export function DashboardOverview() {
               <span className="text-xs font-medium text-sky-400">
                 AI-Assisted Security Operations Center
               </span>
-              {hasRecordedDemoData && (
-                <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-sky-500/35 bg-sky-500/15 text-sky-300">
-                  Recorded demo data
-                </span>
-              )}
+              {hasAnyRecordedDemo && <ProvenanceBadge kind="recorded_demo" />}
+              {hasAnyIllustrativeSample && <ProvenanceBadge kind="illustrative_sample" />}
+              {hasAnyLiveData && <ProvenanceBadge kind="live" />}
             </div>
             <h2 className="text-2xl font-semibold text-slate-100 text-balance">
               Triage high-volume alerts, investigate with verifiable evidence, and keep analysts in command.
@@ -123,7 +254,7 @@ export function DashboardOverview() {
           <div className="flex flex-wrap items-center gap-2">
             <span>
               {appMode === 'demo'
-                ? 'Demo mode active: pre-saved investigation traces, evaluation baselines, and security lab runs (0 Gemini API calls spent).'
+                ? 'Demo mode active: pre-built illustrative sample alerts, cases, traces, evaluation baselines, KB docs, and security lab sweeps (0 Gemini API calls spent).'
                 : 'Live mode active: requests run through the server-side Gemini proxy with rate limits and daily budget protection.'}
             </span>
             <button
@@ -153,35 +284,191 @@ export function DashboardOverview() {
 
       {/* 4-Column SOC KPI Strip */}
       <section aria-label="SOC Key Metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5">
-          <div className="text-xs font-medium text-slate-400">Alert Volume & Triage</div>
-          <div className="mt-2 text-2xl font-semibold text-slate-100 font-mono tabular-nums">
-            {metrics.totalAlerts}
+        {/* KPI 1: Alert Volume & Triage */}
+        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5 flex flex-col justify-between gap-3">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs font-medium text-slate-400">Alert Volume & Triage</div>
+              <ProvenanceBadgesForSummary summary={provenance.alerts} />
+            </div>
+            {alertsAreMixed ? (
+              <div className="mt-2 space-y-1">
+                {alertKinds.map((kind) => (
+                  <div
+                    key={kind}
+                    className="flex items-baseline justify-between gap-2 text-xs tabular-nums"
+                  >
+                    <span className={PROVENANCE_META[kind].textClass}>
+                      {PROVENANCE_META[kind].label}
+                    </span>
+                    <span className="text-lg font-semibold text-slate-100 font-mono">
+                      {countForKind(provenance.alerts, kind)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-semibold text-slate-100 font-mono tabular-nums">
+                  {metrics.totalAlerts}
+                </span>
+                {alertKinds[0] && (
+                  <span className={`text-[11px] ${PROVENANCE_META[alertKinds[0]].textClass}`}>
+                    ({PROVENANCE_META[alertKinds[0]].label})
+                  </span>
+                )}
+              </div>
+            )}
           </div>
-          <div className="mt-2 text-xs text-slate-400 tabular-nums">
-            {metrics.triageBreakdown.autoClosed} auto-closed · {metrics.triageBreakdown.fullInvestigation} investigating · {metrics.triageBreakdown.escalated} escalated
+
+          <div className="text-xs text-slate-400 tabular-nums space-y-1 pt-2 border-t border-slate-800/80">
+            {alertsAreMixed ? (
+              alertKinds.map((kind) => {
+                const t = provenance.alertsTriage[kind];
+                return (
+                  <div key={kind}>
+                    <span className={`font-medium ${PROVENANCE_META[kind].textClass}`}>
+                      {PROVENANCE_META[kind].label}:
+                    </span>{' '}
+                    {t.autoClosed} auto-closed · {t.fullInvestigation} investigating ·{' '}
+                    {t.escalated} escalated
+                  </div>
+                );
+              })
+            ) : (
+              <div>
+                {metrics.triageBreakdown.autoClosed} auto-closed ·{' '}
+                {metrics.triageBreakdown.fullInvestigation} investigating ·{' '}
+                {metrics.triageBreakdown.escalated} escalated
+                {alertKinds[0] && (
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    Source: {PROVENANCE_META[alertKinds[0]].label} (rule &amp; local demo triage)
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5">
-          <div className="text-xs font-medium text-slate-400">Active Cases</div>
-          <div className="mt-2 text-2xl font-semibold text-slate-100 font-mono tabular-nums">
-            {metrics.totalCases}
+        {/* KPI 2: Active Cases */}
+        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5 flex flex-col justify-between gap-3">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs font-medium text-slate-400">Active Cases</div>
+              <ProvenanceBadgesForSummary summary={provenance.cases} />
+            </div>
+            {casesAreMixed ? (
+              <div className="mt-2 space-y-1">
+                {caseKinds.map((kind) => (
+                  <div
+                    key={kind}
+                    className="flex items-baseline justify-between gap-2 text-xs tabular-nums"
+                  >
+                    <span className={PROVENANCE_META[kind].textClass}>
+                      {PROVENANCE_META[kind].label}
+                    </span>
+                    <span className="text-lg font-semibold text-slate-100 font-mono">
+                      {countForKind(provenance.cases, kind)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-semibold text-slate-100 font-mono tabular-nums">
+                  {metrics.totalCases}
+                </span>
+                {caseKinds[0] && (
+                  <span className={`text-[11px] ${PROVENANCE_META[caseKinds[0]].textClass}`}>
+                    ({PROVENANCE_META[caseKinds[0]].label})
+                  </span>
+                )}
+              </div>
+            )}
           </div>
-          <div className="mt-2 text-xs text-slate-400 tabular-nums">
-            {metrics.awaitingAnalystDecision} awaiting analyst decision
+
+          <div className="text-xs text-slate-400 tabular-nums space-y-1 pt-2 border-t border-slate-800/80">
+            {casesAreMixed ? (
+              caseKinds.map((kind) => (
+                <div key={kind}>
+                  <span className={`font-medium ${PROVENANCE_META[kind].textClass}`}>
+                    {PROVENANCE_META[kind].label}:
+                  </span>{' '}
+                  {countForKind(provenance.awaitingAnalystDecision, kind)} awaiting analyst decision
+                </div>
+              ))
+            ) : (
+              <div>
+                {metrics.awaitingAnalystDecision} awaiting analyst decision
+                {caseKinds[0] && (
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    Source: {PROVENANCE_META[caseKinds[0]].label}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5">
-          <div className="text-xs font-medium text-slate-400">Agent Performance</div>
-          <div className="mt-2 text-2xl font-semibold text-slate-100 font-mono tabular-nums">
-            {metrics.avgAccuracy !== null ? `${Math.round(metrics.avgAccuracy * 100)}%` : '—'}
+        {/* KPI 3: Agent Performance */}
+        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5 flex flex-col justify-between gap-3">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs font-medium text-slate-400">Agent Performance</div>
+              {agentPerfTileKinds.length > 0 ? (
+                <span className="inline-flex flex-wrap items-center gap-1 justify-end">
+                  {agentPerfTileKinds.map((kind) => (
+                    <ProvenanceBadge key={kind} kind={kind} />
+                  ))}
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/70 text-slate-400">
+                  No eval run
+                </span>
+              )}
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-semibold text-slate-100 font-mono tabular-nums">
+                {metrics.avgAccuracy !== null ? `${Math.round(metrics.avgAccuracy * 100)}%` : '—'}
+              </span>
+              {provenance.evalAccuracy && (
+                <span className={`text-[11px] ${PROVENANCE_META[provenance.evalAccuracy].textClass}`}>
+                  ({PROVENANCE_META[provenance.evalAccuracy].label} ·{' '}
+                  {provenance.evalArchName ?? 'Latest eval'})
+                </span>
+              )}
+            </div>
           </div>
-          <div className="mt-2 text-xs text-slate-400 tabular-nums">
-            Avg latency {metrics.avgLatencyMs !== null ? `${metrics.avgLatencyMs}ms` : '—'} · Avg cost{' '}
-            {metrics.avgCostUsd !== null ? `$${metrics.avgCostUsd.toFixed(4)}` : '—'}{' '}
-            <span className="block text-[11px] text-slate-400 mt-0.5">
+
+          <div className="text-xs text-slate-400 tabular-nums space-y-1 pt-2 border-t border-slate-800/80">
+            {agentTracesAreMixed ? (
+              agentTraceKinds.map((kind) => {
+                const bucket = provenance.agentTraceMetrics[kind];
+                return (
+                  <div key={kind}>
+                    <span className={`font-medium ${PROVENANCE_META[kind].textClass}`}>
+                      {PROVENANCE_META[kind].label} ({bucket.count} traces):
+                    </span>{' '}
+                    Avg latency {bucket.avgLatencyMs !== null ? `${bucket.avgLatencyMs}ms` : '—'} ·
+                    Avg cost {bucket.avgCostUsd !== null ? `$${bucket.avgCostUsd.toFixed(4)}` : '—'}
+                  </div>
+                );
+              })
+            ) : (
+              <div>
+                Avg latency {metrics.avgLatencyMs !== null ? `${metrics.avgLatencyMs}ms` : '—'} · Avg
+                cost {metrics.avgCostUsd !== null ? `$${metrics.avgCostUsd.toFixed(4)}` : '—'}
+                {agentTraceKinds[0] && (
+                  <span className="block text-[11px] mt-0.5">
+                    <span className={PROVENANCE_META[agentTraceKinds[0]].textClass}>
+                      {PROVENANCE_META[agentTraceKinds[0]].label}
+                    </span>{' '}
+                    · across {countForKind(provenance.agentTraces, agentTraceKinds[0])} traces
+                  </span>
+                )}
+              </div>
+            )}
+            <span className="block text-[11px] text-slate-400">
               Model <span className="font-mono text-slate-300">{latestEvalModel}</span> ·{' '}
               <span className="text-sky-300">{latestEvalPricing.scenarioLabel}</span> ·{' '}
               {THINKING_TOKENS_LOWER_BOUND_LABEL} · actual free-tier spend: $0
@@ -189,16 +476,68 @@ export function DashboardOverview() {
           </div>
         </div>
 
-        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5">
-          <div className="text-xs font-medium text-slate-400">Knowledge & Security Lab</div>
-          <div className="mt-2 text-2xl font-semibold text-slate-100 font-mono tabular-nums">
-            {metrics.latestSecurityPassRate !== null
-              ? `${Math.round(metrics.latestSecurityPassRate * 100)}%`
-              : '—'}
+        {/* KPI 4: Knowledge & Security Lab (explicitly split metrics) */}
+        <div className="bg-[#111827] border border-slate-800 rounded-lg p-5 flex flex-col justify-between gap-3">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs font-medium text-slate-400">Knowledge & Security Lab</div>
+              {kbSecTileKinds.length > 0 ? (
+                <span className="inline-flex flex-wrap items-center gap-1 justify-end">
+                  {kbSecTileKinds.map((kind) => (
+                    <ProvenanceBadge key={kind} kind={kind} />
+                  ))}
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/70 text-slate-400">
+                  No data yet
+                </span>
+              )}
+            </div>
+
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-semibold text-slate-100 font-mono tabular-nums">
+                  {metrics.latestSecurityPassRate !== null
+                    ? `${Math.round(metrics.latestSecurityPassRate * 100)}%`
+                    : '—'}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {metrics.latestSecurityMode ? `${metrics.latestSecurityMode} run` : 'No lab run yet'}
+                </span>
+              </div>
+              {provenance.securityLab && (
+                <span className={`text-[11px] ${PROVENANCE_META[provenance.securityLab].textClass}`}>
+                  {PROVENANCE_META[provenance.securityLab].label}
+                </span>
+              )}
+            </div>
           </div>
-          <div className="mt-2 text-xs text-slate-400 tabular-nums">
-            {metrics.knowledgeDocCount} KB docs ({metrics.knowledgeChunkCount} chunks) ·{' '}
-            {metrics.latestSecurityMode ? `${metrics.latestSecurityMode} run` : 'No lab run yet'}
+
+          <div className="text-xs text-slate-400 tabular-nums space-y-1 pt-2 border-t border-slate-800/80">
+            {knowledgeAreMixed ? (
+              knowledgeKinds.map((kind) => (
+                <div key={kind} className="flex items-center justify-between gap-2">
+                  <span>
+                    {countForKind(provenance.knowledgeDocs, kind)} KB docs (
+                    {countForKind(provenance.knowledgeChunks, kind)} chunks)
+                  </span>
+                  <span className={`text-[11px] ${PROVENANCE_META[kind].textClass}`}>
+                    {PROVENANCE_META[kind].label}
+                  </span>
+                </div>
+              ))
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  {metrics.knowledgeDocCount} KB docs ({metrics.knowledgeChunkCount} chunks)
+                </span>
+                {knowledgeKinds[0] && (
+                  <span className={`text-[11px] ${PROVENANCE_META[knowledgeKinds[0]].textClass}`}>
+                    {PROVENANCE_META[knowledgeKinds[0]].label}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -207,11 +546,35 @@ export function DashboardOverview() {
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Risk / Severity Distribution */}
         <section className="bg-[#111827] border border-slate-800 rounded-lg p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-semibold text-slate-100">Risk Distribution</h3>
-            <span className="text-xs text-slate-400 font-mono tabular-nums">
-              Total {metrics.totalAlerts || metrics.totalCases}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">Risk Distribution</h3>
+              <ProvenanceBadgesForSummary
+                summary={
+                  provenance.severitySource === 'cases' ? provenance.cases : provenance.alerts
+                }
+              />
+            </div>
+            {severityIsMixed ? (
+              <div className="text-[11px] font-mono tabular-nums text-slate-300 text-right">
+                {severityKinds
+                  .map(
+                    (kind) =>
+                      `${PROVENANCE_META[kind].label}: ${countForKind(
+                        provenance.severitySource === 'cases'
+                          ? provenance.cases
+                          : provenance.alerts,
+                        kind,
+                      )}`,
+                  )
+                  .join(' · ')}
+              </div>
+            ) : (
+              <span className="text-xs text-slate-400 font-mono tabular-nums">
+                Total {metrics.totalAlerts || metrics.totalCases}
+                {severityKinds[0] ? ` · ${PROVENANCE_META[severityKinds[0]].label}` : ''}
+              </span>
+            )}
           </div>
 
           <div className="space-y-4">
@@ -220,9 +583,29 @@ export function DashboardOverview() {
               const pct = Math.round((count / maxSeverityCount) * 100);
               return (
                 <div key={severity} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between gap-2 text-xs">
                     <SeverityBadge severity={severity} />
-                    <span className="font-mono tabular-nums text-slate-300">{count}</span>
+                    {severityIsMixed ? (
+                      <span className="font-mono tabular-nums text-slate-300 text-[11px]">
+                        {severityKinds
+                          .map(
+                            (kind) =>
+                              `${PROVENANCE_META[kind].label}: ${provenance.severityByProvenance[kind][severity]}`,
+                          )
+                          .join(' · ')}
+                      </span>
+                    ) : (
+                      <span className="font-mono tabular-nums text-slate-300">
+                        {count}
+                        {severityKinds[0] && (
+                          <span
+                            className={`ml-1.5 font-sans text-[11px] ${PROVENANCE_META[severityKinds[0]].textClass}`}
+                          >
+                            ({PROVENANCE_META[severityKinds[0]].label})
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </div>
                   <div className="h-2 bg-slate-800/80 rounded overflow-hidden">
                     <div
@@ -236,14 +619,28 @@ export function DashboardOverview() {
           </div>
 
           <div className="mt-6 pt-4 border-t border-slate-800 text-xs text-slate-400">
-            Counts automatically aggregate across incoming alerts and escalated investigation cases.
+            Counts severity across alerts in the queue (or active cases when the alert queue is
+            empty).
           </div>
         </section>
 
         {/* Recent Investigations */}
         <section className="xl:col-span-2 bg-[#111827] border border-slate-800 rounded-lg p-6 flex flex-col">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-semibold text-slate-100">Recent Investigations</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">Recent Investigations</h3>
+              <ProvenanceBadgesForSummary summary={provenance.cases} />
+              {casesAreMixed && (
+                <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                  ({caseKinds
+                    .map(
+                      (kind) =>
+                        `${PROVENANCE_META[kind].label}: ${countForKind(provenance.cases, kind)}`,
+                    )
+                    .join(' · ')})
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setActiveRoute('investigator')}
@@ -285,41 +682,53 @@ export function DashboardOverview() {
                 <thead>
                   <tr className="border-b border-slate-800 text-xs text-slate-400">
                     <th className="py-2 pr-4 font-medium">Case</th>
+                    <th className="py-2 pr-4 font-medium">Provenance</th>
                     <th className="py-2 pr-4 font-medium">Severity</th>
                     <th className="py-2 pr-4 font-medium">Verdict</th>
                     <th className="py-2 text-right font-medium">Decision</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
-                  {workspace.cases.slice(0, 6).map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 pr-4">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedCaseId(c.id);
-                            setActiveRoute('investigator');
-                          }}
-                          className="text-left hover:underline focus:outline-none focus-visible:underline"
-                        >
-                          <div className="font-medium text-slate-200">{c.title}</div>
-                          <div className="text-xs text-slate-400 font-mono">{c.id}</div>
-                        </button>
-                      </td>
-                      <td className="py-2.5 pr-4">
-                        <SeverityBadge severity={c.severity} />
-                      </td>
-                      <td className="py-2.5 pr-4 text-slate-300">
-                        <div>{c.verdict ?? 'Pending'}</div>
-                        <div className="text-[10px] font-mono text-slate-500">
-                          {c.modelUsed ?? workspace.selectedModel}
-                        </div>
-                      </td>
-                      <td className="py-2.5 text-right text-xs text-slate-300 capitalize">
-                        {c.analystDecision}
-                      </td>
-                    </tr>
-                  ))}
+                  {workspace.cases.slice(0, 6).map((c) => {
+                    const rowProvenance = classifyCaseProvenance(c);
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-800/40">
+                        <td className="py-2.5 pr-4">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCaseId(c.id);
+                              setActiveRoute('investigator');
+                            }}
+                            className="text-left hover:underline focus:outline-none focus-visible:underline"
+                          >
+                            <div className="font-medium text-slate-200">{c.title}</div>
+                            <div className="text-xs text-slate-400 font-mono">{c.id}</div>
+                          </button>
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <ProvenanceBadge kind={rowProvenance} />
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <SeverityBadge severity={c.severity} />
+                        </td>
+                        <td className="py-2.5 pr-4 text-slate-300">
+                          <div>{c.verdict ?? 'Pending'}</div>
+                          <div className="text-[10px] font-mono text-slate-500">
+                            {rowProvenance === 'illustrative_sample'
+                              ? (c.modelUsed ?? workspace.selectedModel).replace(
+                                  /\s*\(Recorded Demo\)\s*$/i,
+                                  '',
+                                )
+                              : (c.modelUsed ?? workspace.selectedModel)}
+                          </div>
+                        </td>
+                        <td className="py-2.5 text-right text-xs text-slate-300 capitalize">
+                          {c.analystDecision}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -389,9 +798,14 @@ export function DashboardOverview() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mt-5">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-              <Terminal className="w-4 h-4 text-sky-400" aria-hidden="true" />
-              <span>Gemini Client Wrapper</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-300">
+              <span className="inline-flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-sky-400" aria-hidden="true" />
+                <span>Gemini Client Wrapper</span>
+              </span>
+              <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/70 text-slate-300">
+                Runtime config
+              </span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
               Server-only SDK proxy with structured JSON schemas, exponential backoff retries,
@@ -404,9 +818,14 @@ export function DashboardOverview() {
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-              <ShieldCheck className="w-4 h-4 text-sky-400" aria-hidden="true" />
-              <span>Tool Registry & Allowlists</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-300">
+              <span className="inline-flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-sky-400" aria-hidden="true" />
+                <span>Tool Registry & Allowlists</span>
+              </span>
+              <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-slate-700 bg-slate-800/70 text-slate-300">
+                Runtime registry
+              </span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
               {localTools.length} read-only tools registered ({localTools.map((t) => t.name).join(', ')})
@@ -415,13 +834,32 @@ export function DashboardOverview() {
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-              <Database className="w-4 h-4 text-sky-400" aria-hidden="true" />
-              <span>Execution Trace Store</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-300">
+              <span className="inline-flex items-center gap-2">
+                <Database className="w-4 h-4 text-sky-400" aria-hidden="true" />
+                <span>Execution Trace Store</span>
+              </span>
+              <ProvenanceBadgesForSummary summary={provenance.traces} />
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              {workspace.traces.length} execution traces in memory. Every agent step, prompt
-              preview, tool input/output, token count, and latency span is captured automatically.
+              {tracesAreMixed ? (
+                <span>
+                  {traceKinds
+                    .map(
+                      (kind) =>
+                        `${PROVENANCE_META[kind].label}: ${countForKind(provenance.traces, kind)}`,
+                    )
+                    .join(' · ')}{' '}
+                  ({workspace.traces.length} total traces in memory).{' '}
+                </span>
+              ) : (
+                <span>
+                  {workspace.traces.length} execution traces in memory
+                  {traceKinds[0] ? ` (${PROVENANCE_META[traceKinds[0]].label})` : ''}.{' '}
+                </span>
+              )}
+              Every agent step, prompt preview, tool input/output, token count, and latency span is
+              captured automatically.
             </p>
           </div>
         </div>

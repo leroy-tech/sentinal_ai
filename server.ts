@@ -63,6 +63,11 @@ import {
   type EvaluationRunRequest,
 } from './server/evaluationService.ts';
 import {
+  SAVED_CASCADE_COHORTS,
+  runSavedExportsCascadeReplay,
+  type CascadeSavedCohortId,
+} from './server/cascadeReplayLoader.ts';
+import {
   answerGroundedQuestion,
   indexKnowledgeDocuments,
   runRagQualityBenchmark,
@@ -1166,6 +1171,58 @@ async function startServer() {
       res.status(resolveApiErrorStatus(err)).json({
         ok: false,
         error: formatSafeErrorMessage(err, 'Unexpected evaluation error'),
+      });
+    }
+  });
+
+  // Offline Cascade Replay (zero live Gemini calls; reads saved eval_exports checkpoints)
+  app.get('/api/evaluation/cascade-cohorts', (_req, res) => {
+    res.json({
+      ok: true,
+      cohorts: SAVED_CASCADE_COHORTS,
+    });
+  });
+
+  app.post('/api/evaluation/cascade-replay', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        cohortId?: string;
+        singlePromptVersion?: string;
+        config?: Record<string, unknown>;
+        pricingScenario?: 'verified' | 'previous_assumption';
+      };
+      const validCohortIds: CascadeSavedCohortId[] = [
+        'context_23',
+        'hard_28',
+        'combined_51',
+        'standard_64',
+      ];
+      const cohortId = validCohortIds.includes(body.cohortId as CascadeSavedCohortId)
+        ? (body.cohortId as CascadeSavedCohortId)
+        : 'context_23';
+      const singlePromptVersion =
+        parsePromptVersion(body.singlePromptVersion) ?? 'v2.3-hardened-soc';
+      const pricingScenario =
+        body.pricingScenario === 'previous_assumption' ||
+        body.pricingScenario === 'verified'
+          ? body.pricingScenario
+          : undefined;
+
+      const report = runSavedExportsCascadeReplay({
+        cohortId,
+        singlePromptVersion,
+        config: body.config,
+        pricingScenario,
+      });
+
+      res.json({
+        ok: true,
+        report,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: formatSafeErrorMessage(err, 'Failed to execute offline Cascade replay.'),
       });
     }
   });

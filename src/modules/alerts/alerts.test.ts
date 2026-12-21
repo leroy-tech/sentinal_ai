@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ALERT_TEMPLATE_COUNT, generateSampleAlerts } from './sampleAlertGenerator';
+import {
+  ALERT_TEMPLATE_COUNT,
+  generateSampleAlerts,
+  generateSampleAlertsWithMeta,
+} from './sampleAlertGenerator';
 import { importLabelledAlerts, SAMPLE_CSV_TEMPLATE } from './alertCsvImporter';
 import { applyRuleTriageBatch } from './triageEngine';
 
@@ -112,4 +116,45 @@ test('applyRuleTriageBatch separates high-confidence phishing, benign auto-close
   assert.ok(homoglyphClick);
   assert.notEqual(homoglyphClick.triageDisposition, 'auto_closed');
   assert.ok((homoglyphClick.triageRuleScore ?? 0) >= 45);
+});
+
+test('BUG 2 regression: generateSampleAlerts defaults to unique templates without wrapping and requires opt-in for reuse', () => {
+  const unique64 = generateSampleAlerts(64);
+  assert.equal(unique64.length, 64);
+  assert.equal(new Set(unique64.map((a) => a.templateId)).size, 64);
+  assert.equal(unique64.some((a) => a.isTemplateReuse), false);
+
+  const defaultCall = generateSampleAlerts();
+  assert.equal(defaultCall.length, ALERT_TEMPLATE_COUNT);
+  assert.equal(new Set(defaultCall.map((a) => a.templateId)).size, ALERT_TEMPLATE_COUNT);
+
+  const noticed: string[] = [];
+  const capped = generateSampleAlertsWithMeta(120, { onNotice: (msg) => noticed.push(msg) });
+  assert.equal(capped.alerts.length, 64);
+  assert.equal(capped.wasCapped, true);
+  assert.equal(capped.reusedCount, 0);
+  assert.equal(capped.notice, 'Only 64 unique templates available; requested 120.');
+  assert.deepEqual(noticed, ['Only 64 unique templates available; requested 120.']);
+  assert.equal(generateSampleAlerts(120).length, 64);
+
+  const reused = generateSampleAlertsWithMeta(120, { allowTemplateReuse: true });
+  assert.equal(reused.alerts.length, 120);
+  assert.equal(reused.wasCapped, false);
+  assert.equal(reused.reusedCount, 56);
+  const flagged = reused.alerts.filter((a) => a.isTemplateReuse === true);
+  assert.equal(flagged.length, 56);
+  const uniqueTemplateIds = new Set(unique64.map((a) => a.templateId));
+  for (const item of flagged) {
+    assert.ok(item.sourceTemplateId && uniqueTemplateIds.has(item.sourceTemplateId));
+  }
+
+  // Label distribution per unique template must remain unchanged
+  const labelByTemplate = new Map(unique64.map((a) => [a.templateId, a.groundTruth]));
+  const tpCount = unique64.filter((a) => a.groundTruth === 'true_positive').length;
+  const fpCount = unique64.filter((a) => a.groundTruth === 'false_positive').length;
+  assert.equal(tpCount, 34);
+  assert.equal(fpCount, 30);
+  for (const item of flagged) {
+    assert.equal(item.groundTruth, labelByTemplate.get(item.sourceTemplateId));
+  }
 });

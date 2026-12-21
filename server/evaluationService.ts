@@ -22,7 +22,7 @@ import {
   DEFAULT_GEMINI_FLASH_PRICING,
   TraceRecorder,
 } from '../src/core/tracing.ts';
-import type { ToolMetadataSummary } from '../src/core/toolRegistry.ts';
+import { TOOLS_VERSION, type ToolMetadataSummary } from '../src/core/toolRegistry.ts';
 import { scoreRisk } from '../src/modules/analyzer/deterministicAnalyzer.ts';
 import {
   createFullSentinelToolRegistry,
@@ -40,9 +40,15 @@ import {
   requirePromptVersion,
   verdictToPositivePrediction,
 } from '../src/modules/evaluation/evalMetrics.ts';
+import {
+  DEFAULT_CASCADE_ROUTING_CONFIG,
+  decideStage1Escalation,
+  decideStage2Escalation,
+} from '../src/modules/evaluation/cascadeEngine.ts';
 import { buildLocalKnowledgeChunks } from '../src/modules/knowledge/ragEngine.ts';
 import { SEED_KNOWLEDGE_DOCUMENTS } from '../src/modules/knowledge/seedKnowledge.ts';
 import type {
+  CascadeRoutingConfig,
   EvalArchitecture,
   EvalConfig,
   EvalRunResult,
@@ -75,6 +81,7 @@ export interface EvaluationRunRequest {
   knowledgeDocs?: KnowledgeDocument[];
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
+  cascadeConfig?: Partial<CascadeRoutingConfig>;
   waitFn?: (ms: number) => Promise<void>;
   stageRetryWaitsMs?: readonly number[];
   interStageDelayMs?: number;
@@ -986,6 +993,15 @@ export async function runEvaluationSuite(
   if (!request.alerts || request.alerts.length === 0) {
     throw new GeminiClientError('At least one labelled alert is required for evaluation.', 400, false);
   }
+  const reusedAlerts = request.alerts.filter((a) => a.isTemplateReuse === true);
+  if (reusedAlerts.length > 0) {
+    const sampleIds = reusedAlerts.slice(0, 5).map((a) => a.id).join(', ');
+    throw new GeminiClientError(
+      `Evaluation runs cannot include template-reused alerts (${reusedAlerts.length} flagged, e.g. ${sampleIds}). Use unique non-reused alerts only.`,
+      400,
+      false,
+    );
+  }
 
   const bounds = applyFreeTierEvalBounds({
     alerts: request.alerts,
@@ -1069,6 +1085,7 @@ export async function runEvaluationSuite(
       model: requestedModel,
       samplePreset: request.samplePreset ?? 'standard',
       promptsVersion,
+      toolsVersion: TOOLS_VERSION,
       chunkSize,
       temperature,
       concurrency,
@@ -1153,6 +1170,156 @@ export async function runEvaluationSuite(
             knowledgeDocs: effectiveKnowledgeDocs,
             pricing,
           });
+        } else if (architecture === 'cascade') {
+          const cascadeConfig: CascadeRoutingConfig = {
+            ...DEFAULT_CASCADE_ROUTING_CONFIG,
+            ...request.cascadeConfig,
+            indicatorTypes: {
+              ...DEFAULT_CASCADE_ROUTING_CONFIG.indicatorTypes,
+              ...request.cascadeConfig?.indicatorTypes,
+            },
+            internalDomains:
+              request.cascadeConfig?.internalDomains ??
+              DEFAULT_CASCADE_ROUTING_CONFIG.internalDomains,
+          };
+          const detAnalysis = scoreRisk(alert.rawContent);
+          const s1 = await runPlainLlmAlertEval({
+            alert,
+            model: requestedModel,
+            temperature,
+            pricing,
+          });
+          const s1Decision = decideStage1Escalation({
+            rawContent: alert.rawContent,
+            detAnalysis,
+            plainVerdict: s1.verdict,
+            plainExplanation: s1.explanation,
+            config: cascadeConfig,
+          });
+
+          if (!s1Decision.escalate) {
+            outcome = {
+              ...s1,
+              explanation: `[Cascade Stage 1 · ${s1Decision.reasons.join('; ')}] ${s1.explanation}`,
+            };
+          } else {
+            const s2 = await runSingleAgentAlertEval({
+              alert,
+              model: requestedModel,
+              promptsVersion,
+              temperature,
+              caseDatabase: request.caseDatabase ?? [],
+              knowledgeDocs: effectiveKnowledgeDocs,
+              pricing,
+            });
+            const s2Decision = decideStage2Escalation({
+              singleVerdict: s2.verdict,
+              singleTrace: s2.trace,
+              config: cascadeConfig,
+            });
+            if (!s2Decision.escalate) {
+              outcome = {
+                verdict: s2.verdict,
+                explanation: `[Cascade S1->S2 · ${[...s1Decision.reasons, ...s2Decision.reasons].join('; ')}] ${s2.explanation}`,
+                latencyMs: s1.latencyMs + s2.latencyMs,
+                finalAttemptLatencyMs: s1.finalAttemptLatencyMs + s2.finalAttemptLatencyMs,
+                retryCount: s1.retryCount + s2.retryCount,
+                retryWaitMs: s1.retryWaitMs + s2.retryWaitMs,
+                extraCalls: s1.retryCount + s2.retryCount,
+                totalCalls: 1 + s1.retryCount + (1 + s2.retryCount),
+                inputTokens: s1.inputTokens + s2.inputTokens,
+                outputTokens: s1.outputTokens + s2.outputTokens,
+                trace: {
+                  ...s2.trace,
+                  label: `Cascade S1->S2 Eval (${alert.id})`,
+                  totalDurationMs: s1.latencyMs + s2.latencyMs,
+                  totalInputTokens: s1.inputTokens + s2.inputTokens,
+                  totalOutputTokens: s1.outputTokens + s2.outputTokens,
+                  estimatedCostUsd: calculateEstimatedCost(
+                    s1.inputTokens + s2.inputTokens,
+                    s1.outputTokens + s2.outputTokens,
+                    pricing,
+                  ),
+                  spans: [...s1.trace.spans, ...s2.trace.spans],
+                  failureEvents: [...s1.failureEvents, ...s2.failureEvents],
+                },
+                failureEvents: [...s1.failureEvents, ...s2.failureEvents],
+                modelUsed: s2.modelUsed,
+                usedFallbackModel: s1.usedFallbackModel || s2.usedFallbackModel,
+                deterministicFallbackUsed:
+                  s1.deterministicFallbackUsed || s2.deterministicFallbackUsed,
+                fallbackError: s2.fallbackError ?? s1.fallbackError,
+              };
+            } else {
+              const startedAt = Date.now();
+              const res = await runMultiAgentInvestigation({
+                caseId: `EVAL-${alert.id}-R${rep}`,
+                alertId: alert.id,
+                title: alert.title,
+                rawContent: alert.rawContent,
+                model: requestedModel,
+                promptsVersion,
+                pinSingleModel: true,
+                temperature,
+                securityMode: 'hardened',
+                caseDatabase: request.caseDatabase ?? [],
+                knowledgeDocs: effectiveKnowledgeDocs,
+                maxToolTurnsPerAgent: 4,
+                agentTimeoutMs: 14000,
+                waitFn: request.waitFn,
+                stageRetryWaitsMs: request.stageRetryWaitsMs,
+                interStageDelayMs: request.interStageDelayMs,
+              });
+              const s3Failures = [...(res.trace.failureEvents ?? [])];
+              const totalLatencyS3 = Math.max(
+                1,
+                res.retrySummary?.totalDurationMs ?? Date.now() - startedAt,
+              );
+              const retryWaitS3 = res.retrySummary?.retryWaitMs ?? 0;
+              const failedAttemptS3 = res.retrySummary?.failedAttemptDurationMs ?? 0;
+              const finalAttemptS3 = Math.max(1, totalLatencyS3 - retryWaitS3 - failedAttemptS3);
+              const totalIn = s1.inputTokens + s2.inputTokens + res.trace.totalInputTokens;
+              const totalOut = s1.outputTokens + s2.outputTokens + res.trace.totalOutputTokens;
+              const mergedFailures = [...s1.failureEvents, ...s2.failureEvents, ...s3Failures];
+              outcome = {
+                verdict: res.report.verdict,
+                explanation: `[Cascade S1->S2->S3 · ${[...s1Decision.reasons, ...s2Decision.reasons].join('; ')}] ${res.report.executiveSummary}`,
+                latencyMs: s1.latencyMs + s2.latencyMs + totalLatencyS3,
+                finalAttemptLatencyMs:
+                  s1.finalAttemptLatencyMs + s2.finalAttemptLatencyMs + finalAttemptS3,
+                retryCount: s1.retryCount + s2.retryCount + (res.retrySummary?.retryCount ?? 0),
+                retryWaitMs: s1.retryWaitMs + s2.retryWaitMs + retryWaitS3,
+                stageRetryCount: res.retrySummary?.stageRetryCount ?? 0,
+                stageRetryWaitMs: res.retrySummary?.stageRetryWaitMs ?? 0,
+                extraCalls:
+                  s1.retryCount + s2.retryCount + (res.retrySummary?.extraCalls ?? 0),
+                stageRetryExtraCalls: res.retrySummary?.stageRetryExtraCalls ?? 0,
+                totalCalls:
+                  1 + s1.retryCount + (1 + s2.retryCount) + (res.retrySummary?.totalCalls ?? 1),
+                inputTokens: totalIn,
+                outputTokens: totalOut,
+                trace: {
+                  ...res.trace,
+                  label: `Cascade S1->S2->S3 Eval (${alert.id})`,
+                  totalDurationMs: s1.latencyMs + s2.latencyMs + totalLatencyS3,
+                  totalInputTokens: totalIn,
+                  totalOutputTokens: totalOut,
+                  estimatedCostUsd: calculateEstimatedCost(totalIn, totalOut, pricing),
+                  spans: [...s1.trace.spans, ...s2.trace.spans, ...res.trace.spans],
+                  failureEvents: mergedFailures,
+                },
+                failureEvents: mergedFailures,
+                modelUsed: res.report.modelUsed ?? requestedModel,
+                usedFallbackModel:
+                  s1.usedFallbackModel || s2.usedFallbackModel || Boolean(res.report.usedFallbackModel),
+                deterministicFallbackUsed:
+                  s1.deterministicFallbackUsed ||
+                  s2.deterministicFallbackUsed ||
+                  Boolean(res.report.deterministicFallbackUsed),
+                fallbackError: res.report.fallbackError ?? s2.fallbackError ?? s1.fallbackError,
+              };
+            }
+          }
         } else {
           const startedAt = Date.now();
           const res = await runMultiAgentInvestigation({

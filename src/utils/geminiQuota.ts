@@ -928,16 +928,17 @@ export function computePercentOfRemainingBudget(
 
 export function estimateEvaluationLiveCalls(params: {
   alertCount: number;
-  architectures: Array<'plain_llm' | 'single_agent' | 'multi_agent'>;
+  architectures: Array<'plain_llm' | 'single_agent' | 'multi_agent' | 'cascade'>;
   repeatCount: number;
   enableJudge?: boolean;
   judgeSampleSize?: number;
   skipJudge?: boolean;
 }): number {
-  const perAlert: Record<'plain_llm' | 'single_agent' | 'multi_agent', number> = {
+  const perAlert: Record<'plain_llm' | 'single_agent' | 'multi_agent' | 'cascade', number> = {
     plain_llm: 1,
     single_agent: 2,
     multi_agent: 6,
+    cascade: 4, // Conservative worst-case average across Stage 1 + conditional Stage 2/3 escalation
   };
   const alerts = Math.max(0, Math.round(params.alertCount));
   const reps = Math.max(1, Math.round(params.repeatCount));

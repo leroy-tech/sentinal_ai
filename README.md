@@ -96,3 +96,12 @@ npx --yes tsx --test src/modules/evaluation/evalMetrics.test.ts src/modules/syst
 npm run build
 npm run lint
 ```
+
+---
+
+## Known limitations / fixed in v1.1 tools
+
+- **Earlier benchmark runs predate `tools-v1.1-email-domain-fix`:** Saved evaluation and agent traces recorded in `eval_exports/` before this fix have no `toolsVersion` field and ran with the pre-fix `lookupSimulatedThreatIntel` behavior, which passed bare email addresses (such as `user@sentinelcorp.com`) into `checkUrl("https://user@host")` and triggered HTTP Basic Auth / `link_mismatch` warnings even for allowlisted senders.
+- **Fixed in `tools-v1.1-email-domain-fix`:** `lookupSimulatedThreatIntel` now extracts and checks only the domain portion of email-address inputs while keeping Basic Auth / userinfo detection enabled for real `http://` and `https://` URLs with credentials. All new tool execution records, trace spans, execution traces, and evaluation run configs/results record `toolsVersion: "tools-v1.1-email-domain-fix"`.
+- **Sample alert template reuse guard:** `generateSampleAlerts` now defaults to `64` unique templates without silent wrapping; requests above `64` return only the `64` unique scenarios plus a notice unless `allowTemplateReuse: true` is explicitly opted into. Reused alerts carry `isTemplateReuse: true` and `sourceTemplateId`, and evaluation paths exclude or reject them.
+

@@ -3,8 +3,10 @@ import type { TraceRecorder } from '../../core/tracing.ts';
 import type { KnowledgeDocument, RetrievedChunk, SecurityCase } from '../../types/sentinel.ts';
 import { registerAnalyzerTools } from '../analyzer/analyzerTools.ts';
 import { checkUrl } from '../analyzer/deterministicAnalyzer.ts';
-import { createBaselineToolRegistry } from '../../core/toolRegistry.ts';
+import { createBaselineToolRegistry, TOOLS_VERSION } from '../../core/toolRegistry.ts';
 import { wrapUntrustedDocumentContent } from '../knowledge/ragEngine.ts';
+
+export { TOOLS_VERSION };
 
 export interface ThreatIntelMatch {
   indicator: string;
@@ -180,6 +182,13 @@ function inferIndicatorType(indicator: string): ThreatIntelMatch['indicatorType'
   return 'domain';
 }
 
+function isEmailAddressIndicator(value: string): boolean {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) || value.startsWith('//')) return false;
+  if (/[/?#\s]/.test(value)) return false;
+  const parts = value.split('@');
+  return parts.length === 2 && parts[0].length > 0 && parts[1].length > 0;
+}
+
 export function lookupSimulatedThreatIntel(indicator: string): ThreatIntelMatch {
   const clean = indicator.trim().toLowerCase();
   const type = inferIndicatorType(clean);
@@ -269,7 +278,7 @@ export function lookupSimulatedThreatIntel(indicator: string): ThreatIntelMatch 
     };
   }
 
-  // Domain or URL
+  // Domain, email address (domain part only), or URL
   let hostname = clean;
   if (type === 'url') {
     try {
@@ -277,6 +286,8 @@ export function lookupSimulatedThreatIntel(indicator: string): ThreatIntelMatch 
     } catch {
       hostname = clean.replace(/^https?:\/\//, '').split('/')[0] ?? clean;
     }
+  } else if (type === 'domain' && isEmailAddressIndicator(clean)) {
+    hostname = clean.split('@')[1] ?? clean;
   }
 
   const domainHit = KNOWN_MALICIOUS_DOMAINS[hostname];

@@ -4,6 +4,8 @@ import { TraceRecorder } from '../../core/tracing';
 import {
   createFullSentinelToolRegistry,
   lexicalKnowledgeFallbackSearch,
+  lookupSimulatedThreatIntel,
+  TOOLS_VERSION,
 } from './investigatorTools';
 import { evaluateAgentConsistency } from './consistencyChecker';
 import type { KnowledgeDocument, SecurityCase } from '../../types/sentinel';
@@ -157,4 +159,73 @@ test('evaluateAgentConsistency agrees on aligned verdicts and flags severe contr
   assert.equal(conflict.reconciledVerdict, 'Phishing');
   assert.ok(conflict.failureEvent);
   assert.equal(conflict.failureEvent.mode, 'contradictory_agents');
+});
+
+test('BUG 1 regression: email addresses look up domain only while real URL userinfo stays flagged', () => {
+  // Benign allowlisted email must resolve benign via domain, never link_mismatch / Basic Auth
+  const allowlistedEmail = lookupSimulatedThreatIntel('user@sentinelcorp.com');
+  assert.equal(allowlistedEmail.indicatorType, 'domain');
+  assert.equal(allowlistedEmail.verdict, 'benign');
+  assert.equal(allowlistedEmail.tags.includes('link_mismatch'), false);
+  assert.equal(allowlistedEmail.tags.includes('allowlisted-domain'), true);
+
+  // Malicious-domain email must resolve malicious via its domain
+  const maliciousEmail = lookupSimulatedThreatIntel('user@micros0ft-verify.top');
+  assert.equal(maliciousEmail.indicatorType, 'domain');
+  assert.equal(maliciousEmail.verdict, 'malicious');
+  assert.equal(maliciousEmail.tags.includes('link_mismatch'), false);
+
+  // Real URL with scheme + userinfo must still be flagged as link_mismatch / suspicious
+  const userInfoUrl = lookupSimulatedThreatIntel('https://user:pass@evil.example/');
+  assert.equal(userInfoUrl.indicatorType, 'url');
+  assert.equal(userInfoUrl.verdict, 'suspicious');
+  assert.equal(userInfoUrl.tags.includes('link_mismatch'), true);
+
+  // Bare domains and normal URLs keep existing behavior
+  const bareSafeDomain = lookupSimulatedThreatIntel('sentinelcorp.com');
+  assert.equal(bareSafeDomain.indicatorType, 'domain');
+  assert.equal(bareSafeDomain.verdict, 'benign');
+
+  const bareMaliciousDomain = lookupSimulatedThreatIntel('micros0ft-verify.top');
+  assert.equal(bareMaliciousDomain.indicatorType, 'domain');
+  assert.equal(bareMaliciousDomain.verdict, 'malicious');
+
+  const normalSafeUrl = lookupSimulatedThreatIntel('https://github.com/org/repo');
+  assert.equal(normalSafeUrl.indicatorType, 'url');
+  assert.equal(normalSafeUrl.verdict, 'benign');
+
+  const normalMaliciousUrl = lookupSimulatedThreatIntel('https://micros0ft-verify.top/login');
+  assert.equal(normalMaliciousUrl.indicatorType, 'url');
+  assert.equal(normalMaliciousUrl.verdict, 'malicious');
+});
+
+test('BUG 1 regression: TOOLS_VERSION is stamped on ToolExecutionRecord, TraceSpan, and ExecutionTrace', async () => {
+  assert.equal(TOOLS_VERSION, 'tools-v1.1-email-domain-fix');
+  const recorder = new TraceRecorder();
+  const trace = recorder.createTrace({ label: 'tools-version-test' });
+  const registry = createFullSentinelToolRegistry(recorder);
+
+  const record = await registry.execute(
+    'lookup_threat_intel',
+    { indicator: 'user@sentinelcorp.com' },
+    { callerRole: 'threat_intel', traceId: trace.id },
+  );
+  assert.equal(record.status, 'success');
+  assert.equal(record.toolsVersion, TOOLS_VERSION);
+  assert.equal((record.result as { verdict: string }).verdict, 'benign');
+
+  const deniedRecord = await registry.execute(
+    'lookup_threat_intel',
+    { indicator: 'user@sentinelcorp.com' },
+    { callerRole: 'reporting', traceId: trace.id },
+  );
+  assert.equal(deniedRecord.status, 'denied');
+  assert.equal(deniedRecord.toolsVersion, TOOLS_VERSION);
+
+  const finished = recorder.finishTrace(trace.id);
+  assert.equal(finished.toolsVersion, TOOLS_VERSION);
+  for (const span of finished.spans) {
+    assert.equal(span.kind, 'tool');
+    assert.equal(span.toolsVersion, TOOLS_VERSION);
+  }
 });

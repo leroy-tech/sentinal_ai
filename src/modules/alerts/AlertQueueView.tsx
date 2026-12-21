@@ -18,7 +18,7 @@ import {
 import { useSentinel } from '../../context/SentinelContext';
 import { GEMINI_MODELS } from '../../config/geminiModels';
 import type { AlertType, GroundTruthLabel, SecurityAlert, TriageDisposition } from '../../types/sentinel';
-import { ALERT_TEMPLATE_COUNT, generateSampleAlerts } from './sampleAlertGenerator';
+import { ALERT_TEMPLATE_COUNT, generateSampleAlertsWithMeta } from './sampleAlertGenerator';
 import { importLabelledAlerts, SAMPLE_CSV_TEMPLATE } from './alertCsvImporter';
 import { applyRuleTriageBatch } from './triageEngine';
 import { SeverityBadge } from '../../components/common/SeverityBadge';
@@ -55,6 +55,8 @@ export function AlertQueueView() {
   } = useSentinel();
 
   const [sampleCount, setSampleCount] = useState<number>(ALERT_TEMPLATE_COUNT);
+  const [allowTemplateReuse, setAllowTemplateReuse] = useState<boolean>(false);
+  const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterDisposition, setFilterDisposition] = useState<TriageDisposition | 'all'>('all');
@@ -99,12 +101,18 @@ export function AlertQueueView() {
   }, [workspace.alerts, selectedAlertId, pagedAlerts]);
 
   const handleGenerateSamples = () => {
-    const generated = generateSampleAlerts(sampleCount);
+    const result = generateSampleAlertsWithMeta(sampleCount, { allowTemplateReuse });
     setWorkspace((prev) => ({
       ...prev,
-      alerts: generated,
+      alerts: result.alerts,
     }));
-    setSelectedAlertId(generated[0]?.id ?? null);
+    setSelectedAlertId(result.alerts[0]?.id ?? null);
+    setGenerationNotice(
+      result.notice ??
+        (result.reusedCount > 0
+          ? `Generated ${result.alerts.length} alerts (${result.uniqueAvailableCount} unique, ${result.reusedCount} flagged as template reuse).`
+          : null),
+    );
     setPage(1);
     setTriageError(null);
     setTriageProgress(null);
@@ -358,9 +366,10 @@ export function AlertQueueView() {
             <p className="text-sm text-slate-400 leading-relaxed">
               Generate up to {ALERT_TEMPLATE_COUNT} distinct labelled alert scenarios (phishing,
               spear-phishing, CEO-fraud/BEC, malware, compromised accounts, urgent false-positive
-              traps, and malformed/multi-language alerts; cycling up to 200 volume alerts) or import
-              your own CSV/JSON dataset. Deterministic rules handle clear signals first; ambiguous
-              alerts route to <span className="font-mono text-slate-200">{GEMINI_MODELS.lite}</span>.
+              traps, and malformed/multi-language alerts; optional opt-in template reuse up to 200
+              volume alerts) or import your own CSV/JSON dataset. Deterministic rules handle clear
+              signals first; ambiguous alerts route to{' '}
+              <span className="font-mono text-slate-200">{GEMINI_MODELS.lite}</span>.
             </p>
           </div>
 
@@ -394,10 +403,20 @@ export function AlertQueueView() {
               className="bg-[#0B1120] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
             >
               <option value={ALERT_TEMPLATE_COUNT}>{ALERT_TEMPLATE_COUNT} unique scenarios</option>
-              <option value={100}>100 alerts (cycled)</option>
-              <option value={120}>120 alerts (cycled)</option>
-              <option value={200}>200 alerts (cycled)</option>
+              <option value={100}>100 alerts (requires reuse)</option>
+              <option value={120}>120 alerts (requires reuse)</option>
+              <option value={200}>200 alerts (requires reuse)</option>
             </select>
+
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 select-none cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowTemplateReuse}
+                onChange={(e) => setAllowTemplateReuse(e.target.checked)}
+                className="rounded border-slate-600 bg-[#0B1120] text-sky-500 focus:ring-sky-500"
+              />
+              <span>Allow template reuse</span>
+            </label>
 
             <button
               type="button"
@@ -425,6 +444,14 @@ export function AlertQueueView() {
               <span>Import CSV / JSON</span>
             </button>
           </div>
+          {generationNotice && (
+            <div
+              role="status"
+              className="w-full text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-3 py-2"
+            >
+              {generationNotice}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2.5">
             <button

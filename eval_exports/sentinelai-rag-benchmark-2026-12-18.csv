@@ -1,0 +1,7 @@
+config_id,chunk_size_chars,reranked,rerank_mode,total_chunks,questions,hit_rate_at_1,hit_rate_at_3,hit_rate_at_5,mrr,avg_latency_ms
+rag_400_none,400,false,none,45,10,0.7000,0.9000,1.0000,0.8250,2.0
+rag_400_score_hybrid,400,true,score_hybrid,45,10,0.7000,1.0000,1.0000,0.8500,1.4
+rag_800_none,800,false,none,21,10,0.8000,0.9000,1.0000,0.8750,1.0
+rag_800_score_hybrid,800,true,score_hybrid,21,10,1.0000,1.0000,1.0000,1.0000,1.0
+rag_1200_none,1200,false,none,16,10,1.0000,1.0000,1.0000,1.0000,1.0
+rag_1200_score_hybrid,1200,true,score_hybrid,16,10,1.0000,1.0000,1.0000,1.0000,1.1
