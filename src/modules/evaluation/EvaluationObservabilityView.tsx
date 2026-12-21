@@ -239,6 +239,7 @@ const ARCH_COLORS: Record<EvalArchitecture, { bar: string; text: string; short: 
   plain_llm: { bar: 'bg-amber-500', text: 'text-amber-300', short: 'Plain LLM' },
   single_agent: { bar: 'bg-sky-500', text: 'text-sky-300', short: 'Single Agent' },
   multi_agent: { bar: 'bg-emerald-500', text: 'text-emerald-300', short: '5-Agent System' },
+  cascade: { bar: 'bg-violet-500', text: 'text-violet-300', short: 'Cascade (S1→S2→S3)' },
 };
 
 export function EvaluationObservabilityView() {
@@ -257,6 +258,7 @@ export function EvaluationObservabilityView() {
     refreshHealth,
     notify,
     isDemoMode,
+    getLiveRequestHeaders,
     exportPortfolioResults,
     pricingScenario,
     setPricingScenario,
@@ -562,7 +564,10 @@ export function EvaluationObservabilityView() {
 
         const res = await fetch('/api/evaluation/stream', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...getLiveRequestHeaders(),
+          },
           body: JSON.stringify({
             alerts: chunkAlerts,
             architectures: [task.arch],
@@ -700,7 +705,10 @@ export function EvaluationObservabilityView() {
             try {
               const judgeResp = await fetch('/api/evaluation/judge', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...getLiveRequestHeaders(),
+                },
                 body: JSON.stringify({
                   model: state.model,
                   outcomes: cleanOutcomesPool,
@@ -1048,11 +1056,11 @@ export function EvaluationObservabilityView() {
       setProgressPercent(100);
       setEtaText(null);
       setProgressText(
-        `Demo mode (${explicitPromptsVersion}): evaluated ${architectures.length} configuration(s) on ${boundedByCorpus} unique alerts (${effectivePreset}) with Recorded demo data (0 API quota used).`,
+        `Demo mode (${explicitPromptsVersion}): evaluated ${architectures.length} configuration(s) on ${boundedByCorpus} unique alerts (${effectivePreset}) with Illustrative sample data (0 API quota used).`,
       );
       notify(
         'success',
-        `Demo mode (${explicitPromptsVersion}) updated ${architectures.length} recorded benchmark run(s) (${boundedByCorpus} alerts, 0 API calls).`,
+        `Demo mode (${explicitPromptsVersion}) generated ${architectures.length} illustrative sample benchmark run(s) (${boundedByCorpus} alerts, 0 API calls).`,
       );
       return;
     }
@@ -1205,9 +1213,15 @@ export function EvaluationObservabilityView() {
               <span className="text-[11px] font-mono uppercase tracking-wider text-sky-400">
                 Module 5 · Evaluation & Observability
               </span>
-              {(isDemoMode || workspace.evalRuns.some((r) => r.isRecordedDemo)) && (
+              {workspace.evalRuns.some((r) => r.isRecordedDemo) && (
                 <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
                   Recorded demo data
+                </span>
+              )}
+              {(workspace.evalRuns.some((r) => r.isIllustrativeSample) ||
+                (isDemoMode && !workspace.evalRuns.some((r) => r.isRecordedDemo))) && (
+                <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-200">
+                  Illustrative sample
                 </span>
               )}
             </div>
@@ -1495,6 +1509,7 @@ export function EvaluationObservabilityView() {
                 <option value="plain_llm">Plain LLM (No Tools)</option>
                 <option value="single_agent">Single Agent (With Tools)</option>
                 <option value="multi_agent">5-Agent System + Consistency</option>
+                <option value="cascade">Cascade (S1→S2→S3)</option>
               </select>
               <button
                 type="button"
@@ -2008,6 +2023,11 @@ export function EvaluationObservabilityView() {
                           Recorded demo data
                         </span>
                       )}
+                      {latestByArch.some((r) => r.isIllustrativeSample) && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-200">
+                          Illustrative sample
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-400">
                       Latest benchmark run per architecture showing detection quality, latency
@@ -2195,6 +2215,11 @@ export function EvaluationObservabilityView() {
                                 {run.isRecordedDemo ? (
                                   <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-sky-500/15 border-sky-500/35 text-sky-300">
                                     Recorded demo data
+                                  </span>
+                                ) : run.isIllustrativeSample ||
+                                  run.executionOrigin === 'illustrative_sample' ? (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-mono rounded border bg-amber-500/15 border-amber-500/35 text-amber-200">
+                                    Illustrative sample
                                   </span>
                                 ) : (
                                   run.executionOrigin && (

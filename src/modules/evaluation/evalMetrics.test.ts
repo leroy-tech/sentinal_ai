@@ -789,9 +789,9 @@ test('SAMPLE BUG: unique scenario corpus has 64 templates and selectBalancedEval
   assert.equal(corpusComp.medium, 20);
   assert.equal(corpusComp.hard, 28);
 
-  // Even when given a wrapped 100-alert queue pool and asked for 100 alerts, sample caps at 64 with zero duplicate templates
+  // Even when asked for 100 alerts, generateSampleAlerts caps at 64 unique templates without wrapping
   const wrappedQueuePool = generateSampleAlerts(100);
-  assert.equal(wrappedQueuePool.length, 100);
+  assert.equal(wrappedQueuePool.length, 64);
 
   const selectionFromWrapped = selectBalancedEvalSampleWithMeta(wrappedQueuePool, 100);
   assert.equal(selectionFromWrapped.wasCapped, true);

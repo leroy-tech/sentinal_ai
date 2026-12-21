@@ -67,6 +67,7 @@ import {
 export interface ServerHealthStatus {
   status: string;
   geminiConfigured: boolean;
+  liveModeAvailable?: boolean;
   models: {
     reasoning: string;
     defaultGeneration?: string;
@@ -129,6 +130,11 @@ interface SentinelContextValue {
   setActiveRoute: (route: ModuleRoute) => void;
   appMode: AppMode;
   isDemoMode: boolean;
+  liveModeAvailable: boolean;
+  liveUnlocked: boolean;
+  unlockLiveMode: (passcode: string) => Promise<{ ok: boolean; error?: string }>;
+  lockLiveMode: () => void;
+  getLiveRequestHeaders: () => Record<string, string>;
   switchAppMode: (nextMode: AppMode) => void;
   exportPortfolioResults: (format: 'markdown' | 'json') => void;
   workspace: SentinelWorkspaceState;
@@ -273,8 +279,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     message: string;
   } | null>(null);
 
+  const [livePasscode, setLivePasscode] = useState<string | null>(null);
   const appMode: AppMode = workspace.appMode === 'live' ? 'live' : 'demo';
   const isDemoMode = appMode === 'demo';
+  const liveModeAvailable = Boolean(serverHealth?.liveModeAvailable);
+  const liveUnlocked = Boolean(liveModeAvailable && livePasscode);
   const pricingScenario: PricingScenarioId =
     workspace.pricingScenario === 'previous_assumption'
       ? 'previous_assumption'
@@ -485,12 +494,84 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const getLiveRequestHeaders = useCallback((): Record<string, string> => {
+    if (!liveModeAvailable || !livePasscode) return {};
+    return { 'X-Sentinel-Live-Passcode': livePasscode };
+  }, [liveModeAvailable, livePasscode]);
+
+  const unlockLiveMode = useCallback(
+    async (rawPasscode: string): Promise<{ ok: boolean; error?: string }> => {
+      const candidate = rawPasscode.trim();
+      if (!candidate) {
+        return { ok: false, error: 'Enter the server Live mode access passcode.' };
+      }
+      try {
+        const res = await fetch('/api/live-auth/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode: candidate }),
+        });
+        const data = await parseApiJson<{
+          ok?: boolean;
+          error?: string;
+          liveModeAvailable?: boolean;
+        }>(res, '/api/live-auth/verify');
+        if (!res.ok || !data.ok) {
+          if (data.liveModeAvailable === false) {
+            setServerHealth((prev) =>
+              prev ? { ...prev, liveModeAvailable: false } : prev,
+            );
+          }
+          setLivePasscode(null);
+          return { ok: false, error: data.error || 'Invalid Live mode access passcode.' };
+        }
+        setLivePasscode(candidate);
+        setServerHealth((prev) => (prev ? { ...prev, liveModeAvailable: true } : prev));
+        setNotification({
+          type: 'success',
+          message: 'Live mode unlocked in memory for this session.',
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: formatFriendlyApiError(err, 'Live mode verification') };
+      }
+    },
+    [],
+  );
+
+  const lockLiveMode = useCallback(() => {
+    setLivePasscode(null);
+    if (workspace.appMode === 'live') {
+      liveWorkspaceCacheRef.current = workspace;
+      liveRagCacheRef.current = ragChatMessages;
+      const nextDemo: SentinelWorkspaceState = {
+        ...demoWorkspaceCacheRef.current,
+        appMode: 'demo',
+        selectedModel: workspace.selectedModel,
+        securityMode: workspace.securityMode,
+        freeTierMode: workspace.freeTierMode,
+        pricingScenario,
+      };
+      setWorkspace(nextDemo);
+      setRagChatMessages(demoRagCacheRef.current);
+      setSelectedCaseId(nextDemo.cases[0]?.id ?? null);
+      setSelectedTraceId(nextDemo.traces[0]?.id ?? null);
+    }
+    setNotification({
+      type: 'success',
+      message: 'Live mode locked and passcode cleared from memory.',
+    });
+  }, [workspace, ragChatMessages, pricingScenario]);
+
   const testGeminiConnection = useCallback(async (): Promise<GeminiConnectionProbeResult> => {
     setIsTestingGemini(true);
     try {
       const res = await fetch('/api/gemini/health-check', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getLiveRequestHeaders(),
+        },
         body: JSON.stringify({ model: workspace.selectedModel }),
       });
       const json = await parseApiJson<Partial<GeminiConnectionProbeResult>>(
@@ -562,7 +643,13 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsTestingGemini(false);
     }
-  }, [workspace.selectedModel, refreshHealth, serverHealth?.geminiConfigured, syncQuotaFromStorage]);
+  }, [
+    workspace.selectedModel,
+    refreshHealth,
+    serverHealth?.geminiConfigured,
+    syncQuotaFromStorage,
+    getLiveRequestHeaders,
+  ]);
 
   const openInAnalyzer = useCallback(
     (payload: { title: string; rawContent: string; alertId?: string }) => {
@@ -1092,6 +1179,14 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     (nextMode: AppMode) => {
       if (nextMode === appMode) return;
       if (appMode === 'demo') {
+        if (!liveModeAvailable) {
+          setNotification({
+            type: 'error',
+            message:
+              'Live mode is disabled on this server (SENTINEL_LIVE_PASSCODE is not configured).',
+          });
+          return;
+        }
         demoWorkspaceCacheRef.current = workspace;
         demoRagCacheRef.current = ragChatMessages;
         const nextLive: SentinelWorkspaceState = {
@@ -1133,7 +1228,14 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [appMode, workspace, ragChatMessages, serverHealth?.geminiConfigured, pricingScenario],
+    [
+      appMode,
+      liveModeAvailable,
+      workspace,
+      ragChatMessages,
+      serverHealth?.geminiConfigured,
+      pricingScenario,
+    ],
   );
 
   const exportPortfolioResults = useCallback(
@@ -1228,6 +1330,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     setActiveRoute,
     appMode,
     isDemoMode,
+    liveModeAvailable,
+    liveUnlocked,
+    unlockLiveMode,
+    lockLiveMode,
+    getLiveRequestHeaders,
     switchAppMode,
     exportPortfolioResults,
     workspace,

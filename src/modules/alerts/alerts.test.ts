@@ -8,13 +8,13 @@ import {
 import { importLabelledAlerts, SAMPLE_CSV_TEMPLATE } from './alertCsvImporter';
 import { applyRuleTriageBatch } from './triageEngine';
 
-test('generateSampleAlerts builds >= 60 distinct scenarios and >= 100 varied realistic alerts with labels and difficulties', () => {
+test('generateSampleAlerts builds >= 60 distinct scenarios and caps at 64 unique templates without wrapping', () => {
   assert.ok(
     ALERT_TEMPLATE_COUNT >= 60,
     `Expected >= 60 unique alert scenarios, got ${ALERT_TEMPLATE_COUNT}`,
   );
   const alerts = generateSampleAlerts(120);
-  assert.equal(alerts.length, 120);
+  assert.equal(alerts.length, 64);
 
   const uniqueTitles = new Set(alerts.slice(0, ALERT_TEMPLATE_COUNT).map((a) => a.title));
   assert.ok(

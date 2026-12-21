@@ -1043,6 +1043,7 @@ export function buildDemoEvalRunForArch(params: {
     plain_llm: { errMod: 4, avgMs: 650, inTok: 410, outTok: 150, judge: { evidenceSupport: 3.1, completeness: 3.3, clarity: 4.1 } },
     single_agent: { errMod: 8, avgMs: 1450, inTok: 1210, outTok: 390, judge: { evidenceSupport: 4.2, completeness: 4.0, clarity: 4.4 } },
     multi_agent: { errMod: 15, avgMs: 2810, inTok: 2620, outTok: 960, judge: { evidenceSupport: 4.7, completeness: 4.8, clarity: 4.7 } },
+    cascade: { errMod: 12, avgMs: 1680, inTok: 1490, outTok: 510, judge: { evidenceSupport: 4.4, completeness: 4.3, clarity: 4.5 } },
   };
   const meta = perfByArch[params.arch];
   const traces: ExecutionTrace[] = [];

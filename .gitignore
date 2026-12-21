@@ -7,4 +7,5 @@ coverage/
 .env*
 !.env.example
 .sentinel-quota-state.json
-
+.sentinel-security-lab-state.json
+.sentinel-audit-log.jsonl

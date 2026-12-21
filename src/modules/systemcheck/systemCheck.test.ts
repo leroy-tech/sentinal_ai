@@ -113,7 +113,7 @@ test('Alert Queue sample generator and rule triage split into all 3 dispositions
   const escalated = triaged.updatedAlerts.filter((a) => a.triageDisposition === 'escalated').length;
   const fullInv = triaged.updatedAlerts.filter((a) => a.triageDisposition === 'full_investigation').length;
 
-  assert.equal(sample.length, 100);
+  assert.equal(sample.length, 64);
   assert.ok(autoClosed > 0);
   assert.ok(escalated > 0);
   assert.ok(fullInv > 0);

@@ -204,7 +204,7 @@ export function KnowledgeBaseView() {
       upsertKnowledgeDocs(docs, false);
       setLastCacheStats(null);
       setEmbeddingNote(
-        'Demo mode: loaded 6 advisories locally using lexical indexing (0 Gemini embedding calls spent).',
+        `Demo mode: loaded ${docs.length} advisories locally using lexical indexing (0 Gemini embedding calls spent).`,
       );
       notify(
         'success',

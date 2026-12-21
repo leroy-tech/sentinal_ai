@@ -970,7 +970,7 @@ export async function runMultiAgentInvestigation(
           const waitStart = Date.now();
           await retryWaitFn(plannedWaitMs);
           const actualWaitMs = Math.max(0, Date.now() - waitStart);
-          const recordedWaitMs = actualWaitMs > 0 ? actualWaitMs : plannedWaitMs;
+          const recordedWaitMs = Math.max(actualWaitMs, plannedWaitMs);
           simulatedWaitOffsetMs += Math.max(0, recordedWaitMs - actualWaitMs);
           stageRetryWaitMs += recordedWaitMs;
           continue;

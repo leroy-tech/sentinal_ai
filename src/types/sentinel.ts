@@ -10,6 +10,8 @@ export type ExecutionOrigin =
   | 'deterministic_fallback'
   | 'illustrative_sample';
 
+export type DataProvenanceKind = 'recorded_demo' | 'illustrative_sample' | 'live';
+
 export type AppMode = 'demo' | 'live';
 
 export type ModuleRoute =
@@ -139,6 +141,9 @@ export interface SecurityAlert {
   usedFallbackModel?: boolean;
   triageFallbackError?: string;
   caseId?: string;
+  isTemplateReuse?: boolean;
+  sourceTemplateId?: string;
+  dataProvenance?: DataProvenanceKind;
   isRecordedDemo?: boolean;
   isIllustrativeSample?: boolean;
 }
@@ -319,6 +324,7 @@ export interface SecurityCase {
   usedFallbackModel?: boolean;
   fallbackError?: string;
   promptsVersion?: string;
+  dataProvenance?: DataProvenanceKind;
   isRecordedDemo?: boolean;
   isIllustrativeSample?: boolean;
 }
@@ -369,6 +375,7 @@ export interface ToolExecutionRecord {
   status: 'success' | 'error' | 'denied' | 'timeout';
   durationMs: number;
   timestamp: string;
+  toolsVersion?: string;
 }
 
 export type SpanKind = 'orchestrator' | 'agent' | 'llm' | 'tool' | 'handoff' | 'consistency';
@@ -393,6 +400,7 @@ export interface TraceSpan {
   toolArgs?: Record<string, unknown>;
   toolResult?: unknown;
   errorMessage?: string;
+  toolsVersion?: string;
 }
 
 export interface FailureEvent {
@@ -419,6 +427,8 @@ export interface ExecutionTrace {
   status: SpanStatus;
   spans: TraceSpan[];
   failureEvents?: FailureEvent[];
+  toolsVersion?: string;
+  dataProvenance?: DataProvenanceKind;
   isRecordedDemo?: boolean;
   isIllustrativeSample?: boolean;
 }
@@ -442,6 +452,7 @@ export interface KnowledgeDocument {
   chunkSize?: number;
   rawText?: string;
   chunks: KnowledgeChunk[];
+  dataProvenance?: DataProvenanceKind;
   isRecordedDemo?: boolean;
   isIllustrativeSample?: boolean;
 }
@@ -564,7 +575,7 @@ export type FailureMode =
   | 'contradictory_agents'
   | 'hallucinated_evidence';
 
-export type EvalArchitecture = 'plain_llm' | 'single_agent' | 'multi_agent';
+export type EvalArchitecture = 'plain_llm' | 'single_agent' | 'multi_agent' | 'cascade';
 
 export type EvalSamplePreset =
   | 'standard'
@@ -579,6 +590,7 @@ export interface EvalConfig {
   model: string;
   samplePreset?: EvalSamplePreset;
   promptsVersion?: string;
+  toolsVersion?: string;
   chunkSize?: number;
   temperature?: number;
   concurrency: number;
@@ -802,6 +814,8 @@ export interface EvalAlertOutcome {
   usedFallbackModel?: boolean;
   deterministicFallbackUsed?: boolean;
   modelUsed?: string;
+  cascadeStage?: 1 | 2 | 3 | 'not_available';
+  cascadeRoutingReasons?: string[];
 }
 
 export interface EvalRunResult {
@@ -838,8 +852,12 @@ export interface EvalRunResult {
   judgeCostUsd?: number;
   wallTimeMs?: number;
   freeTierMode?: boolean;
+  dataProvenance?: DataProvenanceKind;
   isRecordedDemo?: boolean;
   isIllustrativeSample?: boolean;
+  cascadeSummary?: CascadeStageSummary;
+  cascadeConfig?: CascadeRoutingConfig;
+  cascadeOptimisticDisclosure?: string;
   agreementCounts?: {
     agreed: number;
     reconciled: number;
@@ -847,6 +865,163 @@ export interface EvalRunResult {
     minor_variance?: number;
     unknown?: number;
   };
+}
+
+export interface CascadeIndicatorMatches {
+  senderDomains: string[];
+  urls: string[];
+  ips: string[];
+  fileHashes: string[];
+  allConcreteIndicators: string[];
+}
+
+export interface CascadeRoutingConfig {
+  escalateOnConcreteIndicators: boolean;
+  indicatorTypes: {
+    senderDomain: boolean;
+    url: boolean;
+    ip: boolean;
+    fileHash: boolean;
+  };
+  excludeInternalSenderDomains: boolean;
+  internalDomains: string[];
+  escalateStage1OnSuspicious: boolean;
+  escalateStage1OnUncertain: boolean;
+  uncertainScoreMin: number;
+  uncertainScoreMax: number;
+  detHighRiskThreshold: number;
+  detLowRiskThreshold: number;
+  stage1MinConfidence: number;
+  escalateOnDeterministicLlmConflict: boolean;
+  escalateOnUncertainLanguage: boolean;
+  escalateStage2OnSuspicious: boolean;
+  escalateStage2OnToolConflict: boolean;
+  escalateStage2OnMixedToolSignals: boolean;
+  kbConflictMinScore: number;
+}
+
+export interface CascadeStage1Decision {
+  escalate: boolean;
+  triggeredRules: string[];
+  reasons: string[];
+  detRiskScore: number;
+  detSignalsCount: number;
+  plainVerdict: Verdict;
+  indicators: CascadeIndicatorMatches;
+}
+
+export interface CascadeStage2Decision {
+  escalate: boolean;
+  triggeredRules: string[];
+  reasons: string[];
+  singleVerdict: Verdict;
+  toolConflictDetected: boolean;
+  toolEvidenceSummary: {
+    tiMalicious: string[];
+    tiBenign: string[];
+    urlMalicious: string[];
+    urlClean: string[];
+    historyMalicious: number;
+    historyBenign: number;
+    kbStrongAdvisory: string[];
+    kbStrongAllowlist: string[];
+    detHighRisk: boolean;
+    authFailed: boolean;
+  };
+}
+
+export interface CascadeStageMetricRow {
+  latencyMs: number;
+  finalAttemptLatencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  verdict: Verdict;
+  modelUsed: string;
+}
+
+export interface CascadeAlertRoutingRecord {
+  alertId: string;
+  templateId?: string;
+  title: string;
+  groundTruth: GroundTruthLabel;
+  finalStage: 1 | 2 | 3 | 'not_available';
+  notAvailable: boolean;
+  notAvailableStage?: 1 | 2 | 3;
+  notAvailableReason?: string;
+  finalVerdict?: Verdict;
+  correctSuspPos?: boolean;
+  correctSuspNeg?: boolean;
+  stage1?: CascadeStageMetricRow;
+  stage1Decision?: CascadeStage1Decision;
+  stage2?: CascadeStageMetricRow;
+  stage2Decision?: CascadeStage2Decision;
+  stage3?: CascadeStageMetricRow;
+  cumulativeLatencyMs: number;
+  cumulativeLatencyExclRetriesMs: number;
+  cumulativeInputTokens: number;
+  cumulativeOutputTokens: number;
+  cumulativeCostVerifiedUsd: number;
+  cumulativeCostPreviousUsd: number;
+  routingPathLabel: string;
+  reasons: string[];
+}
+
+export interface CascadeStageSummary {
+  totalCohortCount: number;
+  evaluatedCount: number;
+  notAvailableCount: number;
+  excludedNotAvailableAlertIds: string[];
+  stage1Count: number;
+  stage1SharePct: number;
+  stage2Count: number;
+  stage2SharePct: number;
+  stage3Count: number;
+  stage3SharePct: number;
+}
+
+export interface CascadeComparisonConfigRow {
+  configKey: EvalArchitecture;
+  label: string;
+  status: 'evaluated' | 'partial' | 'not_run';
+  evaluatedCount: number;
+  cohortTotalCount: number;
+  notAvailableCount: number;
+  excludedAlertIds: string[];
+  suspiciousCount: number;
+  strict: ClassificationRateSummary;
+  suspiciousAsPositive: ClassificationRateSummary;
+  avgLatencyMs: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  avgLatencyExclRetriesMs: number;
+  p50LatencyExclRetriesMs: number;
+  p95LatencyExclRetriesMs: number;
+  avgInputTokens: number;
+  avgOutputTokens: number;
+  costPerAlertVerifiedUsd: number;
+  costPerAlertPreviousUsd: number;
+  stage1SharePct?: number;
+  stage2SharePct?: number;
+  stage3SharePct?: number;
+}
+
+export interface CascadeReplayReport {
+  cohortId: string;
+  cohortLabel: string;
+  singlePromptVersion: string;
+  multiPromptVersion: string;
+  generatedAt: string;
+  liveGeminiCalls: number;
+  optimisticThresholdsDisclosure: string;
+  leakExclusionDisclosure?: string;
+  config: CascadeRoutingConfig;
+  stageSummary: CascadeStageSummary;
+  matchedEvaluatedAlertIds: string[];
+  comparisonRows: CascadeComparisonConfigRow[];
+  singleConfigFullAvailabilityRows: CascadeComparisonConfigRow[];
+  routingLog: CascadeAlertRoutingRecord[];
+  cascadeEvalRun: EvalRunResult;
 }
 
 export type OwaspCategory =
@@ -924,6 +1099,7 @@ export interface SecurityTestRun {
   stoppedReason?: string;
   completedPayloadIds?: string[];
   remainingPayloadIds?: string[];
+  dataProvenance?: DataProvenanceKind;
   isRecordedDemo?: boolean;
   isIllustrativeSample?: boolean;
 }

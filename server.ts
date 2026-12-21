@@ -39,6 +39,11 @@ import {
   exportAuditLogJson,
   readAuditEntries,
 } from './server/auditLog.ts';
+import {
+  evaluateLiveAccessRequest,
+  isDeterministicSecurityLabBypass,
+  isLivePasscodeConfigured,
+} from './server/liveAuth.ts';
 import { extractGemini429Details, getPacificDateKey } from './src/utils/geminiQuota.ts';
 import {
   GEMINI_MODEL_PRICING,
@@ -205,12 +210,21 @@ async function startServer() {
   });
 
   const guardLiveGeminiRoute: express.RequestHandler = (req, res, next) => {
-    // Allow deterministic offline code-control checks in Security Lab without consuming rate budget
-    if (
-      (req.path === '/api/security-lab/run-suite' || req.path === '/api/security-lab/run-custom') &&
-      req.body?.executionMode === 'deterministic_controls'
-    ) {
+    // Allow deterministic offline code-control checks in Security Lab without passcode or rate budget
+    if (isDeterministicSecurityLabBypass(req.originalUrl || req.path, req.body)) {
       next();
+      return;
+    }
+
+    // Enforce server-side SENTINEL_LIVE_PASSCODE gate before any Live-mode route executes
+    const access = evaluateLiveAccessRequest(req);
+    if (!access.ok) {
+      res.status(access.status).json({
+        ok: false,
+        errorCode: access.errorCode,
+        error: access.error,
+        liveModeAvailable: isLivePasscodeConfigured(),
+      });
       return;
     }
 
@@ -270,6 +284,7 @@ async function startServer() {
       status: 'ok',
       service: 'SentinelAI',
       geminiConfigured: isGeminiConfigured(),
+      liveModeAvailable: isLivePasscodeConfigured(),
       models: {
         reasoning: defaultGenModel,
         defaultGeneration: defaultGenModel,
@@ -288,6 +303,33 @@ async function startServer() {
         allowedRoles: t.allowedRoles,
       })),
       timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/live-auth/verify', (req, res) => {
+    const rate = quotaSyncRateLimiter.checkAndConsume(extractClientIp(req));
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        errorCode: 'RATE_LIMITED',
+        error: rate.reason ?? 'Too many passcode verification attempts. Please wait and retry.',
+      });
+      return;
+    }
+    const access = evaluateLiveAccessRequest(req, { allowBodyPasscode: true });
+    if (!access.ok) {
+      res.status(access.status).json({
+        ok: false,
+        errorCode: access.errorCode,
+        error: access.error,
+        liveModeAvailable: isLivePasscodeConfigured(),
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      liveModeAvailable: true,
     });
   });
 
